@@ -9,11 +9,14 @@ import RuleEditor from './RuleEditor';
 
 type Props = {
   rules: Rules;
+  projectKey: string;
+  projectKeys: string[];
+  onProject: (key: string) => void;
   busy: boolean;
   onSave: (rules: Rules) => Promise<boolean>;
 };
 
-export default function PermissionRulesSection({ rules, busy, onSave }: Props) {
+export default function PermissionRulesSection({ rules, projectKey, projectKeys, onProject, busy, onSave }: Props) {
   const { t } = useTranslation('settings');
   const [group, setGroup] = useState<Group>('common');
   const [query, setQuery] = useState('');
@@ -35,7 +38,7 @@ export default function PermissionRulesSection({ rules, busy, onSave }: Props) {
   const entries = term ? all.filter(entry =>
     [entry, entryTitle(entry), toolTitle(entry.split(':')[0])].some(text => text.toLocaleLowerCase().includes(term))
   ) : group === 'configured' ? configured : group === 'common' ? commonTools : all.filter(entry => category(entry) === group);
-  const options = ['default', ...decisions].map(value => ({ value, label: t('permissions.decision.' + value) }));
+  const options = ['default', ...decisions].map(value => ({ value, label: t('permissions.decision.' + value), hint: t('permissions.decisionHint.' + value) }));
 
   const saveEditor = async (entry: string, decision: Decision) => {
     if (await onSave(changeRule(rules, entry, decision, editor?.entry || entry))) {
@@ -51,6 +54,14 @@ export default function PermissionRulesSection({ rules, busy, onSave }: Props) {
         <h2 id="security-permissions-title">
           {t(!editor ? 'permissions.rules' : editor.entry ? 'permissions.editRule' : 'permissions.newRule')}
         </h2>
+        {projectKeys.length > 0 && (
+          <GeneralSelectControl compact ariaLabel={t('permissions.ruleProject')} value={projectKey}
+            disabled={busy || !!editor} onChange={onProject}
+            options={[{ value: '', label: t('permissions.globalRules') }, ...projectKeys.map(value => {
+              const label = value.split(/[\\\\/]/).filter(Boolean).at(-1) || value;
+              return { value, label, hint: label === value ? undefined : value };
+            })]} />
+        )}
         {!editor && (
           <button type="button" className="button primary compact" onClick={() => setEditor({ entry: '', decision: 'askTools', previous: 'default' })} disabled={busy}>
             <Plus size={15} aria-hidden="true" />{t('permissions.newRule')}
@@ -91,9 +102,10 @@ export default function PermissionRulesSection({ rules, busy, onSave }: Props) {
                 const decision = decisionFor(rules, entry);
                 const scoped = draft.scope !== 'tool';
                 const label = entryTitle(entry);
-                const unsupported = scoped && !isCommand(name) && !isFile(name);
+                const unsupported = scoped && !isCommand(name) && !isFile(name) && !['domain', 'type'].includes(draft.scope);
                 const subtitle = isKnownTool(name) ? t('permissions.details.' + name) : entry;
-                const editable = !unsupported && (isCommand(name) || isFile(name) || !isKnownTool(name)) && decision !== 'default';
+                const editable = !unsupported && draft.scope !== 'fingerprint' && (isCommand(name) || isFile(name)
+                  || name === 'web_fetch' || name === 'agent' || !isKnownTool(name)) && decision !== 'default';
                 return (
                   <li key={entry} className="security-row">
                     <span className="security-operation-icon">
@@ -101,7 +113,7 @@ export default function PermissionRulesSection({ rules, busy, onSave }: Props) {
                     </span>
                     <div className="security-rule-name">
                       <strong title={entry}>{label}</strong>
-                      {scoped ? <span>{t('permissions.scope.' + draft.scope)} · <code>{draft.target}</code></span> : <span>{subtitle}</span>}
+                      {scoped ? <span>{t('permissions.scope.' + draft.scope)} · <code title={draft.target}>{draft.scope === 'fingerprint' ? draft.target.slice(0, 12) + '…' : draft.target}</code></span> : <span>{subtitle}</span>}
                       {decision !== 'default' && !scoped && subtitle !== entry && <code className="security-entry">{entry}</code>}
                       {unsupported &&
                         <span className="security-warning">{t('permissions.errors.unsupported')}</span>}
@@ -113,7 +125,7 @@ export default function PermissionRulesSection({ rules, busy, onSave }: Props) {
                         options={unsupported ? options.filter(o => o.value === 'default' || o.value === decision) : options}
                         ariaLabel={t('permissions.choose', { name: scoped || !isKnownTool(name) ? entry : label })}
                         onChange={value => {
-                          if (value === 'allowedTools' && (isCommand(name) || entry.includes('*') || name === 'execute_code')) {
+                          if (value === 'allowedTools' && draft.scope !== 'fingerprint' && (isCommand(name) || entry.includes('*') || name === 'execute_code')) {
                             setEditor({ entry, decision: 'allowedTools', previous: decision });
                             return;
                           }

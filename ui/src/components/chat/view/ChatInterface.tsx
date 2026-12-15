@@ -347,7 +347,6 @@ function ChatInterface({
     syncInputOverlayScroll,
     handleAbortSession,
     handlePermissionDecision,
-    handleGrantToolPermission,
     handleGrantSessionToolPermission,
     handleInputFocusChange,
   } = useChatComposerState({
@@ -862,7 +861,6 @@ function ChatInterface({
       onModelSelectionChange={setModelSelection}
       pendingPermissionRequests={pendingPermissionRequests}
       handlePermissionDecision={handlePermissionDecision}
-      handleGrantToolPermission={handleGrantToolPermission}
       permissionMode={permissionMode}
       onPermissionModeChange={selectPermissionMode}
       runMode={runMode}

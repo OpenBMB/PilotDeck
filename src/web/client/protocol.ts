@@ -88,6 +88,7 @@ export type WebGatewayEvent = WebGatewayEventMetadata & (
   | {
       type: "permission_request";
       reviewReason?: string;
+      proposedRules?: string[];
       requestId: string;
       toolName: string;
       payload: unknown;
@@ -325,6 +326,7 @@ export type WebPermissionDecision = {
   requestId: string;
   decision: "allow" | "deny";
   remember?: boolean;
+  saveRules?: boolean;
   reason?: string;
 };
 

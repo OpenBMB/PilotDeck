@@ -2664,7 +2664,7 @@ function handleChatConnection(ws, request) {
                         data.requestId,
                         data.allow ? 'allow' : 'deny',
                         {
-                            remember: Boolean(data.rememberEntry),
+                            saveRules: data.saveRules === true,
                             reason: data.message,
                         },
                     );

@@ -8,7 +8,7 @@ import test from "node:test";
 import { createLocalGateway } from "../../src/cli/createLocalGateway.js";
 import { createModelRuntime, type CanonicalModelEvent } from "../../src/model/index.js";
 import type { GatewayEvent, GatewayMode } from "../../src/gateway/protocol/types.js";
-import { writePermissionSettings } from "../../src/permission/settings.js";
+import { readPermissionSettings, writePermissionSettings } from "../../src/permission/settings.js";
 
 test("local gateway routes a single review, preserves personal rules and falls back to a live human decision", { timeout: 45000 }, async t => {
   const home = await mkdtemp(join(tmpdir(), "pd-approval-"));
@@ -81,7 +81,7 @@ ${model === undefined ? "" : "approval: { model: '" + model + "' }"}
     local.dispose();
     await rm(home, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
   });
-  const turn = async (options: { mode?: GatewayMode; allow?: boolean; canPrompt?: boolean; file?: string } = {}) => {
+  const turn = async (options: { mode?: GatewayMode; allow?: boolean; saveRules?: boolean; canPrompt?: boolean; file?: string } = {}) => {
     seq++;
     file = options.file ?? "note-" + seq + ".txt";
     const events: GatewayEvent[] = [];
@@ -93,8 +93,9 @@ ${model === undefined ? "" : "approval: { model: '" + model + "' }"}
       events.push(event);
       if (event.type === "permission_request") {
         assert.equal(existsSync(join(home, file)), false, "must wait before executing");
+        if (options.saveRules) assert.deepEqual(event.proposedRules, ["write_file:" + join(home, file)]);
         assert.deepEqual(await local.gateway.permissionDecide({ sessionKey, requestId: event.requestId,
-          decision: options.allow ? "allow" : "deny" }), { delivered: true });
+          decision: options.allow ? "allow" : "deny", saveRules: options.saveRules }), { delivered: true });
       }
     }
     assert.deepEqual(events.filter(event => event.type === "error"), []);
@@ -134,6 +135,15 @@ ${model === undefined ? "" : "approval: { model: '" + model + "' }"}
   assert.deepEqual(await turn({ file: ".env" }), [false, false, 0, 1, "manual"]);
   assert.deepEqual(await turn({ mode: "default" }), [false, false, 0, 1, "-"]);
   assert.deepEqual(await turn({ mode: "autoReview", canPrompt: false }), [false, false, 0, 0, "-"]);
+  const once = { mode: "default" as const, allow: true, file: "project-note.txt" };
+  assert.deepEqual(await turn({ ...once, saveRules: true }), [true, false, 0, 1, "-"]);
+  assert.deepEqual(readPermissionSettings(env).projectRules?.[home]?.allowedTools, ["write_file:" + join(home, once.file)]);
+  await rm(join(home, once.file));
+  assert.deepEqual(await turn(once), [true, false, 0, 0, "-"]);
+  await rm(join(home, once.file));
+  assert.deepEqual(await turn({ mode: "default" }), [false, false, 0, 1, "-"]);
+  writePermissionSettings({ projectRules: {} }, env);
+  assert.deepEqual(await turn({ ...once, allow: false }), [false, false, 0, 1, "-"]);
   writePermissionSettings({ askTools: ["write_file"] }, env);
   assert.deepEqual(await turn(), [false, false, 0, 1, "-"]);
   writePermissionSettings({ askTools: [], allowedTools: ["write_file"] }, env);

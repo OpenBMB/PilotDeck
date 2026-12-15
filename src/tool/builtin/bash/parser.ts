@@ -41,6 +41,8 @@ export interface BashCommandList {
   /** Source text of every simple command, including ones nested in substitutions, subshells, and control flow. */
   commands: string[];
   hasError: boolean;
+  /** Only literal commands linked by ordinary list and pipeline operators. */
+  simpleChain: boolean;
 }
 
 // The grammar can split a continued shell word into multiple argv nodes.
@@ -78,10 +80,27 @@ export function splitBashCommands(command: string): BashCommandList | undefined 
         commands.push(node.text.trim());
       }
     }
-    return { commands, hasError: tree.rootNode.hasError };
+    const simpleChain = isSimpleChain(tree.rootNode);
+    return { commands, hasError: tree.rootNode.hasError, simpleChain };
   } finally {
     tree.delete();
   }
+}
+
+function isSimpleChain(root: Node): boolean {
+  const pending = [root];
+  while (pending.length) {
+    const node = pending.pop()!;
+    switch (node.type) {
+      case "program": case "list": case "pipeline": case "command": case "command_name":
+      case "string": case "concatenation":
+        for (const child of node.namedChildren) if (child) pending.push(child);
+        break;
+      case "string_content": case "raw_string": case "word": case "number": break;
+      default: return false;
+    }
+  }
+  return true;
 }
 
 /** A command's text including its redirections. */

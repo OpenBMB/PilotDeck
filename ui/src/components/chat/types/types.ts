@@ -207,6 +207,7 @@ export interface PilotDeckWorkStatus {
 }
 
 export interface PilotDeckSettings {
+  projectRules?: Record<string, { allowedTools: string[]; askTools: string[]; disallowedTools: string[] }>;
   allowedTools: string[];
   askTools: string[];
   disallowedTools: string[];

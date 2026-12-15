@@ -154,6 +154,7 @@ function mergePermissionSettings(value: unknown): PilotDeckSettings {
   }
   return {
     ...current,
+    projectRules: parsed.projectRules ?? {},
     allowedTools: parsed.allowedTools,
     askTools: parsed.askTools ?? [],
     disallowedTools: parsed.disallowedTools,

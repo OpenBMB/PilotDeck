@@ -29,6 +29,9 @@ export function draftFor(entry: string): Draft {
   const tool = isKnownTool(name) ? name : 'custom';
   const custom = tool === 'custom' ? name : '';
   const pattern = parts.join(':').trim();
+  if (tool === 'web_fetch' && pattern.startsWith('domain:')) return { tool, scope: 'domain', target: pattern.slice(7), custom };
+  if (tool === 'agent' && pattern.startsWith('type:')) return { tool, scope: 'type', target: pattern.slice(5), custom };
+  if (isCommand(tool) && /^sha256:[a-f0-9]{64}$/.test(pattern)) return { tool, scope: 'fingerprint', target: pattern.slice(7), custom };
   if (isCommand(tool) && pattern.endsWith(':*')) return { tool, scope: 'prefix', target: pattern.slice(0, -2), custom };
   if (isFile(tool) && pattern.endsWith('/*') && !pattern.slice(0, -2).includes('*')) {
     return { tool, scope: 'folder', target: pattern.slice(0, -1), custom };
@@ -45,13 +48,14 @@ export function entryFor({ tool, scope, target, custom }: Draft): string {
   const name = tool === 'custom' ? custom.trim() : tool;
   const value = target.trim();
   if (scope === 'tool') return name;
+  if (scope === 'type' || scope === 'domain') return name + ':' + scope + ':' + value.toLowerCase();
+  if (scope === 'fingerprint') return name + ':sha256:' + value;
   if (scope === 'prefix') return name + ':' + value + ':*';
   if (scope === 'folder') return name + ':' + value.replace(/[\\/]+$/, '') + '/*';
   return name + ':' + value;
 }
 
-// The runtime compares file rules with absolute paths. Patterns for other
-// tools (e.g. a domain following web_fetch) would match the entire tool.
+// Only offer scoped entries that the runtime can actually enforce.
 export function draftError(draft: Draft): string | null {
   const { tool, scope, target, custom } = draft;
   const value = target.trim();
@@ -61,8 +65,14 @@ export function draftError(draft: Draft): string | null {
     if (!/^[\w.*-]+$/.test(name) || isKnownTool(name) || normalizePermissionEntry(name) !== name) return 'invalidTool';
   }
   if (scope === 'tool') return null;
-  if (!isFile(tool) && !isCommand(tool)) return 'unsupported';
   if (!value) return 'required';
+  if (tool === 'web_fetch' && scope === 'domain') {
+    if (!/^[a-z0-9.-]+$/i.test(value) || value.includes('..') || value.length > 253) return 'domain';
+    try { return new URL('https://' + value).hostname === value.toLowerCase() ? null : 'domain'; }
+    catch { return 'domain'; }
+  }
+  if (tool === 'agent' && scope === 'type') return /^[\w-]+$/.test(value) ? null : 'type';
+  if (!isFile(tool) && !isCommand(tool)) return 'unsupported';
   if (scope !== 'pattern' && value.includes('*')) return 'wildcard';
   if (isFile(tool) && !/^(?:\/|[A-Za-z]:[\\/]|\\\\|\*)/.test(value)) return 'absolute';
   return null;

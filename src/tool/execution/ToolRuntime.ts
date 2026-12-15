@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { isAbsolute, relative, resolve } from "node:path";
+import { grantScope } from "../../permission/policy/projectGrants.js";
 import { approvalScope, type ReviewScope } from "../../permission/review/ApprovalReviewer.js";
 import { PermissionRuntime } from "../../permission/index.js";
 import type { LifecycleRuntime, PilotDeckHookEffect } from "../../lifecycle/index.js";
@@ -190,7 +191,12 @@ export class ToolRuntime {
           request: { ...context.approval, toolName, cwd: context.cwd, input: structuredClone(executeInput) },
         };
       }
-      const permissionHookResult = await approvalScope.run(review, dispatch);
+      const grant = context.permissionContext.interactiveAccess ? {
+        toolCallId: call.id, tool: toolName, context: context.permissionContext,
+        eligible: (context.runMode ?? "agent") === "agent"
+          && (decision.reason.type === "tool" || decision.reason.type === "mode"),
+      } : undefined;
+      const permissionHookResult = await grantScope.run(grant, () => approvalScope.run(review, dispatch));
       this.eventEmitter?.({ type: "permission_requested", sessionId: context.sessionId, turnId: context.turnId, toolCallId: call.id, toolName: tool.name });
       const permissionRequestResult = findEffect(permissionHookResult.effects, "permission_request_result");
       if (permissionRequestResult?.result.behavior === "allow") {

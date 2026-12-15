@@ -25,6 +25,14 @@ export function normalizePermissionSettings(value) {
   return {
     version: 2,
     mode,
+    ...(obj.projectRules && typeof obj.projectRules === 'object' && !Array.isArray(obj.projectRules) ? {
+      projectRules: Object.fromEntries(Object.entries(obj.projectRules).flatMap(([key, value]) =>
+        key && value && typeof value === 'object' && !Array.isArray(value) ? [[key, {
+          allowedTools: normalizeStringArray(value.allowedTools),
+          askTools: normalizeStringArray(value.askTools),
+          disallowedTools: normalizeStringArray(value.disallowedTools),
+        }]] : [])),
+    } : {}),
     allowedTools: normalizeStringArray(obj.allowedTools),
     askTools: normalizeStringArray(obj.askTools),
     disallowedTools: normalizeStringArray(obj.disallowedTools),
@@ -33,17 +41,27 @@ export function normalizePermissionSettings(value) {
   };
 }
 
-export function readPermissionSettings(env = process.env) {
+export function readPermissionSettings(env = process.env, strict = false) {
   try {
     const raw = fs.readFileSync(getPermissionSettingsPath(env), 'utf8');
-    return normalizePermissionSettings(JSON.parse(raw));
-  } catch {
+    const parsed = JSON.parse(raw);
+    if (strict && (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))) throw new Error('Invalid permission settings');
+    return normalizePermissionSettings(parsed);
+  } catch (error) {
+    if (strict && error.code !== 'ENOENT') throw error;
     return { ...DEFAULT_SETTINGS };
   }
 }
 
 export function writePermissionSettings(updates, env = process.env) {
-  const current = readPermissionSettings(env);
+  const current = readPermissionSettings(env, true);
+  if (typeof updates?.projectKey === 'string' && updates.projectKey) {
+    const { projectKey, allowedTools, askTools, disallowedTools } = updates;
+    const projectRules = { ...current.projectRules, [projectKey]: { allowedTools, askTools, disallowedTools } };
+    if (![allowedTools, askTools, disallowedTools].every(Array.isArray)) throw new Error('Missing project rules');
+    if (!allowedTools.length && !askTools.length && !disallowedTools.length) delete projectRules[projectKey];
+    updates = { projectRules };
+  }
   const next = normalizePermissionSettings({
     ...current,
     ...(updates || {}),

@@ -1560,6 +1560,7 @@ class ProjectRuntimeRegistry {
           }),
           emit: (event) => gw.emitForSession(context.sessionKey, event),
           permissionRules: liveRuleSet.allow,
+          project: !remoteWorkspace && context.projectKey ? { key: context.projectKey, env: this.options.env } : undefined,
         }),
       );
     }

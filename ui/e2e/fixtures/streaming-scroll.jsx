@@ -161,7 +161,7 @@ function Fixture() {
       activeRunId="live" runMode={mode} planModeActive={mode === 'plan'}
     />
     <div className="mx-auto w-full max-w-[860px] px-6">
-      <PermissionRequestsBanner pendingPermissionRequests={questions} handleGrantToolPermission={() => ({ success: true })}
+      <PermissionRequestsBanner pendingPermissionRequests={questions}
         handlePermissionDecision={(_id, decision) => {
           if (questions[0]?.toolName !== 'AskUserQuestion') {
             setQuestions([]);

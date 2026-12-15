@@ -242,7 +242,7 @@ export type GatewayEvent = GatewayTurnScopedEventMetadata & (
       data?: Record<string, unknown>;
     }
   | { type: "tool_result_detail_available"; toolCallId: string; resultPath?: string; fullText?: string }
-  | { type: "permission_request"; requestId: string; toolName: string; payload: unknown; reviewReason?: string }
+  | { type: "permission_request"; requestId: string; toolName: string; payload: unknown; reviewReason?: string; proposedRules?: string[] }
   /**
    * B1 elicitation request: a tool (`ask_user_question`) wants the host
    * channel to render a multiple-choice dialog. The host MUST eventually
@@ -339,6 +339,8 @@ export type GatewayPermissionDecisionInput = {
   decision: "allow" | "deny";
   /** Persist the decision as an `allow_session` rule when true. */
   remember?: boolean;
+  /** Accept only the pending request’s server-generated project grants. */
+  saveRules?: boolean;
   /** Optional free-form reason; surfaced in audit/transcript. */
   reason?: string;
 };

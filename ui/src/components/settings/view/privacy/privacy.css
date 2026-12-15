@@ -163,3 +163,26 @@
   .security-decision .general-select-wrap.compact { width: 132px; }
   .security-rule-name code.security-entry { display: block; margin: 0; }
 }
+
+.security-heading { flex-wrap: wrap; }
+.security-heading h2 { margin-right: auto; }
+.security-heading .general-select-wrap.compact { width: clamp(145px, 30cqw, 290px); min-width: 0; }
+@supports (appearance: base-select) {
+  .security-page-content select option[data-hint] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 2px 12px;
+    padding: 9px 12px;
+  }
+  .security-page-content select option[data-hint]::after {
+    content: attr(data-hint);
+    overflow-wrap: anywhere;
+    white-space: normal;
+    grid-column: 1;
+    grid-row: 2;
+    color: var(--pd-muted, var(--muted));
+    font-size: 12px;
+    font-weight: 400;
+  }
+  .security-page-content select option[data-hint]::checkmark { grid-column: 2; grid-row: 1/3; }
+}

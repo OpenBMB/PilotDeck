@@ -120,7 +120,7 @@ it('refuses a duplicate instead of silently replacing a block and ignores Escape
   await open();
   click('permissions.newRule');
   select('permissions.operation', 'web_fetch');
-  expect(screen.queryByLabelText('permissions.match')).toBeNull();
+  expect((screen.getByLabelText('permissions.match') as HTMLSelectElement).value).toBe('tool');
   expect(screen.getByText('permissions.errors.duplicate')).toBeTruthy();
   fireEvent.keyDown(screen.getByLabelText('permissions.policy'), { key: 'Escape', isComposing: true });
   click('permissions.save');
@@ -246,4 +246,34 @@ it('reloads remote changes from the server and rejects stale drafts', async () =
   await screen.findByText('permissions.invalid');
   click('permissions.save');
   expect(writes()).toEqual([]);
+});
+
+it('explains all four decisions and resets only the selected project override', async () => {
+  Object.assign(permissions, { allowedTools: ['read_file'], projectRules: {
+    '/work/demo': { allowedTools: [], askTools: ['read_file'], disallowedTools: [] },
+  } });
+  await open();
+  const control = () => screen.getByRole('combobox', { name: 'permissions.tools.read_file' }) as HTMLSelectElement;
+  expect(Array.from(control().options, o => o.dataset.hint)).toEqual(
+    ['default', 'allowedTools', 'askTools', 'disallowedTools'].map(key => 'permissions.decisionHint.' + key));
+  expect(control().value).toBe('allowedTools');
+  select('permissions.ruleProject', '/work/demo');
+  expect(control().value).toBe('askTools');
+  select('permissions.tools.read_file', 'default');
+  await waitFor(() => expect(writes()).toEqual([{
+    projectKey: '/work/demo', allowedTools: [], askTools: [], disallowedTools: [],
+  }]));
+});
+
+it('distinguishes an exact web host from a URL or a tool-wide grant', async () => {
+  await open();
+  click('permissions.newRule');
+  select('permissions.operation', 'web_fetch');
+  select('permissions.match', 'domain');
+  const host = screen.getByRole('textbox', { name: 'permissions.scope.domain' });
+  fireEvent.change(host, { target: { value: 'https://example.com/page' } });
+  expect(screen.getByText('permissions.errors.domain')).toBeTruthy();
+  fireEvent.change(host, { target: { value: 'EXAMPLE.COM' } });
+  click('permissions.save');
+  await waitFor(() => expect(permissions.askTools).toEqual(['web_fetch:domain:example.com']));
 });

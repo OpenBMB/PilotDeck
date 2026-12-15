@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test, { before } from "node:test";
+import { createDefaultPermissionContext, matchPermissionRule, permissionEntryToRule, PermissionRuntime,
+  permissionSettingsToRuleSet, readPermissionSettings, writePermissionSettings } from "../../src/permission/index.js";
+import { proposeProjectRules, saveProjectGrant } from "../../src/permission/policy/projectGrants.js";
+import { preloadBashParser } from "../../src/tool/builtin/bash/parser.js";
+import { classifyBashPermission } from "../../src/tool/builtin/bash/permissions.js";
+import type { PilotDeckToolDefinition } from "../../src/tool/index.js";
+
+before(() => preloadBashParser());
+const tool: PilotDeckToolDefinition = { name: "bash", description: "Fixture", kind: "custom",
+  inputSchema: { type: "object" }, isReadOnly: () => false, isConcurrencySafe: () => false,
+  execute: async () => ({ content: [] }),
+  checkPermissions: async input => classifyBashPermission((input as { command: string }).command) };
+const fixture = (...entries: string[]) => {
+  const context = createDefaultPermissionContext({ cwd: process.cwd(), canPrompt: true,
+    rules: { allow: entries.map(entry => permissionEntryToRule(entry, "allow")) } });
+  context.interactiveAccess = true;
+  const decide = async (command: string) => (await new PermissionRuntime().decide(tool, { command }, {
+    sessionId: "s", turnId: "t", cwd: context.cwd, permissionMode: context.mode, permissionContext: context,
+  }, "call")).type;
+  return { context, decide };
+};
+
+const weather = 'curl -s "https://example.com/?format=j1" | python3 -c "import json,sys\nprint(json.load(sys.stdin))"; curl -s https://example.com';
+
+test("combine independent grants without shadowing asks, denials or plan constraints", async () => {
+  const { context, decide } = fixture("bash:curl:*", "bash:python3:*");
+  assert.equal(await decide(weather), "allow");
+  assert.equal(await decide(weather + "; pnpm test"), "ask");
+  assert.equal(await decide("curl x && python30 test"), "ask");
+  assert.equal(await decide("curl x | python3 -c 'print(1)' > result"), "ask");
+  assert.equal(await decide("curl x && python3 'oops"), "ask");
+  context.rules.ask.push(permissionEntryToRule("bash:python3:*", "ask"));
+  assert.equal(await decide(weather), "ask");
+  assert.deepEqual(proposeProjectRules("bash", { command: weather }, context), []);
+  context.rules.deny.push(permissionEntryToRule("bash:curl:*", "deny"));
+  assert.equal(await decide(weather), "deny");
+  context.rules.deny = [];
+  context.rules.ask = [];
+  context.mode = "plan";
+  assert.equal(await decide(weather), "deny");
+});
+
+test("save only uncovered commands, independently of order and duplicate segments", async t => {
+  const home = mkdtempSync(join(tmpdir(), "pd-rules-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const env = { PILOT_HOME: home };
+  writePermissionSettings({ allowedTools: ["bash:pnpm test"] }, env);
+  const { context, decide } = fixture("bash:pnpm test");
+  const command = "git status && pnpm test && npm test && pnpm lint && npm test";
+  const entries = proposeProjectRules("bash", { command }, context);
+  assert.deepEqual(entries, ["bash:npm test", "bash:pnpm lint"]);
+  assert.equal(saveProjectGrant("one", "bash", { command }, context, entries, env), true);
+  assert.equal(await decide(command), "allow");
+  assert.equal(await decide("pnpm lint --new"), "ask");
+  assert.equal(saveProjectGrant("one", "bash", { command }, context, entries, env), true);
+  const settings = readPermissionSettings(env);
+  assert.deepEqual(settings.projectRules?.one?.allowedTools, entries);
+  assert.equal(permissionSettingsToRuleSet(settings, "two").allow.length, 1);
+  writePermissionSettings({ askTools: ["bash:pnpm lint"] }, env);
+  assert.equal(saveProjectGrant("one", "bash", { command }, context, entries, env), false);
+});
+
+test("weather approval cannot grant other scripts or persist their arguments", async () => {
+  const { context, decide } = fixture("bash:curl:*");
+  assert.equal(await decide(weather), "ask");
+  const entries = proposeProjectRules("bash", { command: weather }, context);
+  assert.equal(entries.length, 1);
+  assert.match(entries[0]!, /^bash:sha256:[a-f0-9]{64}$/);
+  context.rules.allow.push(permissionEntryToRule(entries[0]!, "allow"));
+  assert.equal(await decide(weather), "allow");
+  assert.equal(await decide(weather.replace("print(", "repr(")), "ask");
+  assert.equal(await decide("python3 script.py"), "ask");
+  for (const command of ["pnpm test &&", "npm test $(pnpm build)", "npm test > log", "sudo npm test"]) {
+    assert.deepEqual(proposeProjectRules("bash", { command }, context), []);
+  }
+  assert.deepEqual(proposeProjectRules("terminal", { terminal_id: "1", command: "pnpm test" }, context), []);
+});
+
+test("web grants match an exact hostname and agents match the requested type", () => {
+  const { context } = fixture();
+  const input = { url: "https://EXAMPLE.com/article?q=private" };
+  const entries = proposeProjectRules("web_fetch", input, context);
+  assert.deepEqual(entries, ["web_fetch:domain:example.com"]);
+  const rule = permissionEntryToRule(entries[0]!, "allow");
+  for (const url of ["https://sub.example.com", "https://example.com.other.org", "file:///etc", "bad url"]) {
+    assert.equal(matchPermissionRule(rule, "web_fetch", { url }), false);
+  }
+  const agent = permissionEntryToRule("agent:type:explore", "ask");
+  assert.equal(matchPermissionRule(agent, "agent", { subagentType: "explore" }), true);
+  assert.equal(matchPermissionRule(agent, "agent", { subagent_type: "plan" }), false);
+  assert.equal(matchPermissionRule(agent, "agent", { subagent_type: "explorer" }), true);
+  const server = permissionEntryToRule("mcp__reports__*", "allow");
+  assert.equal(matchPermissionRule(server, "mcp__reports__fetch"), true);
+  assert.equal(matchPermissionRule(server, "mcp__other__fetch"), false);
+  assert.deepEqual(proposeProjectRules("mcp__reports__fetch", {}, context), ["mcp__reports__fetch"]);
+});
+
+test("exact chains preserve ordering and repeated checks respect changed input", async () => {
+  const command = "pnpm build && npm test";
+  const { decide } = fixture("bash:" + command);
+  assert.equal(await decide(command), "allow");
+  assert.equal(await decide("npm test && pnpm build"), "ask");
+  assert.equal(await decide(command + "; pnpm lint"), "ask");
+  const input = { command: "npm test" };
+  const rule = permissionEntryToRule("bash:npm:*", "allow");
+  assert.equal(matchPermissionRule(rule, "bash", input), true);
+  input.command = "npm test; pnpm lint";
+  assert.equal(matchPermissionRule(rule, "bash", input), false);
+});

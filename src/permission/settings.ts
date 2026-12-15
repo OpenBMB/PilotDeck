@@ -3,12 +3,12 @@ import { dirname, join } from "node:path";
 import { resolvePilotHome } from "../pilot/paths.js";
 import type { PermissionRule, PermissionRuleSet } from "./protocol/types.js";
 
-export type PermissionSettings = {
+export type PersonalRules = { allowedTools: string[]; askTools: string[]; disallowedTools: string[] };
+
+export type PermissionSettings = PersonalRules & {
   version: 2;
   mode: "default" | "autoReview" | "bypassPermissions";
-  allowedTools: string[];
-  askTools: string[];
-  disallowedTools: string[];
+  projectRules?: Record<string, PersonalRules>;
   skipPermissions: boolean;
   lastUpdated?: string;
 };
@@ -41,12 +41,14 @@ export function getPermissionSettingsPath(env: NodeJS.ProcessEnv = process.env):
   return join(resolvePilotHome(env), "permissions.json");
 }
 
-export function readPermissionSettings(env: NodeJS.ProcessEnv = process.env): PermissionSettings {
+export function readPermissionSettings(env: NodeJS.ProcessEnv = process.env, strict = false): PermissionSettings {
   try {
     const raw = readFileSync(getPermissionSettingsPath(env), "utf8");
     const parsed = JSON.parse(raw) as unknown;
+    if (strict && !isRecord(parsed)) throw new Error("Invalid permission settings");
     return normalizePermissionSettings(parsed);
-  } catch {
+  } catch (error) {
+    if (strict && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return { ...DEFAULT_PERMISSION_SETTINGS };
   }
 }
@@ -56,7 +58,7 @@ export function writePermissionSettings(
   env: NodeJS.ProcessEnv = process.env,
 ): PermissionSettings {
   const next = normalizePermissionSettings({
-    ...readPermissionSettings(env),
+    ...readPermissionSettings(env, true),
     ...settings,
     ...(settings.mode === undefined && settings.skipPermissions !== undefined
       ? { mode: settings.skipPermissions ? "bypassPermissions" : "default" }
@@ -69,11 +71,14 @@ export function writePermissionSettings(
   return next;
 }
 
-export function permissionSettingsToRuleSet(settings: PermissionSettings): PermissionRuleSet {
+export function permissionSettingsToRuleSet(settings: PermissionSettings, projectKey?: string): PermissionRuleSet {
+  // Project preferences are personal rules. Never load trusted grants from a checkout.
+  const local = projectKey && settings.projectRules && Object.hasOwn(settings.projectRules, projectKey)
+    ? settings.projectRules[projectKey] : undefined;
   return {
-    allow: settings.allowedTools.map((entry) => permissionEntryToRule(entry, "allow")),
-    deny: settings.disallowedTools.map((entry) => permissionEntryToRule(entry, "deny")),
-    ask: settings.askTools.map((entry) => permissionEntryToRule(entry, "ask")),
+    allow: [...settings.allowedTools, ...(local?.allowedTools ?? [])].map((entry) => permissionEntryToRule(entry, "allow")),
+    deny: [...settings.disallowedTools, ...(local?.disallowedTools ?? [])].map((entry) => permissionEntryToRule(entry, "deny")),
+    ask: [...settings.askTools, ...(local?.askTools ?? [])].map((entry) => permissionEntryToRule(entry, "ask")),
   };
 }
 
@@ -97,6 +102,14 @@ export function normalizePermissionSettings(value: unknown): PermissionSettings 
   return {
     version: 2,
     mode,
+    ...(isRecord(record.projectRules) ? {
+      projectRules: Object.fromEntries(Object.entries(record.projectRules).flatMap(([key, value]) =>
+        key && isRecord(value) ? [[key, {
+          allowedTools: normalizeStringArray(value.allowedTools),
+          askTools: normalizeStringArray(value.askTools),
+          disallowedTools: normalizeStringArray(value.disallowedTools),
+        }]] : [])),
+    } : {}),
     allowedTools: normalizeStringArray(record.allowedTools),
     askTools: normalizeStringArray(record.askTools),
     disallowedTools: normalizeStringArray(record.disallowedTools),

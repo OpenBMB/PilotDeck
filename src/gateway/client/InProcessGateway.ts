@@ -622,7 +622,7 @@ export class InProcessGateway implements Gateway {
           : permissionSettings.skipPermissions ? "bypassPermissions" : undefined);
         const basePermissionMode = normalizeGatewayModeForLegacyInput((input as { basePermissionMode?: unknown }).basePermissionMode);
         const allowPlanModeTools = input.allowPlanModeTools ?? inputMode === "plan";
-        const persistedRules = permissionSettingsToRuleSet(permissionSettings);
+        const persistedRules = permissionSettingsToRuleSet(permissionSettings, input.projectKey);
         const sessionAllowRules = this.sessionPermissionGrants.get(input.sessionKey) ?? [];
         this.options.telemetry?.trackFeatureLoopStage({
           module: "session",
@@ -1133,6 +1133,7 @@ export class InProcessGateway implements Gateway {
       requestId: input.requestId,
       decision: input.decision,
       remember: input.remember,
+      saveRules: input.saveRules,
       reason: input.reason,
     });
     return { delivered: true };

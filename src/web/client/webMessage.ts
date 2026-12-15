@@ -120,6 +120,8 @@ export type WebMessage = {
   toolCallId?: string;
   toolName?: string;
   requestId?: string;
+  proposedRules?: string[];
+  reviewReason?: string;
   ok?: boolean;
   text?: string;
   /** Actual generating model, without the provider prefix. */
@@ -401,6 +403,8 @@ export function applyWebGatewayEvent(
         requestId: event.requestId,
         toolName: event.toolName,
         payload: event.payload,
+        ...(event.proposedRules ? { proposedRules: event.proposedRules } : {}),
+        ...(event.reviewReason ? { reviewReason: event.reviewReason } : {}),
         source: "live",
       };
       return {

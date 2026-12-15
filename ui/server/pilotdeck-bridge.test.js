@@ -143,8 +143,8 @@ describe('per-turn permission precedence', () => {
         expect(resolvePermissionMode({ permissionMode: 'autoReview' }, () => ({ skipPermissions: true }))).toBe('autoReview');
         expect(resolvePermissionMode({}, () => ({ mode: 'autoReview', skipPermissions: false }))).toBe('autoReview');
         const [prompt] = gatewayEventToFrames({ type: 'permission_request', requestId: 'r', toolName: 'bash',
-            payload: { command: 'pnpm test' }, reviewReason: 'timeout' }, 's', 'test');
-        expect(prompt.context).toEqual({ provider: 'test', reviewReason: 'timeout' });
+            payload: { command: 'pnpm test' }, proposedRules: ['bash:pnpm test'], reviewReason: 'timeout' }, 's', 'test');
+        expect(prompt.context).toEqual({ provider: 'test', proposedRules: ['bash:pnpm test'], reviewReason: 'timeout' });
         const [result] = gatewayEventToFrames({ type: 'tool_call_finished', toolCallId: 't',
             ok: true, resultPreview: 'done', autoApproved: true }, 's', 'test');
         expect(result.autoApproved).toBe(true);

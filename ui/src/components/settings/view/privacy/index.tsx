@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bot, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import type { SettingsProject } from '../../shared/types';
 import { usePilotDeckConfig } from '../../../../hooks/usePilotDeckConfig';
 import type { PilotDeckSettings } from '../../../chat/types/types';
 import {
@@ -17,9 +18,10 @@ import PermissionRulesSection from './components/PermissionRulesSection';
 import TelemetrySection from './components/TelemetrySection';
 import './privacy.css';
 
-export default function PrivacySections({ title }: { title: string }) {
+export default function PrivacySections({ title, projects = [] }: { title: string; projects?: SettingsProject[] }) {
   const { t } = useTranslation('settings');
   const { raw, commitRaw, loading, saving: savingConfig, error } = usePilotDeckConfig();
+  const [projectKey, setProjectKey] = useState('');
   const [settings, setSettings] = useState<PilotDeckSettings | null>(null);
   const [loadState, setLoadState] = useState<'loading' | 'failed' | 'ready'>('loading');
   const writing = useRef(false);
@@ -78,6 +80,10 @@ export default function PrivacySections({ title }: { title: string }) {
     setSettings(current => current && { ...current, mode, skipPermissions: mode === 'bypassPermissions' });
   });
 
+  const projectKeys = [...new Set([
+    ...projects.map(project => project.fullPath || project.path || ''),
+    ...Object.keys(settings?.projectRules ?? {}), projectKey,
+  ].filter(Boolean))];
   const full = settings?.skipPermissions;
   const review = settings?.mode === 'autoReview';
   const config = review ? safeParseYaml(raw) : null;
@@ -141,8 +147,12 @@ export default function PrivacySections({ title }: { title: string }) {
       </section>
       {saveFailed && <ConfigSaveError error={t('permissions.saveError')} />}
       {settings && !full && (
-        <PermissionRulesSection rules={settings} busy={saving || loadState !== 'ready'}
-          onSave={rules => save(async () => { setSettings(await savePilotDeckPermissionSettings(rules)); })}
+        <PermissionRulesSection key={projectKey} projectKey={projectKey} projectKeys={projectKeys} onProject={setProjectKey}
+          rules={projectKey ? settings.projectRules?.[projectKey] ?? { allowedTools: [], askTools: [], disallowedTools: [] } : settings}
+          busy={saving || loadState !== 'ready'}
+          onSave={rules => save(async () => {
+            setSettings(await savePilotDeckPermissionSettings(projectKey ? { ...rules, projectKey } : rules));
+          })}
         />
       )}
       <ConfigSaveError error={error} />

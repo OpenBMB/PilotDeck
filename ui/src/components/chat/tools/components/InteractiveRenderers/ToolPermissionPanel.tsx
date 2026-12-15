@@ -1,17 +1,15 @@
 import { ShieldAlert, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { PendingPermissionRequest } from '../../../types/types';
-import { buildPilotDeckToolPermissionEntry, formatToolInputForDisplay, reviewReason } from '../../../utils/chatPermissions';
-import { getPilotDeckSettings } from '../../../utils/chatStorage';
+import { proposedRules, formatToolInputForDisplay, reviewReason } from '../../../utils/chatPermissions';
 import { objectValue } from '../../toolPresentation';
 import { DecisionCard } from './DecisionCard';
 
 export interface ToolPermissionHandlers {
   handlePermissionDecision: (
     requestIds: string | string[],
-    decision: { allow?: boolean; message?: string; rememberEntry?: string | null; updatedInput?: unknown },
+    decision: { allow?: boolean; message?: string; saveRules?: boolean; updatedInput?: unknown },
   ) => void;
-  handleGrantToolPermission: (suggestion: { entry: string; toolName: string }) => { success: boolean };
 }
 
 function preview(request: PendingPermissionRequest) {
@@ -37,7 +35,7 @@ function preview(request: PendingPermissionRequest) {
   ) };
 }
 
-export function ToolPermissionPanel({ requests, handleGrantToolPermission, handlePermissionDecision }: ToolPermissionHandlers & {
+export function ToolPermissionPanel({ requests, handlePermissionDecision }: ToolPermissionHandlers & {
   requests: PendingPermissionRequest[];
 }) {
   const { t } = useTranslation('chat');
@@ -47,25 +45,18 @@ export function ToolPermissionPanel({ requests, handleGrantToolPermission, handl
   const batch = requests.length > 1;
   const previews = requests.map(preview);
   const kind = previews.every(item => item.kind === previews[0].kind) ? previews[0].kind : 'tool';
-  const entry = buildPilotDeckToolPermissionEntry(tool, first.input);
+  const entries = proposedRules(first);
   const reason = reviewReason(first);
   const warning = reason === 'risk' || reason === 'scope';
-  const saved = Boolean(entry && getPilotDeckSettings().allowedTools.includes(entry));
-  const canRemember = Boolean(entry) && !saved && !warning && reason !== 'manual';
-  const scopeKey = kind === 'command' ? 'commandScope'
-    : kind === 'edit' || kind === 'write' ? 'fileScope' : 'toolScope';
-  const scope = canRemember ? `${entry} · ${t(`permissionBanner.${scopeKey}`)}` : t('permissionBanner.onceOnly');
+  const canRemember = entries.length > 0 && !warning && reason !== 'manual';
+  const scope = !canRemember ? t('permissionBanner.onceOnly')
+    : entries.some(entry => /^(bash|terminal):sha256:/.test(entry)) ? t('permissionBanner.exactScope')
+    : t('permissionBanner.projectScope') + '\n' + entries.join('\n');
   const description = !batch && objectValue(first.input).description;
   const subtitle = typeof description === 'string' ? description.trim() : undefined;
   const title = batch
     ? t(kind === 'command' ? 'permissionBanner.commands' : 'permissionBanner.batch', { count: ids.length })
     : t(`permissionBanner.prompt.${kind}`, { tool });
-
-  const allowAlways = () => {
-    if (!canRemember || !entry) return;
-    handleGrantToolPermission({ entry, toolName: tool });
-    handlePermissionDecision(ids, { allow: true, rememberEntry: entry });
-  };
 
   return (
     <DecisionCard icon={warning ? ShieldAlert : ShieldCheck} title={title} subtitle={subtitle}
@@ -76,7 +67,7 @@ export function ToolPermissionPanel({ requests, handleGrantToolPermission, handl
           {t(batch ? 'permissionBanner.allowBatch' : 'permissionBanner.allowOnce')}
         </button>
         <button type="button" className="pd-decision-button" disabled={!canRemember}
-          title={scope} onClick={allowAlways}>
+          title={scope} onClick={() => handlePermissionDecision(ids, { allow: true, saveRules: true })}>
           {t('permissionBanner.allowAlways')}
         </button>
         <button type="button" className="pd-decision-button"

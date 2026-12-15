@@ -25,7 +25,8 @@ export default function RuleEditor({ original, stale, initialDecision, configure
   const entry = entryFor(draft);
   const command = isCommand(draft.tool);
   const file = isFile(draft.tool);
-  const scopes: Scope[] = command ? ['exact', 'prefix', 'pattern', 'tool'] : file ? ['tool', 'folder', 'single', 'pattern'] : ['tool'];
+  const scopes: Scope[] = command ? ['exact', 'prefix', 'pattern', 'tool'] : file ? ['tool', 'folder', 'single', 'pattern']
+    : draft.tool === 'web_fetch' ? ['tool', 'domain'] : draft.tool === 'agent' ? ['tool', 'type'] : ['tool'];
   const error = stale ? 'stale' : draftError(draft) || (entry !== original && configured.includes(entry) ? 'duplicate' : null);
   const canSave = !busy && !error;
   const setTool = (tool: string) => setDraft({ tool, scope: isCommand(tool) ? 'exact' : 'tool', target: '', custom: '' });
@@ -52,7 +53,7 @@ export default function RuleEditor({ original, stale, initialDecision, configure
               onChange={e => setDraft({ ...draft, custom: e.target.value })} />
           </label>
         )}
-        {(command || file) && (
+        {scopes.length > 1 && (
           <label>
             {t('permissions.match')}
             <GeneralSelectControl ariaLabel={t('permissions.match')} value={draft.scope} disabled={busy}
@@ -63,15 +64,15 @@ export default function RuleEditor({ original, stale, initialDecision, configure
         <label>
           {t('permissions.policy')}
           <GeneralSelectControl ariaLabel={t('permissions.policy')} value={decision} disabled={busy} onChange={value => setDecision(value as Decision)}
-            options={decisions.map(value => ({ value, label: t('permissions.decision.' + value) }))} />
+            options={decisions.map(value => ({ value, label: t('permissions.decision.' + value), hint: t('permissions.decisionHint.' + value) }))} />
         </label>
       </div>
       {draft.scope !== 'tool' && (
         <div className="security-target">
           <label>
-            {t(command ? 'permissions.command' : 'permissions.path')}
+            {t(command ? 'permissions.command' : file ? 'permissions.path' : 'permissions.scope.' + draft.scope)}
             <input className="general-input" disabled={busy} value={draft.target}
-              placeholder={command ? 'git status' : draft.scope === 'folder' ? '/work/reports' : draft.scope === 'single' ? '/work/report.pdf' : '/work/reports/*.pdf'}
+              placeholder={draft.scope === 'domain' ? 'example.com' : draft.scope === 'type' ? 'explore' : command ? 'git status' : draft.scope === 'folder' ? '/work/reports' : draft.scope === 'single' ? '/work/report.pdf' : '/work/reports/*.pdf'}
               onChange={e => setDraft({ ...draft, target: e.target.value })} />
           </label>
           {draft.scope === 'folder' && <button type="button" className="button compact secondary" disabled={busy}

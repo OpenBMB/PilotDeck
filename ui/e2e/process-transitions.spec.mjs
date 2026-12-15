@@ -456,7 +456,7 @@ test('decision card previews the batch and keeps its controls reachable on narro
     window.streamFixture.setAppearance('default');
     await window.streamFixture.setLanguage('zh-CN');
     window.streamFixture.showRequests(['beijing', 'shanghai'].map(city => ({
-      requestId: city, toolName: 'bash', input: { command: 'curl https://example.com/' + city },
+      requestId: city, toolName: 'bash', context: { proposedRules: ['bash:curl:*'] }, input: { command: 'curl https://example.com/' + city },
     })));
   });
   const panel = page.getByRole('region', { name: /允许执行这 2 条命令/ });

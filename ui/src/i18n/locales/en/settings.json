@@ -225,7 +225,7 @@
       "mcpServers": "Connect local tools and remote services so agents can safely use external capabilities and context.",
       "officePreview": "Choose how Office documents are previewed. PDFs always open in the built-in viewer.",
       "computerUse": "Let PilotDeck view your screen and operate local applications.",
-      "privacy": "Manage permissions across projects. Choose when to allow, confirm, or block an action.",
+      "privacy": "Set global access and manage tool rules for individual projects.",
       "advanced": "Manage application retry, service, and environment variable settings.",
       "about": "View the current version and check for updates.",
       "aboutWeb": "View the current version and GitHub Releases."
@@ -741,7 +741,7 @@
       "configured": "Configured"
     },
     "decision": {
-      "default": "Use default",
+      "default": "Default",
       "allowedTools": "Allow",
       "askTools": "Ask first",
       "disallowedTools": "Block"
@@ -784,26 +784,33 @@
       "exact": "Specific command",
       "pattern": "Wildcard pattern",
       "folder": "Folder and subfolders",
-      "single": "Specific file"
+      "single": "Specific file",
+      "domain": "Domain",
+      "type": "Subagent type",
+      "fingerprint": "Exact command · fingerprint"
     },
     "errors": {
       "invalidTool": "Enter a tool ID like mcp__example__search. Select built-in tools from the action list.",
-      "unsupported": "This tool ignores the scope and matches the entire tool. Choose Use default to remove this rule.",
+      "unsupported": "This tool ignores the scope and matches the entire tool. Choose Default to remove this rule.",
       "wildcard": "Choose wildcard matching to use *.",
       "absolute": "Use an absolute path like /work/reports or C:\\work\\reports.",
-      "duplicate": "This rule already exists. Edit it in Configured."
+      "duplicate": "This rule already exists. Edit it in Configured.",
+      "domain": "Enter a hostname such as example.com without a scheme, path or wildcard.",
+      "type": "Enter a subagent type such as explore."
     },
     "help": {
-      "prefix": "Matches commands starting with this text, including arguments and other commands with the same prefix.",
+      "prefix": "Allow rules match whole command words with optional trailing arguments.",
       "exact": "Matches this command without additional arguments.",
       "pattern": "The * wildcard matches any text, including path separators.",
       "folder": "Matches files inside this folder and all subfolders.",
       "terminal": "Scoped allow rules cover startup commands only, not subsequent terminal input.",
       "broad": "Matching actions can run without confirmation. Check the scope carefully.",
       "single": "Only the exact file path is matched.",
-      "required": "Enter a value to preview the rule."
+      "required": "Enter a value to preview the rule.",
+      "domain": "Matches this hostname only, excluding subdomains. Applies to Web Fetch, not shell commands.",
+      "type": "Matches only this subagent type."
     },
-    "priority": "Personal rules apply in order of priority. Block takes precedence over Ask first, then Allow. Choose Use default to remove a rule.",
+    "priority": "Global and project rules apply together. Block takes priority over Ask first, then Allow. Choose Default to remove this rule.",
     "customTitle": "Other tool",
     "invalid": "This rule has changed. Reopen the editor before saving.",
     "presets": {
@@ -825,7 +832,15 @@
     "inherit": "Follow the chat model",
     "modelHint": "The reviewer receives your current request and an action summary. Choosing a different provider shares this data with them.",
     "missingModel": "This model is unavailable. You will be asked until you choose another model.",
-    "unavailable": "Model unavailable"
+    "unavailable": "Model unavailable",
+    "decisionHint": {
+      "default": "Follow the current access mode and safety policy",
+      "allowedTools": "Run without asking for approval",
+      "askTools": "Require your approval every time",
+      "disallowedTools": "Prevent this action from running"
+    },
+    "ruleProject": "Rule scope",
+    "globalRules": "All projects"
   },
   "mcpServers": {
     "title": "MCP Servers",

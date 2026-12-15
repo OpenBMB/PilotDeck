@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { PendingPermissionRequest } from '../../types/types';
-import { buildPilotDeckToolPermissionEntry, reviewReason } from '../../utils/chatPermissions';
+import { proposedRules, reviewReason } from '../../utils/chatPermissions';
 import { getPermissionPanel, registerPermissionPanel } from '../../tools/configs/permissionPanelRegistry';
 import { AskUserQuestionPanel, ExitPlanModePanel, ToolPermissionPanel, type ToolPermissionHandlers } from '../../tools/components/InteractiveRenderers';
 
@@ -18,7 +18,6 @@ interface PermissionRequestsBannerProps extends ToolPermissionHandlers {
 export default function PermissionRequestsBanner({
   pendingPermissionRequests,
   handlePermissionDecision,
-  handleGrantToolPermission,
   onPlanExecutionApproved,
 }: PermissionRequestsBannerProps) {
   // Keep answered questions in their original seat for the exit transition.
@@ -48,8 +47,9 @@ export default function PermissionRequestsBanner({
       customPanelRequests.push(request);
       continue;
     }
-    const rule = buildPilotDeckToolPermissionEntry(request.toolName, request.input);
-    const entry = reviewReason(request) || !rule ? `request:${request.requestId}` : `rule:${rule}`;
+    const rules = proposedRules(request);
+    const entry = reviewReason(request) || !rules.length ? `request:${request.requestId}`
+      : JSON.stringify([request.sessionId, request.toolName, rules]);
     const group = grouped.get(entry);
     if (group) {
       group.push(request);
@@ -74,8 +74,7 @@ export default function PermissionRequestsBanner({
 
       {Array.from(grouped.values(), requests => (
         <div className="pb-3" key={JSON.stringify(requests.map(request => request.requestId))}>
-          <ToolPermissionPanel requests={requests} handlePermissionDecision={handlePermissionDecision}
-            handleGrantToolPermission={handleGrantToolPermission} />
+          <ToolPermissionPanel requests={requests} handlePermissionDecision={handlePermissionDecision} />
         </div>
       ))}
     </div>

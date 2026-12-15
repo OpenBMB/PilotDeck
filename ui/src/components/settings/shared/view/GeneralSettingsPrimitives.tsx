@@ -18,12 +18,12 @@ export function GeneralCardHeader({ icon, title, detail, id, extra }: { icon: Re
 
 export function GeneralSelectControl({ value, onChange, options, compact = false, id, ariaLabel, disabled }: {
   value: string; onChange: (value: string) => void;
-  options: Array<{ value: string; label: string }>;
+  options: Array<{ value: string; label: string; hint?: string }>;
   compact?: boolean; id?: string; ariaLabel?: string; disabled?: boolean;
 }) {
   return <div className={compact ? 'general-select-wrap compact' : 'general-select-wrap'}>
     <select id={id} aria-label={ariaLabel} disabled={disabled} value={value} onChange={event => onChange(event.target.value)}>
-      {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+      {options.map(option => <option key={option.value} value={option.value} data-hint={option.hint} aria-description={option.hint} title={option.hint}>{option.label}</option>)}
     </select>
     <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" fill="currentColor" viewBox="0 0 256 256" aria-hidden="true">
       <path d="M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z" />

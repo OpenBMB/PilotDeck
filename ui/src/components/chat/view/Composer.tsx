@@ -179,14 +179,10 @@ export type ComposerProps = {
     decision: {
       allow?: boolean;
       message?: string;
-      rememberEntry?: string | null;
+      saveRules?: boolean;
       updatedInput?: unknown;
     },
   ) => void;
-  handleGrantToolPermission: (suggestion: {
-    entry: string;
-    toolName: string;
-  }) => { success: boolean };
   permissionMode: PermissionMode;
   onPermissionModeChange: (mode: PermissionMode) => void;
   runMode: ChatRunMode;
@@ -539,7 +535,6 @@ export default function Composer({
   onModelSelectionChange,
   pendingPermissionRequests,
   handlePermissionDecision,
-  handleGrantToolPermission,
   permissionMode,
   onPermissionModeChange,
   runMode,
@@ -826,7 +821,6 @@ export default function Composer({
         <PermissionRequestsBanner
           pendingPermissionRequests={pendingPermissionRequests}
           handlePermissionDecision={handlePermissionDecision}
-          handleGrantToolPermission={handleGrantToolPermission}
           onPlanExecutionApproved={onPlanExecutionApproved}
         />
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getPermissionSettingsPath, readPermissionSettings, writePermissionSettings } from './permissionSettings.js';
@@ -37,4 +37,26 @@ it('never turns malformed or unsupported modes into full access', () => {
   writeFileSync(getPermissionSettingsPath(env), '{"mode":"unknown","skipPermissions":true}');
   expect(runtime.readPermissionSettings(env).mode).toBe('default');
   expect(readPermissionSettings(env).mode).toBe('default');
+});
+
+it('keeps global rules and other projects when adding and removing a project override', () => {
+  const empty = { allowedTools: [], askTools: [], disallowedTools: [] };
+  writePermissionSettings({ allowedTools: ['web_search'] }, env);
+  writePermissionSettings({ ...empty, projectKey: '/a', allowedTools: ['bash:npm test'] }, env);
+  writePermissionSettings({ ...empty, projectKey: '/b', askTools: ['agent:type:explore'] }, env);
+  writePermissionSettings({ ...empty, projectKey: '/a' }, env);
+  runtime.writePermissionSettings({ mode: 'autoReview' }, env);
+  const result = readPermissionSettings(env);
+  expect(result.projectRules).toEqual({ '/b': { ...empty, askTools: ['agent:type:explore'] } });
+  expect(result.allowedTools).toEqual(['web_search']);
+  expect(result).toEqual(runtime.readPermissionSettings(env));
+});
+
+it('preserves the original file when either writer cannot parse it', () => {
+  const path = getPermissionSettingsPath(env);
+  const partial = '{"disallowedTools":[';
+  writeFileSync(path, partial);
+  expect(() => writePermissionSettings({ allowedTools: ['read_file'] }, env)).toThrow();
+  expect(() => runtime.writePermissionSettings({ mode: 'default' }, env)).toThrow();
+  expect(readFileSync(path, 'utf8')).toBe(partial);
 });

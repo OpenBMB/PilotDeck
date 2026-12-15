@@ -371,9 +371,6 @@
     "allowBatch": "Allow all once",
     "deny": "Deny",
     "denyAll": "Deny all",
-    "commandScope": "Applies to commands starting with this prefix across all projects, including other arguments and destinations.",
-    "fileScope": "Applies across all projects to files in this directory and its subdirectories.",
-    "toolScope": "Applies to this tool in all projects, including other arguments and destinations.",
     "autoApproved": "Approved by AI",
     "review": {
       "manual": "This action needs your personal confirmation.",
@@ -383,7 +380,9 @@
       "timeout": "Review timed out. Please decide.",
       "unavailable": "The reviewer is unavailable. Please decide.",
       "invalid": "No valid review was received. Please decide."
-    }
+    },
+    "projectScope": "Remember these rules in this project only",
+    "exactScope": "Allow this exact command in this project only. Changes require a new approval."
   },
   "todo": {
     "updated": "Todo list has been updated successfully",

@@ -14,8 +14,7 @@ it('keeps automatic review escalations separate even when their rule suggestion 
     requestId: reason, toolName: 'bash', input: { command: 'pnpm test' }, context: { reviewReason: reason },
   }));
   render(<I18nextProvider i18n={i18n}><PermissionRequestsBanner
-    pendingPermissionRequests={requests} handlePermissionDecision={decide}
-    handleGrantToolPermission={() => ({ success: true })} /></I18nextProvider>);
+    pendingPermissionRequests={requests} handlePermissionDecision={decide} /></I18nextProvider>);
   expect(screen.getByTitle(/Review timed out/)).toBeTruthy();
   expect(screen.getByText(/beyond your request/)).toBeTruthy();
   fireEvent.click(screen.getAllByRole('button', { name: 'Allow once' })[0]);
@@ -32,8 +31,7 @@ it('sends the answer immediately, retains an inert closing seat, then removes it
     questions: [{ question: 'Choose a route', options: [{ label: 'Continue' }] }],
   } }];
   const pane = (pending = requests) => <I18nextProvider i18n={i18n}><PermissionRequestsBanner
-    pendingPermissionRequests={pending} handlePermissionDecision={onDecision}
-    handleGrantToolPermission={() => ({ success: true })} /></I18nextProvider>;
+    pendingPermissionRequests={pending} handlePermissionDecision={onDecision} /></I18nextProvider>;
   const view = render(pane());
   const seat = view.container.querySelector('[data-question-seat]')!;
   fireEvent.click(screen.getByRole('button', { name: /Continue/ }));
@@ -56,22 +54,21 @@ it('sends the answer immediately, retains an inert closing seat, then removes it
 async function mountRequests(requests: React.ComponentProps<typeof PermissionRequestsBanner>['pendingPermissionRequests'], lang = 'en') {
   const i18n = await createTestI18n(lang);
   const decide = vi.fn();
-  const grant = vi.fn(() => ({ success: true }));
   const execute = vi.fn();
   const pane = (pending = requests) => <I18nextProvider i18n={i18n}><PermissionRequestsBanner
     pendingPermissionRequests={pending} handlePermissionDecision={decide}
-    handleGrantToolPermission={grant} onPlanExecutionApproved={execute} /></I18nextProvider>;
+    onPlanExecutionApproved={execute} /></I18nextProvider>;
   const view = render(pane());
-  return { decide, grant, execute, update: (pending: typeof requests) => view.rerender(pane(pending)) };
+  return { decide, execute, update: (pending: typeof requests) => view.rerender(pane(pending)) };
 }
 
 const button = (name: string) => screen.getByRole('button', { name });
 const command = (requestId: string) => ({
-  requestId, toolName: 'bash', input: { command: 'curl https://example.com/' + requestId, description: 'Read weather' },
+  requestId, toolName: 'bash', context: { proposedRules: ['bash:curl:*'] }, input: { command: 'curl https://example.com/' + requestId, description: 'Read weather' },
 });
 
 it('offers three direct actions and only persists the rule on Always allow', async () => {
-  const { decide, grant } = await mountRequests([command('a')], 'zh-CN');
+  const { decide } = await mountRequests([command('a')], 'zh-CN');
   expect(screen.getByText('curl https://example.com/a')).toBeTruthy();
   expect(screen.getByRole('heading', { name: '允许执行这条命令吗？' })).toBeTruthy();
   expect(screen.getByText('Read weather')).toBeTruthy();
@@ -79,15 +76,20 @@ it('offers three direct actions and only persists the rule on Always allow', asy
   expect(screen.queryByRole('checkbox')).toBeNull();
   expect(screen.getAllByRole('button').map(item => item.textContent)).toEqual(['允许一次', '始终允许', '拒绝']);
   expect(button('始终允许').title).toContain('bash:curl:*');
-  expect(grant).not.toHaveBeenCalled();
   fireEvent.click(button('始终允许'));
-  expect(grant).toHaveBeenCalledExactlyOnceWith({ entry: 'bash:curl:*', toolName: 'bash' });
-  expect(decide).toHaveBeenCalledExactlyOnceWith(['a'], { allow: true, rememberEntry: 'bash:curl:*' });
+  expect(decide).toHaveBeenCalledExactlyOnceWith(['a'], { allow: true, saveRules: true });
+});
+
+it('uses the whole server proposal even when the first command is cached', async () => {
+  const { decide } = await mountRequests([{ ...command('a'), context: { proposedRules: ['bash:npm test', 'bash:pnpm lint'] } }]);
+  expect(button('Always allow').title).toContain('bash:npm test\nbash:pnpm lint');
+  fireEvent.click(button('Always allow'));
+  expect(decide).toHaveBeenCalledExactlyOnceWith(['a'], { allow: true, saveRules: true });
 });
 
 it('shows each command and only approves the current batch once', async () => {
-  const { decide, grant, update } = await mountRequests([command('a')]);
-  expect(button('Always allow').title).toContain('other arguments and destinations');
+  const { decide, update } = await mountRequests([command('a')]);
+  expect(button('Always allow').title).toContain('project');
   update([command('a'), command('b')]);
   expect(screen.getByRole('heading', { name: 'Allow these 2 commands?' })).toBeTruthy();
   expect(screen.queryByText('Read weather')).toBeNull();
@@ -95,13 +97,12 @@ it('shows each command and only approves the current batch once', async () => {
   expect(screen.getByText('curl https://example.com/b')).toBeTruthy();
   fireEvent.click(button('Allow all once'));
   expect(decide).toHaveBeenCalledWith(['a', 'b'], { allow: true });
-  expect(grant).not.toHaveBeenCalled();
 });
 
 it('prevents duplicate persistent grants without adding a notice or details', async () => {
   localStorage.setItem('pilotdeck-settings', JSON.stringify({ allowedTools: ['bash:curl:*'] }));
   try {
-    const { decide, grant, update } = await mountRequests([command('a')]);
+    const { decide, update } = await mountRequests([{ ...command('a'), context: { proposedRules: [] } }]);
     expect(screen.queryByText(/allow rule is saved/)).toBeNull();
     expect(screen.queryByText('bash:curl:*')).toBeNull();
     expect(screen.queryByRole('checkbox')).toBeNull();
@@ -109,7 +110,6 @@ it('prevents duplicate persistent grants without adding a notice or details', as
     expect((button('Always allow') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(button('Allow once'));
     expect(decide).toHaveBeenCalledWith(['a'], { allow: true });
-    expect(grant).not.toHaveBeenCalled();
     update([{ ...command('b'), context: { reviewReason: 'timeout' } }]);
     expect(screen.getByTitle(/Review timed out/)).toBeTruthy();
   } finally {
@@ -117,46 +117,42 @@ it('prevents duplicate persistent grants without adding a notice or details', as
   }
 });
 
-it('shows file edits and explicitly saves only the proposed directory rule', async () => {
-  const { decide, grant } = await mountRequests([{ requestId: 'edit', toolName: 'edit_file',
+it('shows file edits and explicitly saves only the proposed file rule', async () => {
+  const { decide } = await mountRequests([{ requestId: 'edit', toolName: 'edit_file', context: { proposedRules: ['edit_file:/reports/week.md'] },
     input: { file_path: '/reports/week.md', old_string: 'Monday', new_string: 'Tuesday' } }], 'zh-CN');
   expect(screen.getByText('/reports/week.md')).toBeTruthy();
   expect(screen.getByText('− Monday')).toBeTruthy();
   expect(screen.getByText('+ Tuesday')).toBeTruthy();
-  expect(button('始终允许').title).toContain('edit_file:/reports/*');
+  expect(button('始终允许').title).toContain('edit_file:/reports/week.md');
   fireEvent.click(button('始终允许'));
-  expect(grant).toHaveBeenCalledWith({ entry: 'edit_file:/reports/*', toolName: 'edit_file' });
-  expect(decide).toHaveBeenCalledWith(['edit'], { allow: true, rememberEntry: 'edit_file:/reports/*' });
+  expect(decide).toHaveBeenCalledWith(['edit'], { allow: true, saveRules: true });
 });
 
 it('disables persistent approval without an applicable directory rule', async () => {
-  const { decide, grant } = await mountRequests([{ requestId: 'write', toolName: 'write_file',
+  const { decide } = await mountRequests([{ requestId: 'write', toolName: 'write_file',
     input: { file_path: 'notes.md', content: 'Hello' } }]);
   expect(screen.getByText('notes.md')).toBeTruthy();
   expect((button('Always allow') as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(button('Allow once'));
   expect(decide).toHaveBeenCalledWith(['write'], { allow: true });
-  expect(grant).not.toHaveBeenCalled();
 });
 
 it.each(['manual', 'risk', 'scope'])('limits %s handoffs to the current action', async reviewReason => {
-  const { decide, grant } = await mountRequests([{ ...command('a'), context: { reviewReason } }]);
+  const { decide } = await mountRequests([{ ...command('a'), context: { reviewReason, proposedRules: ['bash:curl:*'] } }]);
   expect((button('Always allow') as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(button('Deny'));
   expect(decide).toHaveBeenCalledWith(['a'], { allow: false, message: 'User denied tool use' });
-  expect(grant).not.toHaveBeenCalled();
 });
 
 it('keeps an unknown tool input visible and never grants a rule on a batch denial', async () => {
-  const { decide, grant } = await mountRequests(['one', 'two'].map(requestId => ({
-    requestId, toolName: 'mcp__demo__lookup', input: { query: requestId },
+  const { decide } = await mountRequests(['one', 'two'].map(requestId => ({
+    requestId, toolName: 'mcp__demo__lookup', context: { proposedRules: ['mcp__demo__lookup'] }, input: { query: requestId },
   })));
   expect(screen.getByText(/"one"/)).toBeTruthy();
   expect(screen.getByText(/"two"/)).toBeTruthy();
   expect(screen.getAllByText('mcp__demo__lookup')).toHaveLength(2);
   fireEvent.click(button('Deny all'));
   expect(decide).toHaveBeenCalledWith(['one', 'two'], { allow: false, message: 'User denied tool use' });
-  expect(grant).not.toHaveBeenCalled();
 });
 
 const plan = { requestId: 'plan', toolName: 'ExitPlanModeV2', input: { plan: '1. Read forecast' } };

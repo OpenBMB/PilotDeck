@@ -1066,7 +1066,11 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                     requestId: event.requestId,
                     toolName: event.toolName,
                     input: event.payload,
-                    context: { provider, ...(event.reviewReason ? { reviewReason: event.reviewReason } : {}) },
+                    context: {
+                        provider,
+                        ...(event.reviewReason ? { reviewReason: event.reviewReason } : {}),
+                        ...(Array.isArray(event.proposedRules) ? { proposedRules: event.proposedRules } : {}),
+                    },
                 }),
             ];
         case 'elicitation_request':
@@ -1615,14 +1619,7 @@ function sendBridgeStatusEvent(writer, statusEvent, sessionKey, provider, runId)
  * it). The transcript on disk is named after the same key, so
  * `/api/sessions/<sessionKey>/messages` resolves cleanly.
  *
- * Permission grants accumulated via the in-banner "Allow + remember"
- * action are stored server-side for the duration of the agent session
- * (see `createGatewayPermissionHook`) — `toolsSettings.allowedTools`
- * pre-population from the legacy settings panel is currently NOT
- * re-played here because the override map lives in another process.
- * That feature can be restored by extending `submitTurn` to carry an
- * optional `permissionAllow[]` payload; not needed for the common
- * banner-driven flow.
+ * Project grants are computed and saved in the gateway for the pending call.
  *
  * @param {string} command User prompt text.
  * @param {object} options Legacy options blob from the WS frame.
@@ -2489,6 +2486,7 @@ export async function decidePermissionViaGateway(requestId, decision, options = 
                 requestId,
                 decision: decision === 'allow' || decision === true ? 'allow' : 'deny',
                 remember: options.remember,
+                ...(options.saveRules === true ? { saveRules: true } : {}),
                 reason: options.reason,
             });
             if (result?.delivered) return true;

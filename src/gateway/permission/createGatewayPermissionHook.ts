@@ -1,3 +1,4 @@
+import { grantScope, proposeProjectRules, saveProjectGrant } from "../../permission/policy/projectGrants.js";
 import { approvalScope, type ApprovalReviewer } from "../../permission/review/ApprovalReviewer.js";
 import { randomUUID } from "node:crypto";
 import type { CallbackHookHandler } from "../../extension/hooks/execution/CallbackHookExecutor.js";
@@ -31,6 +32,7 @@ export type CreateGatewayPermissionHookOptions = {
   /** Inject a deterministic UUID for tests. */
   uuid?: () => string;
   reviewer?: ApprovalReviewer;
+  project?: { key: string; env: NodeJS.ProcessEnv };
 };
 
 /**
@@ -43,13 +45,10 @@ export type CreateGatewayPermissionHookOptions = {
  *   3. Handler emits a `permission_request` GatewayEvent into the
  *      active `submitTurn` queue, mints a `requestId`, and parks itself
  *      on a Promise registered with the GatewayPermissionBus.
- *   4. The Web UI's banner fires `permissionDecide(requestId, allow/deny,
- *      remember)`, which the gateway routes to `bus.consume(...)`, which
- *      resolves the Promise.
- *   5. If `decision.remember && allow`, push a session-scoped allow rule
- *      into the shared `permissionRules` array so the live
- *      PermissionContext picks it up on the very next decide() call —
- *      no need to wait for the next turn to re-sync from the frontend.
+ *   4. The client calls `permissionDecide` and the bus resolves the Promise.
+ *   5. On `saveRules`, revalidate the server proposal and save it for this
+ *      project before authorizing execution. Legacy channel decisions with
+ *      `remember` only affect the live session.
  *   6. Return a hook output containing `specific.decision`, which the
  *      HookRuntime turns into a `permission_request_result` effect that
  *      ToolRuntime maps back into an allow/deny final decision.
@@ -86,11 +85,17 @@ export function createGatewayPermissionHook(
     }
     const requestId = options.uuid ? options.uuid() : randomUUID();
 
+    const grant = grantScope.getStore();
+    const project = options.project;
+    const canSave = project && grant?.eligible && grant.toolCallId === toolCallId && grant.tool === toolName
+      && !["risk", "scope", "manual"].includes(scope?.record?.reason ?? "");
+    const proposedRules = canSave ? proposeProjectRules(toolName, payload, grant.context) : [];
     const delivered = options.emit({
       type: "permission_request",
       requestId,
       toolName,
       payload,
+      ...(grant ? { proposedRules } : {}),
       ...(scope?.record ? { reviewReason: scope.record.reason } : {}),
     });
 
@@ -128,7 +133,21 @@ export function createGatewayPermissionHook(
       if (signal && onAbort) signal.removeEventListener("abort", onAbort);
     });
 
-    if (decision.decision === "allow" && decision.remember) {
+    if (decision.decision === "allow" && decision.saveRules === true) {
+      let saved = false;
+      if (canSave && proposedRules.length && !signal?.aborted) {
+        try {
+          saved = saveProjectGrant(project.key, toolName, payload, grant.context, proposedRules, project.env);
+        } catch {
+          // A failed write must not authorize this call or create a live grant.
+        }
+      }
+      if (!saved) return {
+        type: "sync", specific: { hookEventName: "PermissionRequest", decision: {
+          behavior: "deny", message: "The project permission could not be saved. Check the current rules and retry.",
+        } },
+      } satisfies PilotDeckHookSyncOutput;
+    } else if (!grant && decision.decision === "allow" && decision.remember) {
       // Mutate the live array shared with PermissionContext.rules.allow
       // so the next tool.checkPermissions() / decide() in this same turn
       // walks the allow branch instead of asking again.

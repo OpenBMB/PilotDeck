@@ -225,7 +225,7 @@
       "mcpServers": "连接本地工具与远程服务，让智能体可以安全使用外部能力和上下文。",
       "officePreview": "选择 Office 文档的只读预览方式。PDF 始终使用 PilotDeck 内置浏览器，不受此设置影响。",
       "computerUse": "开启后，PilotDeck 可以查看屏幕并操作本机应用。",
-      "privacy": "为所有项目设置权限，选择哪些操作可以自动执行、需要确认或禁止。",
+      "privacy": "设置全局访问权限，也可以为单个项目配置工具规则。",
       "advanced": "管理应用级的重试、服务与环境变量配置。",
       "about": "查看当前版本并检查更新。",
       "aboutWeb": "查看当前版本和 GitHub 发行信息。"
@@ -741,7 +741,7 @@
       "configured": "已配置"
     },
     "decision": {
-      "default": "跟随默认",
+      "default": "默认设置",
       "allowedTools": "自动允许",
       "askTools": "执行前确认",
       "disallowedTools": "禁止"
@@ -784,26 +784,33 @@
       "exact": "指定命令",
       "pattern": "通配符匹配",
       "folder": "文件夹及子目录",
-      "single": "指定文件"
+      "single": "指定文件",
+      "domain": "指定域名",
+      "type": "子智能体类型",
+      "fingerprint": "仅这条完整命令 · 指纹"
     },
     "errors": {
       "invalidTool": "请输入工具标识，例如 mcp__example__search。内置工具请从操作列表选择。",
-      "unsupported": "此工具不支持限定范围，当前规则会匹配整个工具。选择「跟随默认」可移除。",
+      "unsupported": "此工具不支持限定范围，当前规则会匹配整个工具。选择「默认设置」可移除。",
       "wildcard": "如需使用 *，请选择通配符匹配。",
       "absolute": "请使用绝对路径，例如 /work/reports 或 C:\\work\\reports。",
-      "duplicate": "这个操作和范围已配置。请在已配置列表修改原规则。"
+      "duplicate": "这个操作和范围已配置。请在已配置列表修改原规则。",
+      "domain": "请输入域名，例如 example.com，不含协议、路径或通配符。",
+      "type": "请输入子智能体类型，例如 explore。"
     },
     "help": {
-      "prefix": "匹配以这段文字开头的命令，包括后续参数和同前缀的其他命令。",
+      "prefix": "自动允许按完整命令词匹配，可包含后续参数。",
       "exact": "匹配这条命令，不包含额外参数。",
       "pattern": "* 匹配任意长度的文本，包括路径分隔符。",
       "folder": "匹配该文件夹及其所有子目录中的文件。",
       "terminal": "带范围的允许规则只适用于启动命令，不授权后续终端输入。",
       "broad": "匹配的操作将无需确认即可执行，请检查范围。",
       "single": "只匹配该文件的完整路径。",
-      "required": "输入内容后可预览规则。"
+      "required": "输入内容后可预览规则。",
+      "domain": "只匹配这个域名，不包含子域名。仅适用于访问网页工具，不影响命令行。",
+      "type": "只匹配指定的子智能体类型。"
     },
-    "priority": "多条个人规则同时匹配时，优先禁止，其次确认，最后允许。选择「跟随默认」可移除规则。",
+    "priority": "全局和项目规则同时生效。禁止优先，其次是执行前确认，最后是自动允许。选择「默认设置」移除当前规则。",
     "customTitle": "其他工具",
     "invalid": "这条规则与已保存的设置冲突，请重新打开编辑器。",
     "presets": {
@@ -825,7 +832,15 @@
     "inherit": "跟随主对话模型",
     "modelHint": "审批模型会收到本轮请求和操作摘要。选择其他服务商时，这些信息会发送给该服务商。",
     "missingModel": "所选模型不可用，审批将交给你。请重新选择模型。",
-    "unavailable": "模型不可用"
+    "unavailable": "模型不可用",
+    "decisionHint": {
+      "default": "根据当前访问权限和系统安全策略决定",
+      "allowedTools": "无需审批，直接执行",
+      "askTools": "每次执行前都需要你批准",
+      "disallowedTools": "阻止执行此操作"
+    },
+    "ruleProject": "规则适用项目",
+    "globalRules": "所有项目"
   },
   "mcpServers": {
     "title": "MCP 服务器",

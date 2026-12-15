@@ -1,7 +1,7 @@
 import { isAbsolute, relative, resolve } from "node:path";
 import type { PilotDeckToolDefinition, PilotDeckToolRuntimeContext } from "../../tool/index.js";
 import { buildPlanModeViolationMessage, buildPlanModeBashViolationMessage } from "../../tool/planModeConstraints.js";
-import { matchPermissionRule } from "../policy/matchPermissionRule.js";
+import { matchPermissionRule, shellCoverage } from "../policy/matchPermissionRule.js";
 import type {
   PermissionContext,
   PermissionDecision,
@@ -55,7 +55,10 @@ export class PermissionRuntime {
 
     // A remembered allow suppresses normal tool prompts. Interactive hard
     // denials and explicit user confirmations have already taken precedence.
-    const allowRule = findMatchingRule(applicable(permissionContext.rules.allow), tool.name, input, permissionContext);
+    const allowRules = applicable(permissionContext.rules.allow);
+    const direct = findMatchingRule(allowRules, tool.name, input, permissionContext);
+    const coverage = !direct && allowRules.length ? shellCoverage(allowRules, tool.name, input) : undefined;
+    const allowRule = direct ?? (coverage?.missing.length === 0 ? coverage.matched[0] : undefined);
     if (allowRule) {
       // Plan mode deny takes precedence over user allow rules for
       // non-readonly tools (except plan-directory markdown writes). Without this guard,
@@ -72,6 +75,7 @@ export class PermissionRuntime {
           type: "rule",
           behavior: "allow",
           rule: allowRule,
+          ...(coverage ? { matchedRules: coverage.matched } : {}),
           message: `Allow rule permits ${tool.name}.`,
         });
       }
