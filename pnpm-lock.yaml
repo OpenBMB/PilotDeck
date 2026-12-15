@@ -301,8 +301,8 @@ importers:
         specifier: 0.4.0
         version: 0.4.0
       docx-vanilla-viewer:
-        specifier: ^2.4.1
-        version: 2.4.1(react@18.3.1)(three@0.187.0)
+        specifier: ^2.7.0
+        version: 2.7.0(react@18.3.1)(three@0.187.0)
       exceljs:
         specifier: 4.4.0
         version: 4.4.0
@@ -355,14 +355,14 @@ importers:
         specifier: ^1.1.0-beta34
         version: 1.1.0
       ooxml-core:
-        specifier: ^2.13.0
-        version: 2.14.1
+        specifier: ^2.19.0
+        version: 2.19.0
       pdfjs-dist:
         specifier: ^6.1.200
         version: 6.1.200
       pptx-vanilla-viewer:
-        specifier: ^4.9.0
-        version: 4.10.1(react@18.3.1)(yjs@13.6.33)
+        specifier: ^4.14.1
+        version: 4.14.1(react@18.3.1)(yjs@13.6.33)
       react:
         specifier: ^18.2.0
         version: 18.3.1
@@ -3830,8 +3830,8 @@ packages:
   docx-preview@0.4.0:
     resolution: {integrity: sha512-OdKtE/uj3M4RfGarLkGjahUzRg8/kBp0Sraj1r1NAY1tp/sTpHOBqDrzVf9onMBt9vxP6SdQ6bpLCUCsFwjgcA==}
 
-  docx-vanilla-viewer@2.4.1:
-    resolution: {integrity: sha512-ObQaOhXtehXwDzmJ893abn6fPAeVF6Hb5qBX22nk+KOP4sWTEJydawjZqq0kO8Xc0vzJ2V8KSAdsS5aYiokirw==}
+  docx-vanilla-viewer@2.7.0:
+    resolution: {integrity: sha512-+KqMpvXA9FhuBORJ7fMj0BD0WWKJRShesABHrlkIOg2oGQlnQ1hMDbmWcinE1jgFZU+cbEXZB0f9NpM3sF1jUg==}
     engines: {node: '>=22.3'}
 
   dom-accessibility-api@0.5.16:
@@ -5736,8 +5736,8 @@ packages:
   oniguruma-to-es@4.3.6:
     resolution: {integrity: sha512-csuQ9x3Yr0cEIs/Zgx/OEt9iBw9vqIunAPQkx19R/fiMq2oGVTgcMqO/V3Ybqefr1TBvosI6jU539ksaBULJyA==}
 
-  ooxml-core@2.14.1:
-    resolution: {integrity: sha512-Bir5aNcqVMjb+ZdOfi0iopAEe/xxT4/zBtG0WaiGQdlBaqbc9VvIXIm35xhQWc/tSDLyBclaDjNLlgVYKuWLQA==}
+  ooxml-core@2.19.0:
+    resolution: {integrity: sha512-JQOh5ukfYkFz22YFHQ2ZHDcHdIs8FLBOTJDpdutqBbfgoADl35PMGNu8Gg2+mcEW35SjXeBsne8TTF37pZmCKg==}
     engines: {node: '>=22.3'}
     hasBin: true
     peerDependencies:
@@ -5751,6 +5751,27 @@ packages:
 
   ooxml-ui@2.13.1:
     resolution: {integrity: sha512-n7z5gi2wf2yoIDXBl7SaxLOD2N0+2EgFKcvTcNIB81aDcwny2DcE1cKPwjJjKjH2r2i6V1Eaaaps+lChEaw3iw==}
+    engines: {node: '>=22.3'}
+    peerDependencies:
+      ai: '>=6.0.0 <8'
+      react: '>=18'
+      solid-js: ^1.9.0
+      three: ^0.187.0
+      vue: ^3.5.0
+    peerDependenciesMeta:
+      ai:
+        optional: true
+      react:
+        optional: true
+      solid-js:
+        optional: true
+      three:
+        optional: true
+      vue:
+        optional: true
+
+  ooxml-ui@2.17.1:
+    resolution: {integrity: sha512-UOkqmcVy2lpXaDvaO9qRke+WfxeakPF2dpteVyr+pw2cvBB0gseAYNVUaYSGZtZf+TOAqKdCg4fRF9Aa5Lesrg==}
     engines: {node: '>=22.3'}
     peerDependencies:
       ai: '>=6.0.0 <8'
@@ -6013,8 +6034,8 @@ packages:
     engines: {node: '>=14.0.0'}
     hasBin: true
 
-  pptx-vanilla-viewer@4.10.1:
-    resolution: {integrity: sha512-9DGnIRd57ZrETXS8rf/GtzLQsdsiNGfLojPYLa6lvqP6G59x6YTBrIN+I8G66YPZfKPWRpwUo2AIPg94UbAmHw==}
+  pptx-vanilla-viewer@4.14.1:
+    resolution: {integrity: sha512-xAvUEEjxa3U1sJnTd4728OeT5L6YUILU6I6br78RxENcWb0822LAbKgYKUcLWDt0P8JY2fFX8LozmG50I/0teQ==}
     engines: {node: '>=22.3'}
     peerDependencies:
       ai: '>=6.0.0 <8'
@@ -6095,8 +6116,14 @@ packages:
   prosemirror-transform@1.12.8:
     resolution: {integrity: sha512-OmqKxAqqZzJlkTqxV3VSd/6puAHDEpM3brVPGWDj5O4Ji+VTA+zFIN93nVfyzCY9aRppUj/ZI74pZqzSHa2XEg==}
 
+  prosemirror-transform@1.13.0:
+    resolution: {integrity: sha512-vWI7Z5+bhUhc7Ntx4zLAUKKUMTMBEFtDXLU33fiWqOcyq3TMZhB0TRtQwWVVJPf45rGAB6DRxc26EJa+PaGdAA==}
+
   prosemirror-view@1.43.1:
     resolution: {integrity: sha512-rInvs6bSncGi5ns8FfHdmSlqAg8u+fFwmwME6xx9zxnMgq4evMiiswqvam7LnOPLrMNjhw6ax542LWLIXDH1EA==}
+
+  prosemirror-view@1.44.4:
+    resolution: {integrity: sha512-en23VTenVnc5O2Mes9akMWcwuzVBSP32RLqRVH9n/aHqiVuz1dkQdDBPuE+S20HLVe7C2n66rrCgFBoHzJ7fOg==}
 
   protobufjs@7.6.1:
     resolution: {integrity: sha512-4K0myLaWL5EteuSAro91EGFgcfVgxb64Jx+7oDAY6GOkXD4M69yuSEljNcInGVCA5sOPxmZ/EqDLj2x0Q0+Ygg==}
@@ -7693,7 +7720,7 @@ snapshots:
 
   '@christophervr/xlsx-core@2.1.0':
     dependencies:
-      ooxml-core: 2.14.1
+      ooxml-core: 2.19.0
     transitivePeerDependencies:
       - '@napi-rs/canvas'
       - node-forge
@@ -11032,7 +11059,7 @@ snapshots:
 
   docx-core@2.2.0:
     dependencies:
-      ooxml-core: 2.14.1
+      ooxml-core: 2.19.0
     transitivePeerDependencies:
       - '@napi-rs/canvas'
       - node-forge
@@ -11041,11 +11068,11 @@ snapshots:
     dependencies:
       jszip: 3.10.1
 
-  docx-vanilla-viewer@2.4.1(react@18.3.1)(three@0.187.0):
+  docx-vanilla-viewer@2.7.0(react@18.3.1)(three@0.187.0):
     dependencies:
       docx-core: 2.2.0
-      ooxml-core: 2.14.1
-      ooxml-ui: 2.13.1(react@18.3.1)(three@0.187.0)
+      ooxml-core: 2.19.0
+      ooxml-ui: 2.17.1(react@18.3.1)(three@0.187.0)
     transitivePeerDependencies:
       - '@napi-rs/canvas'
       - ai
@@ -13525,7 +13552,7 @@ snapshots:
       regex: 6.1.0
       regex-recursion: 6.0.2
 
-  ooxml-core@2.14.1:
+  ooxml-core@2.19.0:
     dependencies:
       '@xmldom/xmldom': 0.9.12
       emf-converter: 5.0.14
@@ -13542,10 +13569,10 @@ snapshots:
       prosemirror-model: 1.25.13
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.12.8
-      prosemirror-view: 1.43.1
+      prosemirror-view: 1.44.4
       utif: 3.1.0
       xpath: 0.1.0
-      y-prosemirror: 1.3.7(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.43.1)(y-protocols@1.0.7(yjs@13.6.33))(yjs@13.6.33)
+      y-prosemirror: 1.3.7(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.44.4)(y-protocols@1.0.7(yjs@13.6.33))(yjs@13.6.33)
       y-protocols: 1.0.7(yjs@13.6.33)
       yjs: 13.6.33
 
@@ -13554,7 +13581,7 @@ snapshots:
       dompurify: 3.5.1
       emf-converter: 5.0.9
       lit: 3.3.3
-      ooxml-core: 2.14.1
+      ooxml-core: 2.19.0
       opentype.js: 2.0.0
       prosemirror-collab: 1.3.1
       prosemirror-commands: 1.7.2
@@ -13564,6 +13591,30 @@ snapshots:
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.12.8
       prosemirror-view: 1.43.1
+      yjs: 13.6.33
+      zod: 4.6.7
+    optionalDependencies:
+      react: 18.3.1
+      three: 0.187.0
+    transitivePeerDependencies:
+      - '@napi-rs/canvas'
+      - node-forge
+
+  ooxml-ui@2.17.1(react@18.3.1)(three@0.187.0):
+    dependencies:
+      dompurify: 3.5.1
+      emf-converter: 5.0.14
+      lit: 3.3.3
+      ooxml-core: 2.19.0
+      opentype.js: 2.0.0
+      prosemirror-collab: 1.3.1
+      prosemirror-commands: 1.7.2
+      prosemirror-history: 1.5.3
+      prosemirror-keymap: 1.2.3
+      prosemirror-model: 1.25.13
+      prosemirror-state: 1.4.4
+      prosemirror-transform: 1.13.0
+      prosemirror-view: 1.44.4
       yjs: 13.6.33
       zod: 4.6.7
     optionalDependencies:
@@ -13811,7 +13862,7 @@ snapshots:
       commander: 9.5.0
     optional: true
 
-  pptx-vanilla-viewer@4.10.1(react@18.3.1)(yjs@13.6.33):
+  pptx-vanilla-viewer@4.14.1(react@18.3.1)(yjs@13.6.33):
     dependencies:
       dompurify: 3.5.1
       fast-xml-parser: 5.12.1
@@ -13819,8 +13870,8 @@ snapshots:
       jspdf: 4.2.1
       jszip: 3.10.2
       lucide: 1.89.0
-      ooxml-core: 2.14.1
-      ooxml-ui: 2.13.1(react@18.3.1)(three@0.187.0)
+      ooxml-core: 2.19.0
+      ooxml-ui: 2.17.1(react@18.3.1)(three@0.187.0)
       opentype.js: 2.0.0
     optionalDependencies:
       three: 0.187.0
@@ -13907,7 +13958,7 @@ snapshots:
     dependencies:
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.12.8
-      prosemirror-view: 1.43.1
+      prosemirror-view: 1.44.4
       rope-sequence: 1.3.4
 
   prosemirror-keymap@1.2.3:
@@ -13923,9 +13974,13 @@ snapshots:
     dependencies:
       prosemirror-model: 1.25.13
       prosemirror-transform: 1.12.8
-      prosemirror-view: 1.43.1
+      prosemirror-view: 1.44.4
 
   prosemirror-transform@1.12.8:
+    dependencies:
+      prosemirror-model: 1.25.13
+
+  prosemirror-transform@1.13.0:
     dependencies:
       prosemirror-model: 1.25.13
 
@@ -13934,6 +13989,12 @@ snapshots:
       prosemirror-model: 1.25.13
       prosemirror-state: 1.4.4
       prosemirror-transform: 1.12.8
+
+  prosemirror-view@1.44.4:
+    dependencies:
+      prosemirror-model: 1.25.13
+      prosemirror-state: 1.4.4
+      prosemirror-transform: 1.13.0
 
   protobufjs@7.6.1:
     dependencies:
@@ -15516,7 +15577,7 @@ snapshots:
   xlsx-vanilla-viewer@2.3.1(react@18.3.1)(three@0.187.0):
     dependencies:
       '@christophervr/xlsx-core': 2.1.0
-      ooxml-core: 2.14.1
+      ooxml-core: 2.19.0
       ooxml-ui: 2.13.1(react@18.3.1)(three@0.187.0)
     transitivePeerDependencies:
       - '@napi-rs/canvas'
@@ -15539,12 +15600,12 @@ snapshots:
 
   xtend@4.0.2: {}
 
-  y-prosemirror@1.3.7(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.43.1)(y-protocols@1.0.7(yjs@13.6.33))(yjs@13.6.33):
+  y-prosemirror@1.3.7(prosemirror-model@1.25.13)(prosemirror-state@1.4.4)(prosemirror-view@1.44.4)(y-protocols@1.0.7(yjs@13.6.33))(yjs@13.6.33):
     dependencies:
       lib0: 0.2.120
       prosemirror-model: 1.25.13
       prosemirror-state: 1.4.4
-      prosemirror-view: 1.43.1
+      prosemirror-view: 1.44.4
       y-protocols: 1.0.7(yjs@13.6.33)
       yjs: 13.6.33
 
