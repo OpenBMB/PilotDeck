@@ -373,51 +373,55 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       extraChannels.map((ch) => [ch.channelKey, extraChannelFingerprint(snapshot.config.adapters, ch.channelKey)] as const),
     );
     const feishuCfg = snapshot.config.adapters?.feishu;
-    const savedFeishuState = await channelStatePersistence.load<FeishuSessionMapperState>("feishu");
-    const feishuChannel = feishuCfg?.enabled === true
-      ? new (await import('../adapters/channel/feishu/FeishuChannel.js')).FeishuChannel({
-          appId: feishuCfg.appId,
-          appSecret: feishuCfg.appSecret,
-          encryptKey: feishuCfg.encryptKey,
-          verifyToken: feishuCfg.verifyToken,
-          connectionMode: feishuCfg.connectionMode,
-          domainName: feishuCfg.domainName,
-          permissionMode: feishuCfg.permissionMode,
-          mapper: savedFeishuState ? new (await import('../adapters/channel/feishu/FeishuSessionMapper.js')).FeishuSessionMapper(savedFeishuState) : undefined,
-          onStateChange: (state) => channelStatePersistence.save("feishu", state),
-        })
-      : undefined;
+    let feishuChannel;
+    if (feishuCfg?.enabled === true) {
+      const savedFeishuState = await channelStatePersistence.load<FeishuSessionMapperState>("feishu");
+      feishuChannel = new (await import('../adapters/channel/feishu/FeishuChannel.js')).FeishuChannel({
+        appId: feishuCfg.appId,
+        appSecret: feishuCfg.appSecret,
+        encryptKey: feishuCfg.encryptKey,
+        verifyToken: feishuCfg.verifyToken,
+        connectionMode: feishuCfg.connectionMode,
+        domainName: feishuCfg.domainName,
+        permissionMode: feishuCfg.permissionMode,
+        mapper: savedFeishuState ? new (await import('../adapters/channel/feishu/FeishuSessionMapper.js')).FeishuSessionMapper(savedFeishuState) : undefined,
+        onStateChange: (state) => channelStatePersistence.save("feishu", state),
+      });
+    }
     const weixinCfg = snapshot.config.adapters?.weixin;
-    const savedWeixinState = await channelStatePersistence.load<WeixinSessionMapperState>("weixin");
-    const weixinChannel = weixinCfg?.enabled === true
-      ? new (await import('../adapters/channel/weixin/WeixinChannel.js')).WeixinChannel({
-          mapper: savedWeixinState ? new (await import('../adapters/channel/weixin/WeixinSessionMapper.js')).WeixinSessionMapper(savedWeixinState) : undefined,
-          onStateChange: (state) => channelStatePersistence.save("weixin", state),
-        })
-      : undefined;
+    let weixinChannel;
+    if (weixinCfg?.enabled === true) {
+      const savedWeixinState = await channelStatePersistence.load<WeixinSessionMapperState>("weixin");
+      weixinChannel = new (await import('../adapters/channel/weixin/WeixinChannel.js')).WeixinChannel({
+        mapper: savedWeixinState ? new (await import('../adapters/channel/weixin/WeixinSessionMapper.js')).WeixinSessionMapper(savedWeixinState) : undefined,
+        onStateChange: (state) => channelStatePersistence.save("weixin", state),
+      });
+    }
     const qqCfg = snapshot.config.adapters?.qq;
-    const savedQQState = await channelStatePersistence.load<QQSessionMapperState>("qq");
-    const qqChannel = qqCfg?.enabled === true
-      ? new (await import('../adapters/channel/qq/QQChannel.js')).QQChannel({
-          appId: qqCfg.appId,
-          clientSecret: qqCfg.clientSecret,
-          allowGroups: qqCfg.allowGroups,
-          triggerPrefixes: qqCfg.triggerPrefixes,
-          maxMessageLength: qqCfg.maxMessageLength,
-          mapper: savedQQState ? new (await import('../adapters/channel/qq/QQSessionMapper.js')).QQSessionMapper(savedQQState) : undefined,
-          onStateChange: (state) => channelStatePersistence.save("qq", state),
-        })
-      : undefined;
+    let qqChannel;
+    if (qqCfg?.enabled === true) {
+      const savedQQState = await channelStatePersistence.load<QQSessionMapperState>("qq");
+      qqChannel = new (await import('../adapters/channel/qq/QQChannel.js')).QQChannel({
+        appId: qqCfg.appId,
+        clientSecret: qqCfg.clientSecret,
+        allowGroups: qqCfg.allowGroups,
+        triggerPrefixes: qqCfg.triggerPrefixes,
+        maxMessageLength: qqCfg.maxMessageLength,
+        mapper: savedQQState ? new (await import('../adapters/channel/qq/QQSessionMapper.js')).QQSessionMapper(savedQQState) : undefined,
+        onStateChange: (state) => channelStatePersistence.save("qq", state),
+      });
+    }
     const wecomCfg = snapshot.config.adapters?.wecom;
-    const savedWeComState = await channelStatePersistence.load<WeComSessionMapperState>("wecom");
-    const wecomChannel = wecomCfg?.enabled === true
-      ? new (await import('../adapters/channel/wecom/WeComChannel.js')).WeComChannel({
-          botKey: wecomCfg.token,
-          extra: wecomCfg.extra,
-          mapper: savedWeComState ? new (await import('../adapters/channel/wecom/WeComSessionMapper.js')).WeComSessionMapper(savedWeComState) : undefined,
-          onStateChange: (state) => channelStatePersistence.save("wecom", state),
-        })
-      : undefined;
+    let wecomChannel;
+    if (wecomCfg?.enabled === true) {
+      const savedWeComState = await channelStatePersistence.load<WeComSessionMapperState>("wecom");
+      wecomChannel = new (await import('../adapters/channel/wecom/WeComChannel.js')).WeComChannel({
+        botKey: wecomCfg.token,
+        extra: wecomCfg.extra,
+        mapper: savedWeComState ? new (await import('../adapters/channel/wecom/WeComSessionMapper.js')).WeComSessionMapper(savedWeComState) : undefined,
+        onStateChange: (state) => channelStatePersistence.save("wecom", state),
+      });
+    }
     const allChannels = [...extraChannels, ...(wecomChannel ? [wecomChannel] : [])];
     const server = await startPilotDeckServer({
       gateway,
