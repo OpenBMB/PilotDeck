@@ -76,6 +76,31 @@ test('resuming a dirty session never disposes a running turn; the next owning tu
   assert.equal(disposed, 1);
 });
 
+test('retrying an unavailable Python installation keeps sessions until the environment changes', async t => {
+  const { createLocalGateway } = await import('../../src/cli/createLocalGateway.js');
+  const { PythonRuntimeManager } = await import('../../src/runtime/pythonRuntime.js');
+  const home = await mkdtemp(join(tmpdir(), 'pilotdeck-python-retry-'));
+  const configPath = join(home, 'pilotdeck.yaml');
+  await writeFile(configPath, 'agent: { model: test/model }\nmodel: { providers: { test: { protocol: openai, url: "https://example.test/v1", apiKey: fixture, models: { model: {} } } } }\ntelemetry: { enabled: false }\n');
+  const env = { PILOT_HOME: home, PILOTDECK_CONFIG_PATH: configPath, PILOTDECK_PYTHON_ROOT: home };
+  let repaired = false;
+  t.mock.method(PythonRuntimeManager.prototype as unknown as { prepare(): Promise<unknown> }, 'prepare', async () => {
+    if (!repaired) throw new Error('fixture installation unavailable');
+    return { env, status: { enabled: true, state: 'ready', executable: process.execPath } };
+  });
+  const local = createLocalGateway({ pilotHome: home, projectRoot: home, env });
+  t.after(async () => { local.dispose(); await rm(home, { recursive: true, force: true }); });
+  const runtime = local.registry.resolve(home);
+  runtime.python = (await local.registry.refreshPython(true)).snapshot;
+  assert.equal(runtime.python.status.state, 'unavailable');
+  await local.registry.refreshPython(true, false);
+  assert.equal(local.registry.resolve(home) === runtime, true, 'retry alone must not evict a project');
+  await local.registry.refreshPython(true);
+  repaired = true;
+  assert.equal((await local.registry.refreshPython(true)).changed, true);
+  assert.notEqual(local.registry.resolve(home), runtime);
+});
+
 test('cold Python verification never holds a chat turn and a command joins the same verification', { timeout: 20000 }, async t => {
   const { PythonRuntimeManager } = await import('../../src/runtime/pythonRuntime.js');
   const { NodeShellCommandRunner } = await import('../../src/tool/builtin/bash/commandRunner.js');

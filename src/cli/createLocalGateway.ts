@@ -956,8 +956,14 @@ class ProjectRuntimeRegistry {
 
   async refreshPython(enabled: boolean, wait = true): Promise<{ snapshot: PythonRuntimeSnapshot; changed: boolean }> {
     const snapshot = await this.python.resolve(enabled, { wait });
-    const changed = [...this.runtimes.values()].some(runtime => runtime.python
-      && (runtime.python.status.state !== snapshot.status.state || runtime.python.status.executable !== snapshot.status.executable));
+    const changed = [...this.runtimes.values()].some(runtime => {
+      const previous = runtime.python?.status;
+      if (!previous) return false;
+      // Retrying a failed verification has not changed the environment. Keep
+      // existing sessions and their processes until the repair succeeds.
+      if (previous.state === 'unavailable' && snapshot.status.state === 'initializing') return false;
+      return previous.state !== snapshot.status.state || previous.executable !== snapshot.status.executable;
+    });
     if (changed) this.retire();
     return { snapshot, changed };
   }
