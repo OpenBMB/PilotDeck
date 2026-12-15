@@ -22,6 +22,16 @@ type Run = (command: string, args: string[], env: NodeJS.ProcessEnv) => Promise<
 const exec = promisify(execFile);
 const run: Run = async (command, args, env) => (await exec(command, args, { env, windowsHide: true, timeout: 60000, maxBuffer: 1024 * 1024 })).stdout;
 const exists = async (path: string) => access(path).then(() => true, () => false);
+const BACKGROUND_RETRY_DELAY_MS = 60_000;
+
+/** OpenBLAS #6011: some Linux guests report generic Arm, SME and no SVE.
+ * The bundled kernels otherwise select ARMV9SME and fault during import. */
+export function needsArmv8Blas(cpuInfo: string): boolean {
+  const features = /^Features\s*:\s*(.*)$/mi.exec(cpuInfo)?.[1]?.split(/\s+/) ?? [];
+  return /^CPU implementer\s*:\s*0x41$/mi.test(cpuInfo)
+    && /^CPU part\s*:\s*0x000$/mi.test(cpuInfo)
+    && features.includes('sme') && !features.includes('sve');
+}
 const getEnv = (env: NodeJS.ProcessEnv, name: string) => env[Object.keys(env).find(key => key.toUpperCase() === name) ?? name];
 function setEnv(env: NodeJS.ProcessEnv, name: string, value?: string) {
   for (const key of Object.keys(env)) if (key.toUpperCase() === name) delete env[key];
@@ -42,6 +52,7 @@ function snapshot(env: NodeJS.ProcessEnv, status: PythonRuntimeStatus): PythonRu
 export class PythonRuntimeManager {
   private ready?: Promise<PythonRuntimeSnapshot>;
   private status?: Readonly<PythonRuntimeStatus>;
+  private retryAfter = 0;
   private baseFiles: string[] = [];
   private readonly env: NodeJS.ProcessEnv;
   private readonly home: string;
@@ -80,13 +91,20 @@ export class PythonRuntimeManager {
       this.status = undefined;
     }
     if (!this.ready) {
+      // Only background requests back off. A full Settings check can verify a repair immediately.
+      if (options.wait === false && this.status?.state === 'unavailable' && Date.now() < this.retryAfter) {
+        return snapshot(this.env, this.status);
+      }
       this.status = undefined;
       this.ready = this.prepare().catch(error => {
         this.options.onError?.(error);
         return snapshot(this.env, { enabled: true, state: 'unavailable', reason: 'initialization-failed' });
       }).then(result => {
         this.status = result.status;
-        if (this.status.state !== 'ready') this.ready = undefined; // Allow a repaired installation to retry.
+        if (this.status.state !== 'ready') {
+          this.retryAfter = Date.now() + BACKGROUND_RETRY_DELAY_MS;
+          this.ready = undefined;
+        }
         return result;
       });
     }
@@ -115,6 +133,10 @@ export class PythonRuntimeManager {
     const executable = join(bin, process.platform === 'win32' ? 'python.exe' : 'python');
     const marker = join(environment, '.pilotdeck-ready');
     const env = { ...this.env };
+    if (process.platform === 'linux' && process.arch === 'arm64' && env.OPENBLAS_CORETYPE === undefined
+      && needsArmv8Blas(await readFile('/proc/cpuinfo', 'utf8').catch(() => ''))) {
+      env.OPENBLAS_CORETYPE = 'ARMV8';
+    }
     for (const key of ['PYTHONHOME', 'PYTHONPATH', 'UV_SYSTEM_PYTHON']) setEnv(env, key);
     setEnv(env, 'PATH', [bin, dirname(uv), getEnv(this.env, 'PATH')].filter(Boolean).join(delimiter));
     setEnv(env, 'VIRTUAL_ENV', environment);
@@ -178,7 +200,7 @@ export function withPythonMcpEnvironment(spec: PilotDeckMcpServerSpec, runtime: 
   if (spec.transport !== 'stdio' || runtime.status.state !== 'ready') return spec;
   if (!inheritsPythonEnvironment(spec)) return spec;
   const inherited: Record<string, string> = {};
-  for (const name of ['PATH', 'VIRTUAL_ENV', 'UV_PYTHON', 'UV_PYTHON_DOWNLOADS', 'UV_CACHE_DIR', 'PYTHONNOUSERSITE', 'PYTHONDONTWRITEBYTECODE', 'PYTHONUTF8', 'MPLCONFIGDIR', 'MPLBACKEND']) {
+  for (const name of ['PATH', 'VIRTUAL_ENV', 'UV_PYTHON', 'UV_PYTHON_DOWNLOADS', 'UV_CACHE_DIR', 'PYTHONNOUSERSITE', 'PYTHONDONTWRITEBYTECODE', 'PYTHONUTF8', 'MPLCONFIGDIR', 'MPLBACKEND', 'OPENBLAS_CORETYPE']) {
     const value = getEnv(runtime.env, name);
     if (value !== undefined) inherited[name] = value;
   }
