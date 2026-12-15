@@ -93,7 +93,10 @@ test('retrying an unavailable Python installation keeps sessions until the envir
   const runtime = local.registry.resolve(home);
   runtime.python = (await local.registry.refreshPython(true)).snapshot;
   assert.equal(runtime.python.status.state, 'unavailable');
-  await local.registry.refreshPython(true, false);
+  assert.equal((await local.registry.refreshPython(true, false)).snapshot.status.state, 'unavailable');
+  const afterBackoff = Date.now() + 60_000;
+  t.mock.method(Date, 'now', () => afterBackoff);
+  assert.equal((await local.registry.refreshPython(true, false)).snapshot.status.state, 'initializing');
   assert.equal(local.registry.resolve(home) === runtime, true, 'retry alone must not evict a project');
   await local.registry.refreshPython(true);
   repaired = true;

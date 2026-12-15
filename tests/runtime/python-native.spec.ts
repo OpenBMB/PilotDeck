@@ -31,7 +31,6 @@ test('native bundle executes offline data/documents/plots, installs user package
   });
   const work = join(home, 'workspace'); await mkdir(work);
   const env: NodeJS.ProcessEnv = {
-    ...(process.env.OPENBLAS_CORETYPE ? { OPENBLAS_CORETYPE: process.env.OPENBLAS_CORETYPE } : {}),
     SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR,
     ComSpec: process.env.ComSpec, TEMP: home, TMP: home, HOME: home, USERPROFILE: home,
     APPDATA: home, LOCALAPPDATA: home, PATH: process.platform === 'win32' ? join(process.env.SystemRoot!, 'System32') : '/usr/bin:/bin',
