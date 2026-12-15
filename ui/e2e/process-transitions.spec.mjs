@@ -449,3 +449,61 @@ test('model-call gaps show one spinning status between tools and real output', a
   await page.evaluate(() => window.streamFixture.complete(5000));
   await expect(status).toHaveCount(0);
 });
+
+test('decision card previews the batch and keeps its controls reachable on narrow screens', async ({ page }) => {
+  await page.goto('/e2e/fixtures/streaming-scroll.html?history=0');
+  await page.evaluate(async () => {
+    window.streamFixture.setAppearance('default');
+    await window.streamFixture.setLanguage('zh-CN');
+    window.streamFixture.showRequests(['beijing', 'shanghai'].map(city => ({
+      requestId: city, toolName: 'bash', input: { command: 'curl https://example.com/' + city },
+    })));
+  });
+  const panel = page.getByRole('region', { name: /允许执行这 2 条命令/ });
+  await expect(panel.getByText('curl https://example.com/beijing')).toBeVisible();
+  await expect(panel.getByText('curl https://example.com/shanghai')).toBeVisible();
+  await panel.getByRole('checkbox').check();
+  await expect(panel.getByText('bash:curl:*')).toBeVisible();
+  await panel.screenshot({ path: test.info().outputPath('approval-zh.png') });
+  await page.setViewportSize({ width: 360, height: 560 });
+  await panel.getByRole('button', { name: '详情' }).click();
+  await expect(panel.getByRole('button', { name: '允许并记住' })).toBeInViewport();
+  await panel.getByRole('button', { name: '全部拒绝' }).click();
+  await expect(panel).toHaveCount(0);
+  await page.evaluate(() => {
+    window.streamFixture.setAppearance('default', true);
+    window.streamFixture.showRequests([{
+      requestId: 'risk', toolName: 'bash', context: { reviewReason: 'risk' },
+      input: { command: 'curl https://example.com/' + 'x'.repeat(400), description: '查询北京今天的天气' },
+    }]);
+  });
+  const risk = page.getByRole('region', { name: '允许执行这条命令吗？' });
+  await expect(risk.getByRole('checkbox')).toHaveCount(0);
+  await expect(risk.getByRole('button', { name: '允许一次' })).toBeInViewport();
+  expect(await risk.locator('.pd-decision-body').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await risk.screenshot({ path: test.info().outputPath('risk-zh-dark.png') });
+});
+
+test('decision card lets users review a long plan and change their feedback', async ({ page }) => {
+  await page.goto('/e2e/fixtures/streaming-scroll.html?history=0');
+  await page.setViewportSize({ width: 720, height: 720 });
+  await page.evaluate(() => {
+    window.streamFixture.setAppearance('custom');
+    window.streamFixture.showRequests([{
+      requestId: 'plan', toolName: 'ExitPlanModeV2',
+      input: { plan: '1. **Read** the forecast.\n2. Compare the temperatures.\n3. Write the report.\n\n' + 'Additional details.\n\n'.repeat(24) },
+    }]);
+  });
+  const plan = page.getByRole('region', { name: 'Proceed with this plan?' });
+  await expect(plan.getByRole('listitem')).toHaveCount(3);
+  await plan.screenshot({ path: test.info().outputPath('plan.png') });
+  await plan.getByRole('button', { name: 'Suggest changes' }).click();
+  await expect(plan.getByRole('textbox')).toBeFocused();
+  await expect(plan.getByRole('textbox')).toBeInViewport();
+  await plan.getByRole('textbox').fill('Include wind speed');
+  await plan.getByRole('button', { name: 'Cancel' }).click();
+  await plan.getByRole('button', { name: 'Suggest changes' }).click();
+  await expect(plan.getByRole('textbox')).toHaveValue('Include wind speed');
+  await plan.getByRole('button', { name: 'Send feedback' }).click();
+  await expect(plan).toHaveCount(0);
+});

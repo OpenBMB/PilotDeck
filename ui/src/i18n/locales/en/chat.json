@@ -351,17 +351,40 @@
     "error": "Unable to grant this chat permission. Please try again.",
     "openSettings": "Open settings"
   },
+  "decisionQuestion": {
+    "single": "Choose one",
+    "multiple": "Select all that apply"
+  },
   "permissionBanner": {
-    "title": "Permission required",
-    "titleCount": "Permission required ({{count}})",
-    "tool": "Tool:",
-    "allowRule": "Allow rule:",
-    "viewToolInput": "View tool input",
-    "viewToolInputs": "View {{count}} tool inputs",
+    "prompt": {
+      "command": "Allow this command to run?",
+      "edit": "Allow changes to this file?",
+      "write": "Allow writing to this file?",
+      "tool": "Allow {{tool}}?"
+    },
+    "commands": "Allow these {{count}} commands?",
+    "batch": "Allow these {{count}} actions?",
+    "details": "Details",
+    "collapse": "Collapse",
+    "tool": "Tool",
+    "allowRule": "Proposed rule",
+    "cwd": "Working directory",
+    "savedRule": "Saved rule",
+    "saved": "An allow rule is saved. This action still needs your approval.",
     "allowOnce": "Allow once",
-    "allowRemember": "Allow & remember",
-    "allowSaved": "Allow (saved)",
+    "allowRemember": "Allow and remember",
+    "allowBatch": "Allow all once",
     "deny": "Deny",
+    "denyAll": "Deny all",
+    "rememberCommand": "Always allow {{prefix}} commands",
+    "remember": {
+      "edit": "Always allow edits in this directory",
+      "write": "Always allow writes in this directory",
+      "tool": "Always allow {{tool}}"
+    },
+    "commandScope": "Applies to commands starting with this prefix across all projects, including other arguments and destinations.",
+    "fileScope": "Applies across all projects to files in this directory and its subdirectories.",
+    "toolScope": "Applies to this tool in all projects, including other arguments and destinations.",
     "autoApproved": "Approved by AI",
     "review": {
       "manual": "This action needs your personal confirmation.",
@@ -381,13 +404,16 @@
     "viewPlan": "📋 View implementation plan",
     "title": "Implementation Plan",
     "exitMode": {
-      "header": "Plan is ready",
-      "subtitle": "Confirming will exit Plan mode and let the model execute the plan.",
+      "header": "Proceed with this plan?",
+      "subtitle": "Approval ends plan mode and starts execution.",
       "syncingPlan": "Plan content is syncing, please confirm whether to execute.",
-      "feedbackLabel": "Optional notes for continued discussion",
+      "feedbackLabel": "Requested changes",
       "feedbackPlaceholder": "e.g. Add a test plan, or do not modify the database yet.",
-      "continueButton": "Continue Discussion",
-      "executeButton": "Execute Plan"
+      "continueButton": "Suggest changes",
+      "executeButton": "Approve and run",
+      "expand": "Expand",
+      "sendFeedback": "Send feedback",
+      "cancel": "Cancel"
     },
     "approvedCard": {
       "viewPlan": "View Plan"

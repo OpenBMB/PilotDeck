@@ -1,11 +1,19 @@
 import { safeJsonParse } from '../../../lib/utils.js';
-import type { ChatMessage, PilotDeckPermissionSuggestion, PermissionGrantResult } from '../types/types.js';
+import type { ChatMessage, PendingPermissionRequest, PilotDeckPermissionSuggestion, PermissionGrantResult } from '../types/types.js';
 import {
   PILOTDECK_SETTINGS_KEY,
   getPilotDeckSettings,
   safeLocalStorage,
   savePilotDeckPermissionSettings,
 } from './chatStorage';
+
+const reasons = ['risk', 'scope', 'uncertain', 'manual', 'timeout', 'unavailable', 'invalid'] as const;
+
+export function reviewReason(request: PendingPermissionRequest) {
+  const context = request.context;
+  const reason = context && typeof context === 'object' && 'reviewReason' in context ? context.reviewReason : null;
+  return reasons.find(value => value === reason);
+}
 
 export function buildPilotDeckToolPermissionEntry(toolName?: string, toolInput?: unknown) {
   if (!toolName) return null;

@@ -342,17 +342,40 @@
     "error": "无法授予本聊天权限。请重试。",
     "openSettings": "打开设置"
   },
+  "decisionQuestion": {
+    "single": "单选",
+    "multiple": "可多选"
+  },
   "permissionBanner": {
-    "title": "需要授权",
-    "titleCount": "需要授权（{{count}}）",
-    "tool": "工具：",
-    "allowRule": "允许规则：",
-    "viewToolInput": "查看工具输入",
-    "viewToolInputs": "查看 {{count}} 个工具输入",
-    "allowOnce": "仅允许一次",
+    "prompt": {
+      "command": "允许执行这条命令吗？",
+      "edit": "允许修改此文件吗？",
+      "write": "允许写入此文件吗？",
+      "tool": "允许使用 {{tool}} 吗？"
+    },
+    "commands": "允许执行这 {{count}} 条命令吗？",
+    "batch": "允许执行这 {{count}} 项操作吗？",
+    "details": "详情",
+    "collapse": "收起",
+    "tool": "工具",
+    "allowRule": "可保存规则",
+    "cwd": "工作目录",
+    "savedRule": "已保存规则",
+    "saved": "已有允许规则，本次操作仍需你确认。",
+    "allowOnce": "允许一次",
     "allowRemember": "允许并记住",
-    "allowSaved": "允许（已保存）",
+    "allowBatch": "本次全部允许",
     "deny": "拒绝",
+    "denyAll": "全部拒绝",
+    "rememberCommand": "以后自动允许 {{prefix}} 命令",
+    "remember": {
+      "edit": "以后自动允许修改此目录中的文件",
+      "write": "以后自动允许写入此目录中的文件",
+      "tool": "以后自动允许使用 {{tool}}"
+    },
+    "commandScope": "适用于所有项目，匹配以该前缀开头的命令，范围不限于本次参数或目标。",
+    "fileScope": "适用于所有项目，匹配该目录及子目录下的文件。",
+    "toolScope": "适用于所有项目，允许此工具使用其他参数和目标。",
     "autoApproved": "AI 已批准",
     "review": {
       "manual": "这类操作需要你亲自确认。",
@@ -372,13 +395,16 @@
     "viewPlan": "📋 查看实施计划",
     "title": "实施计划",
     "exitMode": {
-      "header": "计划已准备好",
-      "subtitle": "确认后会退出 Plan 模式，并让模型开始按计划执行。",
+      "header": "按这份计划执行吗？",
+      "subtitle": "批准后将退出计划模式并开始执行。",
       "syncingPlan": "计划正文正在同步，请确认是否执行。",
-      "feedbackLabel": "继续讨论时可以补充说明",
+      "feedbackLabel": "修改意见",
       "feedbackPlaceholder": "例如：再补充测试方案，或者先不要改数据库。",
-      "continueButton": "发送继续交流消息",
-      "executeButton": "按计划执行"
+      "continueButton": "提出修改",
+      "executeButton": "批准并执行",
+      "expand": "展开",
+      "sendFeedback": "发送修改意见",
+      "cancel": "取消"
     },
     "approvedCard": {
       "viewPlan": "查看计划"

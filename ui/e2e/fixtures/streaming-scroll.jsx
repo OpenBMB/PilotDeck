@@ -9,6 +9,7 @@ import { normalizedToChatMessages } from '../../src/components/chat/hooks/useCha
 import { useSessionStore } from '../../src/stores/useSessionStore';
 import '../../src/index.css';
 import '../../src/light-appearance.css';
+import '../../src/form-controls.css';
 import i18n from '../../src/i18n/config';
 import { applyLightAppearance } from '../../src/lib/appearanceRuntime';
 import { normalizeLightAppearance } from '../../src/lib/lightAppearance';
@@ -81,6 +82,7 @@ function Fixture() {
       ] }], text);
     },
     askQuestions,
+    showRequests: setQuestions,
     getMessages: () => store.getMessages(sid),
     refresh: () => store.refreshFromServer(sid, { provider: 'pilotdeck' }),
     prepend(count) {
@@ -161,6 +163,10 @@ function Fixture() {
     <div className="mx-auto w-full max-w-[860px] px-6">
       <PermissionRequestsBanner pendingPermissionRequests={questions} handleGrantToolPermission={() => ({ success: true })}
         handlePermissionDecision={(_id, decision) => {
+          if (questions[0]?.toolName !== 'AskUserQuestion') {
+            setQuestions([]);
+            return;
+          }
           store.appendRealtime(sid, { ...base, id: 'question-result', kind: 'tool_result', toolId: 'question-tool',
             content: 'Answered', toolUseResult: { answers: decision.updatedInput.answers } });
           setQuestions([]);

@@ -1,12 +1,11 @@
 import { useTranslation } from 'react-i18next';
 import React, { useState, useCallback, useRef, useEffect } from 'react';
-import { Check, ChevronLeft, MessageCircleQuestion } from 'lucide-react';
+import { Check, MessageCircleQuestion } from 'lucide-react';
 import type { PermissionPanelProps } from '../../configs/permissionPanelRegistry';
 import type { Question } from '../../../types/types';
-import { Button } from '../../../../ui/button';
-import { Input } from '../../../../ui/input';
 import { cn } from '../../../../../lib/utils.js';
 import { isImeEnterEvent } from '../../../../../utils/ime';
+import { DecisionCard } from './DecisionCard';
 
 function normalizeOption(option: unknown) {
   if (!option || typeof option !== 'object') return null;
@@ -76,6 +75,7 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
   }, [otherActive, currentStep]);
 
   const toggleOption = useCallback((qIdx: number, label: string, multiSelect: boolean) => {
+    if (!multiSelect) setOtherActive(prev => new Map(prev).set(qIdx, false));
     setSelections(prev => {
       const next = new Map(prev);
       const current = new Set(next.get(qIdx) || []);
@@ -85,7 +85,6 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
       } else {
         current.clear();
         current.add(label);
-        setOtherActive(p => { const n = new Map(p); n.set(qIdx, false); return n; });
       }
       next.set(qIdx, current);
       return next;
@@ -93,15 +92,8 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
   }, []);
 
   const toggleOther = useCallback((qIdx: number, multiSelect: boolean) => {
-    setOtherActive(prev => {
-      const next = new Map(prev);
-      const wasActive = next.get(qIdx) || false;
-      next.set(qIdx, !wasActive);
-      if (!multiSelect && !wasActive) {
-        setSelections(p => { const n = new Map(p); n.set(qIdx, new Set()); return n; });
-      }
-      return next;
-    });
+    if (!multiSelect) setSelections(prev => new Map(prev).set(qIdx, new Set()));
+    setOtherActive(prev => new Map(prev).set(qIdx, !prev.get(qIdx)));
   }, []);
 
   const setOtherText = useCallback((qIdx: number, text: string) => {
@@ -124,14 +116,15 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
     const selected = selections.get(qIdx) || new Set<string>();
     const isOther = otherActive.get(qIdx) || false;
     const otherText = (otherTexts.get(qIdx) || '').trim();
-    return selected.size > 0 || (isOther && otherText.length > 0);
+    return isOther ? otherText.length > 0 : selected.size > 0;
   }, [selections, otherActive, otherTexts]);
 
   const handleSubmit = useCallback(() => {
+    if (!questions.every((_, idx) => hasSelectionForStep(idx))) return;
     const answers = buildAnswers();
     if (Object.keys(answers).length !== questions.length) return;
     onDecision(request.requestId, { allow: true, updatedInput: { ...input, answers } });
-  }, [onDecision, request.requestId, input, buildAnswers, questions.length]);
+  }, [onDecision, request.requestId, input, buildAnswers, questions, hasSelectionForStep]);
 
   const handleSkip = useCallback(() => {
     onDecision(request.requestId, { allow: true, updatedInput: { ...input, answers: {} } });
@@ -139,8 +132,8 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
 
   // Keyboard handler for number keys and navigation
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    // Don't capture keys when typing in the "Other" input
-    if (e.target instanceof HTMLInputElement) return;
+    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+    if (e.key === 'Enter' && e.target instanceof HTMLButtonElement) return;
 
     const q = questions[currentStep];
     if (!q) return;
@@ -196,240 +189,71 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
   const hasCurrentSelection = hasSelectionForStep(currentStep);
   const allQuestionsAnswered = questions.every((_, idx) => hasSelectionForStep(idx));
 
+  const selectionLabel = t(multi ? 'chat:decisionQuestion.multiple' : 'chat:decisionQuestion.single');
+  const advance = () => isLast ? handleSubmit() : setCurrentStep(step => step + 1);
+
   return (
-    <div
-      ref={containerRef}
-      tabIndex={-1}
-      onKeyDown={handleKeyDown}
-      className={cn(
-        'w-full outline-none transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none',
-        mounted ? 'translate-y-0 opacity-100' : 'translate-y-1 opacity-0',
-      )}
-    >
-      <div data-question-panel className="overflow-hidden rounded-xl border border-border bg-card text-foreground shadow-sm">
-        {/* Header */}
-        <div className="px-3 pb-2.5 pt-3">
-          <div className="mb-1.5 flex items-center gap-2">
-            <MessageCircleQuestion aria-hidden="true" className="h-4 w-4 flex-shrink-0 text-muted-foreground" strokeWidth={1.8} />
-
-            <div className="flex min-w-0 flex-1 items-center gap-2">
-              <span className="text-[12px] font-medium leading-5 text-muted-foreground">
-                {t('common:uiText.questionTitle')}
-              </span>
-              {q.header && (
-                <span className="inline-flex max-w-full items-center truncate rounded-md bg-muted px-2 py-0.5 text-[12px] font-medium text-muted-foreground">
-                  {q.header}
+    <div ref={containerRef} data-question-panel tabIndex={-1} onKeyDown={handleKeyDown}
+      className={cn('w-full outline-none transition-[opacity,transform] duration-200 ease-out motion-reduce:transition-none',
+        mounted ? 'translate-y-0 opacity-100' : 'translate-y-1 opacity-0')}>
+      <DecisionCard icon={MessageCircleQuestion} title={q.question}
+        subtitle={q.header ? `${q.header} · ${selectionLabel}` : selectionLabel}
+        trailing={!isSingle && (
+          <select className="pd-decision-counter" aria-label={t('common:uiText.questionTitle')} value={currentStep}
+            onChange={event => setCurrentStep(Number(event.target.value))}>
+            {questions.map((_, i) => (
+              <option key={i} value={i} aria-label={t('common:uiText.goToQuestion', { number: i + 1 })}>
+                {i + 1} / {total}
+              </option>
+            ))}
+          </select>
+        )}
+        secondary={<button type="button" onClick={handleSkip} className="pd-decision-link" aria-keyshortcuts="Escape">
+          {isSingle ? t('common:uiText.skip') : t('common:uiText.skipAll')}
+        </button>}
+        actions={<>
+          {!isFirst && <button type="button" className="pd-decision-button" onClick={() => setCurrentStep(s => s - 1)}>
+            {t('common:uiText.back')}
+          </button>}
+          <button type="button" className="pd-decision-button primary" onClick={advance} aria-keyshortcuts="Enter"
+            disabled={!hasCurrentSelection || (isLast && !allQuestionsAnswered)}>
+            {isLast ? t('common:uiText.submit') : t('common:uiText.next')}
+          </button>
+        </>}>
+        <div className="pd-decision-options" key={currentStep} role="group" aria-label={q.question}>
+          {[...q.options, null].map((opt, index) => {
+            const checked = opt ? selected.has(opt.label) : isOtherOn;
+            const shortcut = opt ? index + 1 : 0;
+            const label = opt?.label ?? t('common:uiText.other');
+            return (
+              <button type="button" className="pd-decision-option" key={index}
+                aria-label={`${shortcut} ${label}${opt?.description ? ' ' + opt.description : ''}`}
+                aria-pressed={checked} aria-keyshortcuts={shortcut < 10 ? String(shortcut) : undefined}
+                onClick={() => opt ? toggleOption(currentStep, opt.label, multi) : toggleOther(currentStep, multi)}>
+                <span className="pd-decision-mark" data-multi={multi} aria-hidden>
+                  {multi && checked && <Check size={12} strokeWidth={3} />}
                 </span>
-              )}
-            </div>
-
-            {!isSingle && (
-              <span className="flex-shrink-0 text-[12px] tabular-nums text-muted-foreground">
-                {currentStep + 1}/{total}
-              </span>
-            )}
-          </div>
-
-          {/* Progress dots */}
-          {!isSingle && (
-            <div className="mb-2 flex items-center gap-1">
-              {questions.map((_, i) => (
-                <button
-                  key={i}
-                  type="button"
-                  onClick={() => setCurrentStep(i)}
-                  aria-label={t("common:uiText.goToQuestion", { number: i + 1 })}
-                  className={cn(
-                    'h-[3px] rounded-full transition-all duration-200 motion-reduce:transition-none',
-                    i === currentStep
-                      ? 'w-5 bg-foreground'
-                      : i < currentStep
-                        ? 'w-2.5 bg-foreground/40'
-                        : 'w-2.5 bg-muted',
-                  )}
-                />
-              ))}
-            </div>
-          )}
-
-          {/* Question text */}
-          <p className="text-[14px] font-medium leading-[22px] text-foreground">
-            {q.question}
-          </p>
-          {multi && (
-            <span className="text-[12px] leading-5 text-muted-foreground">{t('common:uiText.selectMultiple')}</span>
+                <span>
+                  {label}
+                  {opt?.description && <span className="pd-decision-caption">{opt.description}</span>}
+                </span>
+              </button>
+            );
+          })}
+          {isOtherOn && (
+            <input ref={otherInputRef} type="text" className="pd-decision-field"
+              aria-label={t('common:uiText.typeAnswer')} placeholder={t('common:uiText.typeAnswer')}
+              value={otherTexts.get(currentStep) || ''}
+              onChange={event => setOtherText(currentStep, event.target.value)}
+              onKeyDown={event => {
+                event.stopPropagation();
+                if (isImeEnterEvent(event) || event.key !== 'Enter') return;
+                event.preventDefault();
+                if (hasCurrentSelection) advance();
+              }} />
           )}
         </div>
-
-        {/* Options */}
-        <div
-          className="scrollbar-thin max-h-[min(38vh,280px)] overflow-y-auto overscroll-contain px-3 pb-2.5"
-          role="group"
-          aria-label={q.question}
-        >
-          <div className="space-y-1.5">
-            {q.options.map((opt, optIdx) => {
-              const isSelected = selected.has(opt.label);
-              return (
-                <button
-                  key={opt.label}
-                  type="button"
-                  onClick={() => toggleOption(currentStep, opt.label, multi)}
-                  aria-pressed={isSelected}
-                  className={cn(
-                    'group flex w-full items-start gap-2.5 rounded-lg border px-2.5 py-1.5 text-left transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
-                    isSelected
-                      ? 'border-[var(--brand)] bg-[var(--brand-soft)] text-foreground'
-                      : 'border-border/60 hover:border-border hover:bg-muted/60',
-                  )}
-                >
-                  <kbd
-                    className={cn(
-                      'mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-md text-[11px] tabular-nums transition-colors duration-150',
-                      isSelected
-                        ? 'bg-[var(--brand)] font-medium text-white'
-                        : 'border border-border bg-muted text-muted-foreground',
-                    )}
-                  >
-                    {optIdx + 1}
-                  </kbd>
-
-                  <div className="min-w-0 flex-1">
-                    <div
-                      className={cn(
-                        'text-[13px] leading-5',
-                        isSelected ? 'font-medium text-foreground' : 'text-foreground/80',
-                      )}
-                    >
-                      {opt.label}
-                    </div>
-                    {opt.description && (
-                      <div className="mt-0.5 text-[12px] leading-[18px] text-muted-foreground">
-                        {opt.description}
-                      </div>
-                    )}
-                  </div>
-
-                  {isSelected && (
-                    <Check className="h-4 w-4 flex-shrink-0 text-foreground" strokeWidth={2.5} />
-                  )}
-                </button>
-              );
-            })}
-
-            {/* "Other" option */}
-            <button
-              type="button"
-              onClick={() => toggleOther(currentStep, multi)}
-              aria-pressed={isOtherOn}
-              className={cn(
-                'group flex w-full items-start gap-2.5 rounded-lg border px-2.5 py-1.5 text-left transition-colors duration-150 motion-reduce:transition-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand)]',
-                isOtherOn
-                  ? 'border-[var(--brand)] bg-[var(--brand-soft)] text-foreground'
-                  : 'border-dashed border-border/60 hover:border-border hover:bg-muted/60',
-              )}
-            >
-              <kbd
-                className={cn(
-                  'mt-0.5 flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-md text-[11px] tabular-nums transition-colors duration-150',
-                  isOtherOn
-                    ? 'bg-[var(--brand)] font-medium text-white'
-                    : 'border border-border bg-muted text-muted-foreground',
-                )}
-              >
-                0
-              </kbd>
-              <span
-                className={cn(
-                  'text-[13px] leading-5',
-                  isOtherOn ? 'font-medium text-foreground' : 'text-muted-foreground',
-                )}
-              >
-                {t('common:uiText.other')}
-              </span>
-              {isOtherOn && (
-                <Check className="ml-auto h-4 w-4 flex-shrink-0 text-foreground" strokeWidth={2.5} />
-              )}
-            </button>
-
-            {/* Other text input */}
-            {isOtherOn && (
-              <div className="pl-8 pr-0.5">
-                <div className="relative">
-                  <Input
-                    ref={otherInputRef}
-                    type="text"
-                    value={otherTexts.get(currentStep) || ''}
-                    onChange={(e) => setOtherText(currentStep, e.target.value)}
-                    onKeyDown={(e) => {
-                      if (isImeEnterEvent(e)) {
-                        e.stopPropagation();
-                        return;
-                      }
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        if (!hasSelectionForStep(currentStep)) {
-                          e.stopPropagation();
-                          return;
-                        }
-                        if (isLast) handleSubmit();
-                        else setCurrentStep(s => s + 1);
-                      }
-                      // Prevent container keydown from firing
-                      e.stopPropagation();
-                    }}
-                    placeholder={t("common:uiText.typeAnswer")}
-                    className="h-9 pr-14 text-[13px]"
-                  />
-                  <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-border bg-muted px-1 py-0.5 font-mono text-[11px] text-muted-foreground">
-                    {t('common:keyboard.enter')}
-                  </kbd>
-                </div>
-              </div>
-            )}
-          </div>
-        </div>
-
-        {/* Footer */}
-        <div className="flex items-center justify-between gap-2 border-t border-border bg-muted/30 px-3 py-2">
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={handleSkip}
-            className="h-8 px-2 text-[13px] text-muted-foreground hover:text-foreground"
-          >
-            {isSingle ? t('common:uiText.skip') : t('common:uiText.skipAll')}
-            <span className="ml-1 font-mono text-[11px] opacity-60">{t('common:keyboard.escape')}</span>
-          </Button>
-
-          <div className="flex items-center gap-1.5">
-            {!isSingle && !isFirst && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                onClick={() => setCurrentStep(s => s - 1)}
-                className="h-8 gap-1 px-2 text-[13px]"
-              >
-                <ChevronLeft className="!h-3 !w-3" />
-                {t('common:uiText.back')}
-              </Button>
-            )}
-
-            <Button
-              type="button"
-              size="sm"
-              onClick={isLast ? handleSubmit : () => setCurrentStep(s => s + 1)}
-              disabled={!hasCurrentSelection || (isLast && !allQuestionsAnswered)}
-              className="h-8 gap-2 px-3 text-[13px] font-medium"
-            >
-              {isLast ? t('common:uiText.submit') : t('common:uiText.next')}
-              <span className="font-mono text-[11px] opacity-60">{t('common:keyboard.enter')}</span>
-            </Button>
-          </div>
-        </div>
-      </div>
+      </DecisionCard>
     </div>
   );
 };
