@@ -87,6 +87,7 @@ type ListToolsCache = {
 
 export class McpClient {
   private client: Client | null = null;
+  private connectingClient: Client | null = null;
   private transport: Transport | null = null;
   private status: PilotDeckMcpStatus = "idle";
   private listToolsCache: ListToolsCache | null = null;
@@ -151,6 +152,8 @@ export class McpClient {
       this.recycleTransport();
     };
     const handshakeMs = this.options.handshakeTimeoutMs ?? 10_000;
+    // A session may now be evicted while initialize is still waiting for a reply.
+    this.connectingClient = client;
     try {
       await withTimeout(
         client.connect(transport),
@@ -178,6 +181,8 @@ export class McpClient {
             "mcp_handshake_failed",
             this.spec.id,
           );
+    } finally {
+      if (this.connectingClient === client) this.connectingClient = null;
     }
     this.client = client;
     this.transport = transport;
@@ -231,11 +236,16 @@ export class McpClient {
     );
   }
 
+  cachedTools(): PilotDeckMcpToolSpec[] | undefined {
+    const cached = this.listToolsCache;
+    if (cached && cached.expiresAt > Date.now()) return structuredClone(cached.tools);
+  }
+
   /** M6 — LRU-cached tools/list. */
   async listTools(options: { signal?: AbortSignal } = {}): Promise<PilotDeckMcpToolSpec[]> {
     options.signal?.throwIfAborted();
-    const cached = this.listToolsCache;
-    if (cached && cached.expiresAt > Date.now()) return structuredClone(cached.tools);
+    const cached = this.cachedTools();
+    if (cached) return cached;
     if (!this.listToolsInFlight) {
       const pending = this.refreshToolCatalog();
       this.listToolsInFlight = pending;
@@ -431,7 +441,8 @@ export class McpClient {
 
   async close(): Promise<void> {
     this.closeVersion++;
-    const client = this.client;
+    const client = this.client ?? this.connectingClient;
+    this.connectingClient = null;
     const directory = this.perSessionDir;
     this.client = null;
     this.transport = null;

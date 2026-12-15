@@ -1,6 +1,6 @@
 import type { ToolRegistry, PilotDeckToolDefinition } from "../../tool/index.js";
 import type { McpRuntime } from "./McpRuntime.js";
-import { createMcpDiscoveryWaiter, createMcpToolDefinitionsFromRuntime, getMcpToolOwner } from "./PluginToToolBridge.js";
+import { createMcpDiscoveryWaiter, createMcpToolDefinitions, getMcpToolOwner } from "./PluginToToolBridge.js";
 
 /** Publishes complete MCP contracts only at the owning session's request boundary. */
 export class McpToolRegistryBinding {
@@ -15,13 +15,15 @@ export class McpToolRegistryBinding {
 
   async refresh(signal?: AbortSignal): Promise<void> {
     if (this.disposed || !this.isActive()) return;
-    const groups = await Promise.all(this.runtimes.map(runtime => createMcpToolDefinitionsFromRuntime(runtime, { refresh: true, signal })));
+    await Promise.all(this.runtimes.map(runtime => runtime.waitForCatalog(signal)));
     signal?.throwIfAborted();
     if (this.disposed || !this.isActive()) return;
     for (const [name, tool] of this.owned) {
       if (this.registry.get(name) !== tool) throw new Error(`MCP tool ownership changed for ${name}; the catalog was not replaced.`);
     }
-    const tools = groups.flat().filter(this.include);
+    // Read both catalogs and the waiter together. Shared discovery can finish
+    // while the per-session runtime is still consuming its wait budget.
+    const tools = this.runtimes.flatMap(runtime => createMcpToolDefinitions(runtime, runtime.currentCatalog())).filter(this.include);
     const waiter = createMcpDiscoveryWaiter(this.runtimes);
     if (waiter && this.include(waiter) && (this.owned.has(waiter.name) || !this.registry.has(waiter.name))) tools.push(waiter);
     this.registry.replaceGroup([...this.owned.keys()], tools);

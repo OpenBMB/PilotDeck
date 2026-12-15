@@ -4,8 +4,7 @@
  * the `PluginToToolBridge` (`listAllTools`) and the prompt assembler
  * (`getInstructions`).
  *
- * The runtime is process-local (one per agent session). Cross-process
- * sharing is not in scope for this PR.
+ * A runtime belongs to a project or a single session.
  */
 
 import { McpClient, type McpClientOptions } from "../client/McpClient.js";
@@ -26,11 +25,25 @@ export type McpRuntimeOptions = {
   clientOptions?: McpClientOptions;
 };
 
+// Readers share one bounded wait. Only the explicit wait tool joins the full discovery.
+function createDiscovery(waitMs?: number) {
+  let finish!: () => void;
+  const done = new Promise<void>(resolve => { finish = resolve; });
+  const bounded = waitMs === undefined || !Number.isFinite(waitMs) ? done
+    : waitMs <= 0 ? Promise.resolve()
+    : new Promise<void>(resolve => {
+        const timer = setTimeout(resolve, waitMs);
+        void done.then(() => { clearTimeout(timer); resolve(); });
+      });
+  return { done, bounded, finish };
+}
+
 export class McpRuntime {
   private readonly clients = new Map<string, McpClient>();
   private readonly catalogs = new Map<string, PilotDeckMcpToolSpec[]>();
-  private refreshInFlight?: Promise<PilotDeckMcpToolSpec[]>;
-  private refreshDeadline = 0;
+  private readonly discovery = new Map<McpClient, ReturnType<typeof createDiscovery>>();
+  private readonly queue: Array<() => void> = [];
+  private running = 0;
   private stopVersion = 0;
   private stopped = false;
   private stopInFlight?: Promise<void>;
@@ -51,32 +64,64 @@ export class McpRuntime {
     }
   }
 
-  /** Begin bounded parallel discovery without making every session await the slowest server. */
+  /** Start discovery before the first session needs its tools. */
   warmCatalog(): void {
-    if (this.stopped || this.refreshInFlight) return;
-    const pending = this.start(true).then(() => this.currentCatalog());
-    this.trackRefresh(pending);
+    if (this.stopped) return;
+    for (const client of this.clients.values()) this.schedule(client, true);
   }
 
-  /** A model that needs missing tools can join discovery in the same turn. */
+  /** Join only the work that was outstanding when the tool list was published. */
   pendingDiscovery(): Promise<unknown> | undefined {
-    return performance.now() >= this.refreshDeadline ? this.refreshInFlight : undefined;
+    if (this.discovery.size) return Promise.all([...this.discovery.values()].map(job => job.done));
   }
 
-  private currentCatalog(): PilotDeckMcpToolSpec[] {
-    return this.servers.flatMap(server => this.catalogs.get(server.id) ?? []);
+  currentCatalog(): PilotDeckMcpToolSpec[] {
+    if (this.stopped) throw new Error("MCP runtime is stopped");
+    return structuredClone(this.servers.flatMap(server => this.catalogs.get(server.id) ?? []));
   }
 
-  private trackRefresh(pending: Promise<PilotDeckMcpToolSpec[]>): void {
-    this.refreshDeadline = performance.now() + (this.options.catalogWaitMs ?? Infinity);
-    this.refreshInFlight = pending;
-    void pending.finally(() => {
-      if (this.refreshInFlight === pending) this.refreshInFlight = undefined;
-    }).catch(() => {});
+  // Track discovery per server. A slow integration must not prevent another
+  // server from publishing a changed schema on the next request.
+  private schedule(client: McpClient, initial: boolean): void {
+    if (this.discovery.has(client)) return;
+    // Cache hits must not queue behind servers still starting up.
+    const cached = client.cachedTools();
+    if (cached) {
+      this.catalogs.set(client.spec.id, cached);
+      return;
+    }
+    const version = this.stopVersion;
+    const job = createDiscovery(this.options.catalogWaitMs);
+    this.discovery.set(client, job);
+    const run = async () => {
+      this.running++;
+      try {
+        if (initial) {
+          await client.start();
+          if (version !== this.stopVersion) return;
+        }
+        const tools = await client.listTools();
+        if (version === this.stopVersion) this.catalogs.set(client.spec.id, tools);
+      } catch (err) {
+        if (initial && version === this.stopVersion) {
+          console.warn(`[pilotdeck] MCP discovery failed (server=${client.spec.id}): ${err instanceof Error ? err.message : String(err)}`);
+        }
+        // A failed refresh leaves the previous complete contract available.
+      } finally {
+        if (version === this.stopVersion) {
+          this.discovery.delete(client);
+          job.finish();
+          this.running--;
+          this.queue.shift()?.();
+        }
+      }
+    };
+    if (this.running < Math.max(1, this.options.connectConcurrency)) void run();
+    else this.queue.push(run);
   }
 
   /** Start each client. Errors are captured per server (do not abort the rest). */
-  async start(discover = false): Promise<PilotDeckMcpClientStatusEntry[]> {
+  async start(): Promise<PilotDeckMcpClientStatusEntry[]> {
     this.stopped = false;
     const stopVersion = this.stopVersion;
     const queue = [...this.clients.values()];
@@ -93,16 +138,9 @@ export class McpRuntime {
             if (!client) break;
             try {
               await client.start();
-              if (discover && stopVersion === this.stopVersion) {
-                const tools = await client.listTools();
-                if (stopVersion === this.stopVersion) this.catalogs.set(client.spec.id, tools);
-              }
               results.push({ serverId: client.spec.id, status: client.getStatus() });
             } catch (err) {
               const error = err instanceof Error ? err.message : String(err);
-              if (discover && stopVersion === this.stopVersion) {
-                console.warn(`[pilotdeck] MCP discovery failed (server=${client.spec.id}): ${error}`);
-              }
               results.push({ serverId: client.spec.id, status: "error", error });
             }
           }
@@ -121,7 +159,10 @@ export class McpRuntime {
     if (this.stopped) return this.stopInFlight;
     this.stopped = true;
     this.stopVersion++;
-    this.refreshInFlight = undefined;
+    this.queue.length = 0;
+    this.running = 0;
+    for (const job of this.discovery.values()) job.finish();
+    this.discovery.clear();
     this.catalogs.clear();
     const pending = Promise.all([...this.clients.values()].map(c => c.close())).then(() => {});
     this.stopInFlight = pending;
@@ -129,49 +170,19 @@ export class McpRuntime {
     finally { if (this.stopInFlight === pending) this.stopInFlight = undefined; }
   }
 
-  /** Refresh ready or previously discovered servers, retaining failed servers' last complete catalog. */
   async refreshToolCatalog(signal?: AbortSignal): Promise<PilotDeckMcpToolSpec[]> {
-    signal?.throwIfAborted();
-    if (this.stopped) throw new Error("MCP runtime is stopped");
-    if (!this.refreshInFlight) this.trackRefresh(this.refreshCatalog());
-    const pending = this.refreshInFlight!;
-    const waitMs = this.refreshDeadline - performance.now();
-    if (waitMs <= 0) return structuredClone(this.currentCatalog());
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const tools = await awaitWithAbort(signal, () => !Number.isFinite(waitMs) ? pending : Promise.race([
-        pending,
-        new Promise<PilotDeckMcpToolSpec[]>(resolve => {
-          timer = setTimeout(() => {
-            if (this.refreshInFlight === pending) this.refreshDeadline = 0;
-            resolve(this.currentCatalog());
-          }, waitMs);
-        }),
-      ]));
-      if (this.stopped) throw new Error("MCP runtime stopped during catalog refresh");
-      return structuredClone(tools);
-    } finally {
-      if (timer) clearTimeout(timer);
-    }
+    await this.waitForCatalog(signal);
+    return this.currentCatalog();
   }
 
-  private async refreshCatalog(): Promise<PilotDeckMcpToolSpec[]> {
-    const stopVersion = this.stopVersion;
-
-    const queue = [...this.clients.values()].filter(client => client.getStatus() === "ready" || this.catalogs.has(client.spec.id));
-    await Promise.all(Array.from({ length: Math.max(1, Math.min(this.options.connectConcurrency, queue.length)) }, async () => {
-      while (queue.length) {
-        if (stopVersion !== this.stopVersion) return;
-        const client = queue.shift()!;
-        try {
-          const tools = await client.listTools();
-          if (stopVersion === this.stopVersion) this.catalogs.set(client.spec.id, tools);
-        }
-        catch { /* Keep the last complete contract until this server recovers. */ }
-      }
-    }));
-    if (stopVersion !== this.stopVersion) throw new Error("MCP runtime stopped during catalog refresh");
-    return this.currentCatalog();
+  /** Concurrent readers share each server's deadline, including time in the queue. */
+  async waitForCatalog(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    if (this.stopped) throw new Error("MCP runtime is stopped");
+    for (const client of this.clients.values()) {
+      if (client.getStatus() === "ready" || this.catalogs.has(client.spec.id)) this.schedule(client, false);
+    }
+    await awaitWithAbort(signal, () => Promise.all([...this.discovery.values()].map(job => job.bounded)));
   }
 
   /** Aggregate every advertised tool across every client. */

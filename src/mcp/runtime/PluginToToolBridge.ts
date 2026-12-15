@@ -75,6 +75,14 @@ export async function createMcpToolDefinitionsFromRuntime(
   options: CreateToolDefinitionsOptions = {},
 ): Promise<PilotDeckToolDefinition[]> {
   const tools = options.refresh ? await runtime.refreshToolCatalog(options.signal) : await runtime.listAllTools();
+  return createMcpToolDefinitions(runtime, tools, options);
+}
+
+export function createMcpToolDefinitions(
+  runtime: McpRuntime,
+  tools: PilotDeckMcpToolSpec[],
+  options: CreateToolDefinitionsOptions = {},
+): PilotDeckToolDefinition[] {
   return tools.map(spec => {
     const tool = buildToolDefinition(spec, runtime, options);
     toolOwners.set(tool, runtime);
