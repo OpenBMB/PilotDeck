@@ -94,10 +94,37 @@ test('Linux SSH install, files and PTY state survive loss of the local connectio
     let output = '', offset = 0;
     while (!/FIRST:\d+:retained:\/tmp/.test(output)) { const result = await workspace.observe(owner, terminalId, offset, 0, 1000); offset = result.stdout.nextOffset; output += Buffer.from(result.stdout.data, 'base64').toString(); }
     const pid = /FIRST:(\d+):retained/.exec(output)![1];
+    const task = await workspace.spawn(owner, 'exit 17', false, undefined, undefined, 'test-project');
+    const taskExit = await workspace.observe(owner, task.processId, 0, 0, 3000);
+    assert.equal(taskExit.exitCode, 17);
+    const modelRoot = root + '/synthetic-model';
+    ssh(`mkdir ${modelRoot}; cd ${modelRoot}; for n in $(seq 1 48); do truncate -s 1G part-$n; done; truncate -s 8M download.log; printf test > settings.txt`);
+    const snapshot = await new SshWorkspace(connection, modelRoot).call('fs.checkpoint');
+    assert.equal(snapshot.entries.length, 50);
+    assert.deepEqual(snapshot.entries.filter((e: any) => e.data).map((e: any) => e.path), ['settings.txt']);
+    assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) < 16000);
+    // A blocked bulk response must not delay a process observation.
+    const bulk = (connection as any).bulk.child;
+    bulk.stdout.pause();
+    const abort = new AbortController();
+    const transfer = workspace.read('synthetic-model/download.log', abort.signal);
+    try {
+      await delay(100);
+      const jobs = await workspace.call('process.list', { owner }, { timeoutMs: 3000 });
+      assert.ok(jobs.processes.some((job: any) => job.id === task.processId && job.exitCode === 17));
+    } finally {
+      abort.abort();
+      await assert.rejects(transfer, { name: 'AbortError' });
+      bulk.stdout.resume();
+    }
+    assert.equal((await workspace.read('hello.txt')).bytes.toString(), 'updated');
     connection.dispose();
     second = new SshConnection(profile, undefined, server);
     assert.equal((await second.connect()).epoch, hello.epoch, 'the server process survives a completely new desktop connection');
     const reattached = new SshWorkspace(second, root);
+    const retained = await reattached.call('process.tasks', { project: 'test-project' });
+    assert.equal(retained.tasks[0].id, task.processId);
+    assert.equal(retained.tasks[0].exitCode, 17);
     await reattached.call('process.input', { owner, processId: terminalId, data: Buffer.from("printf '\\nSECOND:%s:%s:%s\\n' \"$$\" \"$PD_TEST\" \"$PWD\"\n").toString('base64') });
     output = '';
     while (!output.includes(`SECOND:${pid}:retained:/tmp`)) { const result = await reattached.observe(owner, terminalId, offset, 0, 1000); offset = result.stdout.nextOffset; output += Buffer.from(result.stdout.data, 'base64').toString(); }

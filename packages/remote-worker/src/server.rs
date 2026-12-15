@@ -40,6 +40,8 @@ struct Server {
     processes: Processes,
     watches: crate::watches::Watches,
     mutations: Mutex<Ledger>,
+    file_writes: Mutex<()>,
+    process_writes: Mutex<()>,
     activity: Mutex<Instant>,
     clients: AtomicUsize,
     requests: AtomicUsize,
@@ -155,6 +157,8 @@ pub fn serve(root: &Path, generation: &str) -> io::Result<()> {
         processes: Processes::new(),
         watches: crate::watches::Watches::default(),
         mutations: Mutex::new(Ledger::default()),
+        file_writes: Mutex::new(()),
+        process_writes: Mutex::new(()),
         activity: Mutex::new(Instant::now()),
         clients: AtomicUsize::new(0),
         requests: AtomicUsize::new(0),
@@ -239,10 +243,18 @@ fn client(stream: UnixStream, server: Arc<Server>) -> io::Result<()> {
                 Ok(value) => json!({"id": request.id, "result": value}),
                 Err(error) => json!({"id": request.id, "error": {"message": error}}),
             };
-            server.requests.fetch_sub(1, Ordering::Relaxed);
+            // Never emit a partial JSON frame and then append another response.
+            // Count blocked writers against the concurrency bound too.
+            let mut frame = serde_json::to_vec(&response).unwrap();
+            if frame.len() >= FRAME_LIMIT {
+                frame = serde_json::to_vec(&json!({"id": request.id, "error": {"message": "response too large; narrow the request"}})).unwrap();
+            }
+            frame.push(b'\n');
             let mut output = output.lock().unwrap();
-            let _ = serde_json::to_writer(&mut *output, &response);
-            let _ = output.write_all(b"\n");
+            if output.write_all(&frame).is_err() {
+                let _ = output.shutdown(std::net::Shutdown::Both);
+            }
+            server.requests.fetch_sub(1, Ordering::Relaxed);
         });
     }
     Ok(())
@@ -256,6 +268,20 @@ impl Server {
         }
         if req.epoch.as_deref() != Some(&self.epoch) {
             return Err("WORKER_RESTARTED: previous operations must not be replayed".into());
+        }
+        if req.method == "process.reconcileSpawn" {
+            // Serialize with the original spawn. If a replacement connection
+            // overtakes the old one, fence the late request before claiming
+            // that no writer exists. A retained process outlives ledger results.
+            let _guard = self.process_writes.lock().unwrap();
+            let id = files::text(&req.params, "operationId")?;
+            let identity = Sha256::digest(id.as_bytes()).into();
+            let mut mutations = self.mutations.lock().unwrap();
+            if mutations.seen.len() < 262_144 {
+                mutations.seen.insert(identity);
+            }
+            drop(mutations);
+            return self.processes.dispatch(&req.method, &req.params);
         }
         if req.method == "operation.status" {
             return Ok(self
@@ -279,12 +305,19 @@ impl Server {
                 | "process.close"
         );
         if write {
-            let mut mutations = self.mutations.lock().unwrap();
+            // Serialize conflicting writes, but a slow filesystem sync must not
+            // hold the process cancellation or operation-status locks.
+            let _guard = if req.method.starts_with("fs.") {
+                self.file_writes.lock().unwrap()
+            } else {
+                self.process_writes.lock().unwrap()
+            };
             let fingerprint = files::hash(
                 serde_json::to_string(&json!([req.method, req.params]))
                     .unwrap()
                     .as_bytes(),
             );
+            let mut mutations = self.mutations.lock().unwrap();
             if let Some((previous, result)) = mutations.results.get(&req.id) {
                 if previous != &fingerprint {
                     return Err("operation id reused with different arguments".into());
@@ -307,13 +340,15 @@ impl Server {
                 );
             }
             mutations.seen.insert(identity);
+            drop(mutations);
+            let result = self.call(req);
+            let mut mutations = self.mutations.lock().unwrap();
             mutations.order.push_back(req.id.clone());
             if mutations.order.len() > 4096 {
                 if let Some(old) = mutations.order.pop_front() {
                     mutations.results.remove(&old);
                 }
             }
-            let result = self.call(req);
             mutations.results.insert(
                 req.id.clone(),
                 (
@@ -330,7 +365,14 @@ impl Server {
         }
     }
     fn call(&self, req: &Request) -> Result<Value, String> {
-        if req.method == "fs.watch" {
+        if req.method == "process.spawn" {
+            let mut params = req.params.clone();
+            params
+                .as_object_mut()
+                .ok_or("invalid process parameters")?
+                .insert("operationId".into(), json!(req.id));
+            self.processes.dispatch(&req.method, &params)
+        } else if req.method == "fs.watch" {
             self.watches.read(&req.params)
         } else if req.method.starts_with("fs.") {
             files::dispatch(&req.method, &req.params)

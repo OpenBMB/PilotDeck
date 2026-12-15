@@ -984,6 +984,13 @@
     "chats": "Chats"
   },
   "remoteWorkspace": {
+    "slow": "Slow response",
+    "tasks": "Remote background tasks",
+    "noTasks": "No tasks",
+    "running": "Running",
+    "completed": "Completed",
+    "failed": "Failed",
+    "taskHint": "Only background tasks started by PilotDeck for this project and retained by the Worker are shown.",
     "connecting": "Connecting",
     "connected": "Connected",
     "reconnecting": "Reconnecting",

@@ -116,3 +116,84 @@ test('late data and write errors from a disconnected SSH transport cannot interr
   next.emit('close');
   assert.equal(connection.getStatus().error, 'SSH disconnected');
 });
+
+function mockStreams(t: import('node:test').TestContext, epochs: string[] = []) {
+  const streams: Array<ReturnType<typeof stream>> = [];
+  function stream(index: number) {
+    const requests: { id: string; method: string }[] = [];
+    const child = Object.assign(new EventEmitter(), {
+      requests, stdout: new PassThrough(), stderr: new PassThrough(), kill: t.mock.fn(() => true),
+      stdin: Object.assign(new EventEmitter(), {
+        write(line: string, done: () => void) {
+          const { id, method } = JSON.parse(line);
+          if (method === 'hello') queueMicrotask(() => child.stdout.write(JSON.stringify({
+            id, result: { protocol: 1, platform: 'linux', epoch: epochs[index] ?? 'same' },
+          }) + '\n'));
+          else { requests.push({ id, method }); child.emit('request', id, method); }
+          done();
+        },
+      }),
+    });
+    return child;
+  }
+  const spawn = t.mock.method(childProcess, 'spawn', () => {
+    const child = stream(streams.length);
+    streams.push(child);
+    return child;
+  });
+  syncBuiltinESMExports();
+  const connection = new SshConnection({ id: 'fixture', host: 'example.test', name: 'Fixture' });
+  Object.assign(connection, { install: async () => 'synthetic worker' });
+  t.after(() => { connection.dispose(); spawn.mock.restore(); syncBuiltinESMExports(); });
+  return { connection, streams };
+}
+
+test('a stalled file transfer neither blocks process cancellation nor poisons its next transfer', async t => {
+  const { connection, streams } = mockStreams(t);
+  const stalled = assert.rejects(connection.call('fs.read', {}, { timeoutMs: 150 }), /timed out/);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(streams.length, 2);
+  const [control, bulk] = streams;
+  assert.equal(bulk.requests[0].method, 'fs.read');
+  const received = once(control, 'request');
+  const close = connection.call('process.close', {});
+  const [id] = await received;
+  control.stdout.write(JSON.stringify({ id, result: { closed: true } }) + '\n');
+  assert.deepEqual(await close, { closed: true });
+  await stalled;
+  assert.equal(bulk.kill.mock.callCount(), 1);
+  assert.equal(control.kill.mock.callCount(), 0);
+  const next = connection.call('fs.read', {});
+  await new Promise(resolve => setImmediate(resolve));
+  const replacement = streams[2];
+  const line = Buffer.from(JSON.stringify({ id: replacement.requests[0].id, result: '资料'.repeat(1024) }) + '\n');
+  for (let i = 0; i < line.length; i += 7) replacement.stdout.write(line.subarray(i, i + 7));
+  assert.equal(await next, '资料'.repeat(1024));
+});
+
+test('timeout retires the command stream without replaying a mutation', async t => {
+  const { connection, streams } = mockStreams(t);
+  await assert.rejects(connection.call('process.spawn', {}, { timeoutMs: 20 }), /timed out/);
+  assert.equal(connection.getStatus().state, 'disconnected');
+  await connection.connect();
+  assert.deepEqual(streams.map(child => child.requests.map(r => r.method)), [['process.spawn'], []]);
+});
+
+test('an epoch mismatch blocks the first file mutation on the new stream', async t => {
+  const { connection, streams } = mockStreams(t, ['original', 'restarted']);
+  await assert.rejects(connection.call('fs.write', {}), /WORKER_RESTARTED/);
+  assert.equal(streams.flatMap(s => s.requests).length, 0);
+  assert.equal(connection.getStatus().state, 'disconnected');
+});
+
+test('a cancelled observation stops waiting before the RPC deadline and never dispatches after abort', async t => {
+  const { connection, streams } = mockStreams(t);
+  const controller = new AbortController();
+  const pending = connection.call('fs.checkpoint', {}, { signal: controller.signal });
+  await new Promise(resolve => setImmediate(resolve));
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  await assert.rejects(connection.call('process.spawn', {}, { signal: controller.signal }), { name: 'AbortError' });
+  assert.deepEqual(streams.flatMap(s => s.requests.map(r => r.method)), ['fs.checkpoint']);
+  assert.equal(connection.getStatus().state, 'connected');
+});

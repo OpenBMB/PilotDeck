@@ -70,3 +70,21 @@ it('a repeated cleanup cannot detach the replacement monitor for the same projec
   }
   await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(2));
 });
+
+it('waits for a Worker reply before showing connected and exposes delayed replies', async () => {
+  vi.useFakeTimers();
+  let resolveWatch;
+  const workspace = {
+    connection: { retain: () => vi.fn(), connect: async () => ({}) },
+    call: vi.fn(() => new Promise(resolve => { resolveWatch = resolve; })),
+  };
+  const states = [];
+  const stop = observeRemoteProject('/slow', '/synthetic/home', e => { if (e.state) states.push(e.state); }, () => workspace);
+  try {
+    await vi.advanceTimersByTimeAsync(3001);
+    expect(states).toEqual(['connecting', 'slow']);
+    resolveWatch({ cursor: '1', changed: true });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(states.at(-1)).toBe('connected');
+  } finally { stop(); vi.useRealTimers(); }
+});

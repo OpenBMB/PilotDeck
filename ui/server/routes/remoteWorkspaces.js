@@ -78,6 +78,16 @@ router.delete('/connections/:id/ports/:portId', route(async (req, res) => {
   readConnection(resolvePilotHome(process.env), req.params.id);
   forwards().remove(req.params.id, req.params.portId); res.json({ deleted: true });
 }));
+router.get('/projects/:project/tasks', route(async (req, res) => {
+  const home = resolvePilotHome(process.env);
+  const root = await resolveRegisteredProject(req.params.project, home);
+  const project = readRemoteProject(root, home);
+  if (!project) throw new Error('This project is not on an SSH server.');
+  const workspace = new SshWorkspace(connectionFor(home, project.location.connectionId), project.location.rootPath);
+  const { tasks } = await workspace.call('process.tasks', { project: project.id });
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ tasks: tasks.sort((a, b) => b.startedAt - a.startedAt) });
+}));
 router.get('/projects/:project/events', async (req, res) => {
   let cleanup;
   try {

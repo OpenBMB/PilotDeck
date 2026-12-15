@@ -3,7 +3,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createTaskCreateTool, createTaskWaitTool } from '../../src/tool/builtin/taskTools.js';
 import { bindRemoteTools } from '../../src/runtime/workspace/remoteTools.js';
-import { SshConnection, SshWorkspace } from '../../src/runtime/workspace/SshWorkspace.js';
+import { RemoteOperationError, SshConnection, SshWorkspace } from '../../src/runtime/workspace/SshWorkspace.js';
 import { createBuiltinRegistry } from '../../src/tool/registry/createBuiltinRegistry.js';
 import { PersistentTerminalRuntime } from '../../src/runtime/terminal/PersistentTerminalRuntime.js';
 import { createTerminalTool } from '../../src/tool/builtin/terminal.js';
@@ -206,4 +206,33 @@ test('remote terminal reads preserve split UTF-8 across polls and discard fragme
   const last = await read();
   assert.equal(last.output, 'B�'); assert.equal(last.nextOffset, 12); assert.equal(last.truncated, true);
   assert.deepEqual(requests, [[0, 0], [3, 2], [6, 3]]);
+});
+
+test('lost spawn acknowledgement keeps the writer lease until the original process exits', async t => {
+  const connection = new SshConnection({ id: 'fixture', host: 'example.test', name: 'Fixture' });
+  const workspace = new SshWorkspace(connection, '/srv/synthetic');
+  const registry = createBuiltinRegistry({ agent: false });
+  const dispose = bindRemoteTools(registry, workspace, '/synthetic');
+  t.after(() => { dispose(); connection.dispose(); });
+  let starts = 0, released = 0, exited = false;
+  const reconciled: unknown[] = [];
+  workspace.spawn = async () => { starts++; throw new RemoteOperationError('lost reply', 'op1', 'process.spawn'); };
+  workspace.call = async (method, params) => {
+    if (method === 'process.reconcileSpawn') {
+      reconciled.push(params);
+      return { processId: 'original' } as any;
+    }
+    return { processes: [{ id: 'original', status: exited ? 'exited' : 'running' }] } as any;
+  };
+  await assert.rejects(registry.get('bash')!.execute({ command: 'synthetic write' }, {
+    sessionId: 'session', fileHistory: { trackCommand: async () => async () => { released++; } },
+  } as any), /lost reply/);
+  assert.equal(released, 0);
+  await delay(2200);
+  assert.deepEqual(reconciled, [{ owner: '/synthetic:session', operationId: 'op1' }]);
+  assert.equal(released, 0);
+  exited = true;
+  await delay(2200);
+  assert.equal(released, 1);
+  assert.equal(starts, 1);
 });

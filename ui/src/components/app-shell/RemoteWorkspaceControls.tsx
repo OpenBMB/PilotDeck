@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { api } from '../../utils/api';
 import { remoteJson } from '../project-creation-wizard/data/remoteWorkspaceApi';
 import type { Project } from '../../types/app';
+import RemoteTasks from './RemoteTasks';
 import { useRemoteWorkspace } from './useRemoteWorkspace';
 
 type Forward = { id: string; remotePort: number; localPort: number; state: 'connecting' | 'connected' | 'reconnecting'; error?: string };
@@ -43,6 +44,7 @@ export default function RemoteWorkspaceControls({ project }: { project: Project 
       {t(`remoteWorkspace.${status.state}`)}
     </span>
     {status.state !== 'connected' && <button type="button" onClick={status.retry} title={status.error} aria-label={t('remoteWorkspace.retry')} className="rounded p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800"><RotateCw size={13} /></button>}
+    <RemoteTasks key={project.name} project={project.name} />
     <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex items-center gap-1.5 rounded-md px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800">
       <Cable size={15} />{t('remoteWorkspace.ports')}
     </button>
