@@ -361,7 +361,6 @@
     "allowRule": "可保存规则",
     "cwd": "工作目录",
     "savedRule": "已保存规则",
-    "saved": "已有允许规则，本次操作仍需你确认。",
     "allowOnce": "允许一次",
     "allowRemember": "允许并记住",
     "allowBatch": "本次全部允许",

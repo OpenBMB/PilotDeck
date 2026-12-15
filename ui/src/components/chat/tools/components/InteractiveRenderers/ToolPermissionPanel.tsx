@@ -104,10 +104,10 @@ export function ToolPermissionPanel({ requests, handleGrantToolPermission, handl
             : t(batch ? 'permissionBanner.allowBatch' : 'permissionBanner.allowOnce')}
         </button>
       </>}>
-      {(reason || saved) && (
+      {reason && (
         <div className="pd-decision-note">
           {warning ? <TriangleAlert size={16} aria-hidden /> : <Info size={16} aria-hidden />}
-          {reason ? t(`permissionBanner.review.${reason}`) : t('permissionBanner.saved')}
+          {t(`permissionBanner.review.${reason}`)}
         </div>
       )}
       <div className="pd-decision-preview" dir="ltr">

@@ -91,14 +91,17 @@ it('shows each command and requires an explicit opt-in for exactly the batch bei
 it('keeps the saved rule visible in details without offering to save the same grant twice', async () => {
   localStorage.setItem('pilotdeck-settings', JSON.stringify({ allowedTools: ['bash:curl:*'] }));
   try {
-    const { decide, grant } = await mountRequests([command('a')]);
-    expect(screen.getByText(/allow rule is saved/)).toBeTruthy();
+    const { decide, grant, update } = await mountRequests([command('a')]);
+    expect(screen.queryByText(/allow rule is saved/)).toBeNull();
+    expect(screen.queryByText('bash:curl:*')).toBeNull();
     expect(screen.queryByRole('checkbox')).toBeNull();
     fireEvent.click(button('Details'));
     expect(screen.getByText('bash:curl:*')).toBeTruthy();
     fireEvent.click(button('Allow once'));
     expect(decide).toHaveBeenCalledWith(['a'], { allow: true });
     expect(grant).not.toHaveBeenCalled();
+    update([{ ...command('b'), context: { reviewReason: 'timeout' } }]);
+    expect(screen.getByText(/Review timed out/)).toBeTruthy();
   } finally {
     localStorage.removeItem('pilotdeck-settings');
   }

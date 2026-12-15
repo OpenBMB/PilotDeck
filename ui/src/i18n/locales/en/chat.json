@@ -370,7 +370,6 @@
     "allowRule": "Proposed rule",
     "cwd": "Working directory",
     "savedRule": "Saved rule",
-    "saved": "An allow rule is saved. This action still needs your approval.",
     "allowOnce": "Allow once",
     "allowRemember": "Allow and remember",
     "allowBatch": "Allow all once",
