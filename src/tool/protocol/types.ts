@@ -267,6 +267,8 @@ export type PilotDeckToolRuntimeContext = {
   currentPermissionDecision?: Extract<PermissionDecision, { type: "allow" }>;
   now?: () => Date;
   env?: NodeJS.ProcessEnv;
+  /** Resolve the pinned execution environment only when launching a local process. */
+  resolveCommandEnv?: () => Promise<NodeJS.ProcessEnv>;
   maxResultBytes?: number;
   runMode?: AgentRunMode;
   /**

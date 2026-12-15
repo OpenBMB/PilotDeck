@@ -186,6 +186,7 @@ export function createExecuteCodeTool(
     validateInput: async (input) => validateExecuteCodeInput(input as ExecuteCodeInput),
     execute: async (input, context) => {
       const startedAt = Date.now();
+      if (context.resolveCommandEnv) context = { ...context, env: await context.resolveCommandEnv() };
       // Python may write directly without calling any write-capable helper.
       const result = await withCommandMutation(context,
         () => runExecuteCode(input, context, startedAt, { allowedTools, webSearchEnabled }));

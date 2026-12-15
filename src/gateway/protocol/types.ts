@@ -451,6 +451,8 @@ export type CommandListItem = {
 };
 
 export type CommandsListInput = {
+  /** A selected remote workspace may warm its registered transport. */
+  preconnect?: boolean;
   projectKey: string;
   query?: string;
   cursor?: string;

@@ -455,6 +455,7 @@ export class ToolRuntime {
       },
       signal: context.abortSignal,
       env: context.env,
+      resolveCommandEnv: context.resolveCommandEnv,
     }) ?? {
       effects: [],
       messages: [],

@@ -15,6 +15,7 @@ export class LifecycleRuntime {
       matchQuery: input.matchQuery,
       cwd: input.baseInput.cwd,
       env: input.env,
+      resolveCommandEnv: input.resolveCommandEnv,
       signal: input.signal,
     });
 

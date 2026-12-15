@@ -1,3 +1,4 @@
+import { turnTiming } from "../../runtime/turnTiming.js";
 import { prepareRemoteAttachments } from "../../runtime/workspace/remoteAttachments.js";
 import type { SshWorkspace } from "../../runtime/workspace/SshWorkspace.js";
 import type { CronReminderListResult, CronReminderListInput, CronReminderDismissInput } from "../../cron/protocol/types.js";
@@ -540,7 +541,7 @@ export class InProcessGateway implements Gateway {
 
     // Background pump: agent events → queue.
     const fileInputProgress = new FileInputProgress(runId);
-    const pump = withRequestContext({
+    const pump = turnTiming.run({ start: timingStart, stages: timingStages, runId, sessionKey: input.sessionKey }, () => withRequestContext({
       ...input.requestContext,
       sessionId: input.sessionKey,
       turnId: runId,
@@ -733,6 +734,13 @@ export class InProcessGateway implements Gateway {
               sessionKey: input.sessionKey, runId, phase: "accepted", totalMs, ...timingStages,
             }));
           }
+          if (event.type === "model_event" && timingStages.firstOutputMs === undefined &&
+              (event.event.type === "text_delta" || event.event.type === "thinking_delta" || event.event.type === "tool_call_start")) {
+            timingStages.firstOutputMs = Math.round(performance.now() - timingStart);
+            if (timingStages.firstOutputMs >= 200) console.info("[gateway:turn-timing]", JSON.stringify({
+              runId, phase: "first_output", dispatchMs: timingStages.dispatchMs, firstOutputMs: timingStages.firstOutputMs,
+            }));
+          }
           if (event.type === "turn_completed") completedEventAt = performance.now();
           if (event.type === "model_event" && event.event.type === "request_started") actualRequestModel = event.event.model;
           if (event.type === "model_event" && event.event.type === "request_started"
@@ -818,7 +826,7 @@ export class InProcessGateway implements Gateway {
         }
         try { await finish(); } finally { queue.close(); }
       }
-    });
+    }));
 
     try {
       for await (const event of queue) {

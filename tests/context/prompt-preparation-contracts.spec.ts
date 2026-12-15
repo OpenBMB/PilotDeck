@@ -141,3 +141,30 @@ test("post-compaction memory and continuation notices do not replace the retriev
   ] }));
   assert.deepEqual(queries, ["Actual user request"]);
 });
+
+test("memory retrieval has a three second default budget and honors explicit overrides", async t => {
+  for (const [setting, expected] of [[undefined, 3000], [4200, 4200]] as const) {
+    const runtime = new DefaultContextRuntime({
+      memoryRetrievalTimeoutMs: setting,
+      memoryResolver: {
+        retrieve() { return new Promise(() => {}); },
+        async captureTurn() {},
+      },
+    });
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    try {
+      let done = false;
+      const result = runtime.prepareForModel(contextInput()).then(request => { done = true; return request; });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      t.mock.timers.tick(expected - 1);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(done, false);
+      t.mock.timers.tick(1);
+      const request = await result;
+      assert.deepEqual(request.messages, contextInput().messages);
+      assert.ok(request.diagnostics.some(d => d.message.includes("timed out after " + expected + "ms")));
+    } finally {
+      t.mock.timers.reset();
+    }
+  }
+});

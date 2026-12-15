@@ -2,6 +2,7 @@ import type { IndexingSettings, MemoryMessage, RetrievalResult, RecallMode } fro
 import { LlmMemoryExtractor } from "../skills/llm-extraction.js";
 import { MemoryRepository } from "../storage/sqlite.js";
 export interface RetrievalOptions {
+    signal?: AbortSignal;
     retrievalMode?: "auto" | "explicit";
     recentMessages?: MemoryMessage[];
     workspaceHint?: string;

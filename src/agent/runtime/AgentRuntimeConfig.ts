@@ -28,6 +28,10 @@ export type AgentRuntimeConfig = {
   permissionContext: PermissionContext;
   env?: NodeJS.ProcessEnv;
   pythonRuntime?: import('../../runtime/pythonRuntime.js').PythonRuntimeStatus;
+  pythonLease?: {
+    current(): import('../../runtime/pythonRuntime.js').PythonRuntimeSnapshot;
+    ready: Promise<import('../../runtime/pythonRuntime.js').PythonRuntimeSnapshot>;
+  };
   maxResultBytes?: number;
   metadata?: Record<string, unknown>;
   /** Marks the agent as a subagent. RouterRuntime uses this for sticky/scenario decisions. */

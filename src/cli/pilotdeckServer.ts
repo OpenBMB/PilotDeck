@@ -1,8 +1,7 @@
-import type { ChannelAdapter, ChannelHandle } from "../adapters/index.js";
+import type { ChannelAdapter, ChannelHandle, QQChannel, WeixinChannel } from "../adapters/index.js";
+// Only the webhook needs a runtime class. The adapters barrel also loads the TUI and every channel.
+import { FeishuChannel } from "../adapters/channel/feishu/FeishuChannel.js";
 import type { CronResultDelivery } from "../cron/index.js";
-import { FeishuChannel } from "../adapters/index.js";
-import { WeixinChannel } from "../adapters/index.js";
-import { QQChannel } from "../adapters/index.js";
 import type { Gateway, InProcessGateway } from "../gateway/index.js";
 import { startGatewayServer, type GatewayServer } from "../gateway/index.js";
 import { resolvePilotHome, type PilotConfig } from "../pilot/index.js";

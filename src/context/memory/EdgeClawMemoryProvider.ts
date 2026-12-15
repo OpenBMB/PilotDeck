@@ -96,6 +96,7 @@ export class EdgeClawMemoryProvider implements MemoryResolver {
         retrievalMode: this.options.retrievalMode ?? "auto",
         signal: input.signal,
       });
+      input.signal?.throwIfAborted();
       this.pendingRetrievals.set(input.sessionId, {
         query: input.query,
         startedAt,

@@ -12,7 +12,7 @@ import { ToolRegistry } from "../../src/tool/registry/ToolRegistry.js";
 const readTool = (name: string): Tool => ({ name, description: `Synthetic ${name}`, inputSchema: { type: "object", properties: {} },
   annotations: { readOnlyHint: true } });
 
-async function fixture(t: TestContext) {
+async function fixture(t: TestContext, catalogWaitMs?: number, id = "synthetic") {
   let catalog = [readTool("read")];
   let lists = 0;
   let calls = 0;
@@ -20,7 +20,7 @@ async function fixture(t: TestContext) {
   let listGate: (() => Promise<void>) | undefined;
   let callGate: (() => Promise<void>) | undefined;
   const servers: Server[] = [];
-  const runtime = new McpRuntime([{ id: "synthetic", transport: "stdio", command: "unused" }], { clientOptions: {
+  const runtime = new McpRuntime([{ id, transport: "stdio", command: "unused" }], { catalogWaitMs, clientOptions: {
     transportFactory: () => {
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
       const server = new Server({ name: "synthetic", version: "1" }, { capabilities: { tools: { listChanged: true } } });
@@ -40,7 +40,7 @@ async function fixture(t: TestContext) {
   } });
   t.after(async () => { await runtime.stop(); await Promise.all(servers.map(server => server.close())); });
   await runtime.start();
-  return { runtime, client: runtime.getClient("synthetic")!, get lists() { return lists; }, get calls() { return calls; },
+  return { runtime, client: runtime.getClient(id)!, get lists() { return lists; }, get calls() { return calls; },
     setCatalog(next: Tool[]) { catalog = next; }, setPageSize(size: number) { pageSize = size; },
     setListGate(gate?: () => Promise<void>) { listGate = gate; },
     setCallGate(gate?: () => Promise<void>) { callGate = gate; },
@@ -198,4 +198,125 @@ test("paginated tool catalogs retain every page", async t => {
   f.setCatalog([readTool("first"), readTool("second")]);
   f.setPageSize(1);
   assert.deepEqual((await f.client.listTools()).map(tool => tool.toolName), ["first", "second"]);
+});
+
+test("bounded catalog readers share discovery and publish only complete contracts", { timeout: 5000 }, async t => {
+  const f = await fixture(t, 40);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  f.setListGate(() => gate);
+  f.runtime.warmCatalog();
+  f.runtime.warmCatalog();
+  const snapshot = () => f.runtime.refreshToolCatalog().then(tools => tools.map(tool => tool.toolName));
+  assert.deepEqual(await snapshot(), []);
+  assert.equal(f.lists, 1);
+  release();
+  await f.client.listTools();
+  await tick();
+  assert.deepEqual(await snapshot(), ["read"]);
+
+  f.setCatalog([readTool("next"), readTool("last")]);
+  f.setPageSize(1);
+  await f.changed();
+  const page = new Promise<void>(resolve => { release = resolve; });
+  f.setListGate(() => page);
+  assert.deepEqual(await snapshot(), ["read"]);
+  assert.deepEqual(await snapshot(), ["read"]);
+  assert.equal(f.lists, 2);
+  release();
+  await f.client.listTools();
+  await tick();
+  assert.deepEqual(await snapshot(), ["next", "last"]);
+});
+
+test("a shared catalog finishing during per-session discovery is visible on the same request", async t => {
+  const shared = await fixture(t, 0, "shared");
+  const session = await fixture(t, undefined, "session");
+  let release!: () => void;
+  shared.setListGate(() => new Promise<void>(resolve => { release = resolve; }));
+  shared.runtime.warmCatalog();
+  await tick();
+  session.setListGate(async () => {
+    release();
+    await shared.client.listTools();
+    await tick();
+  });
+  const registry = new ToolRegistry();
+  const binding = createMcpToolCatalogRefresher([shared.runtime, session.runtime]);
+  await binding.refresh(registry);
+  assert.deepEqual(registry.list().map(tool => tool.name), ["mcp__session__read", "mcp__shared__read"]);
+});
+
+test("a slow server does not hide tools/list_changed from an already usable server", async t => {
+  const specs = ["fast", "slow"].map(id => ({ id, transport: "stdio" as const, command: "unused" }));
+  const servers = new Map<string, Server>();
+  let release!: () => void;
+  const slow = new Promise<void>(resolve => { release = resolve; });
+  let name = "original";
+  const runtime = new McpRuntime(specs, { catalogWaitMs: 40, clientOptions: {
+    transportFactory(spec) {
+      const [client, peer] = InMemoryTransport.createLinkedPair();
+      const server = new Server({ name: spec.id, version: "1" }, { capabilities: { tools: { listChanged: true } } });
+      servers.set(spec.id, server);
+      server.setRequestHandler(ListToolsRequestSchema, async () => {
+        if (spec.id === "slow") await slow;
+        return { tools: [readTool(name)] };
+      });
+      void server.connect(peer);
+      return client;
+    },
+  } });
+  t.after(async () => { release(); await runtime.stop(); });
+  const registry = new ToolRegistry();
+  const binding = createMcpToolCatalogRefresher([runtime]);
+  runtime.warmCatalog();
+  await binding.refresh(registry);
+  assert.ok(registry.has("mcp__fast__original"));
+  assert.ok(registry.has("wait_for_mcp_tools"));
+  name = "updated";
+  await servers.get("fast")!.sendToolListChanged();
+  await tick();
+  await binding.refresh(registry);
+  assert.ok(registry.has("mcp__fast__updated"));
+  assert.ok(!registry.has("mcp__fast__original"));
+  assert.ok(registry.has("wait_for_mcp_tools"));
+});
+
+test("stopping background discovery closes the transport during the initialize handshake", async t => {
+  const [transport, peer] = InMemoryTransport.createLinkedPair();
+  t.after(() => peer.close());
+  let closed = false;
+  peer.onclose = () => { closed = true; };
+  const initializing = new Promise<void>(resolve => {
+    peer.onmessage = () => resolve();
+  });
+  const runtime = new McpRuntime([{ id: "slow", transport: "stdio", command: "unused" }], {
+    clientOptions: { transportFactory: () => transport },
+  });
+  runtime.warmCatalog();
+  await initializing;
+  await runtime.stop();
+  assert.ok(closed, "the session must release its transport before stop resolves");
+  assert.equal(runtime.getClient("slow")!.getStatus(), "idle");
+});
+
+test("closing a deferred stdio client cannot spawn it after the environment becomes ready", async () => {
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  let spawned = false;
+  const runtime = new McpRuntime(["deferred", "queued"].map(id => ({ id, transport: "stdio" as const, command: "unused" })), {
+    connectConcurrency: 1,
+    clientOptions: {
+      async resolveStdioEnv() { await ready; return {}; },
+      transportFactory() { spawned = true; throw new Error("unexpected spawn"); },
+    },
+  });
+  runtime.warmCatalog();
+  const discovery = runtime.pendingDiscovery();
+  assert.ok(discovery);
+  await runtime.stop();
+  await discovery;
+  release();
+  await tick();
+  assert.equal(spawned, false);
 });

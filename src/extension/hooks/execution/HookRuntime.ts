@@ -19,6 +19,7 @@ export type HookRuntimeRunInput = {
   matchQuery?: string;
   cwd: string;
   env?: NodeJS.ProcessEnv;
+  resolveCommandEnv?: () => Promise<NodeJS.ProcessEnv>;
   signal?: AbortSignal;
 };
 
@@ -140,7 +141,7 @@ export class HookRuntime {
     }
   }
 
-  private executeHook(
+  private async executeHook(
     hook: PilotDeckHookCommand,
     input: HookRuntimeRunInput,
     pluginRoot: string | undefined,
@@ -151,7 +152,7 @@ export class HookRuntime {
           hook,
           hookInput: input.hookInput,
           cwd: pluginRoot ?? input.cwd,
-          env: input.env,
+          env: input.resolveCommandEnv ? await input.resolveCommandEnv() : input.env,
           signal: input.signal,
           timeoutMs: input.event === "SessionEnd" ? PILOTDECK_SESSION_END_HOOK_TIMEOUT_MS : undefined,
         });

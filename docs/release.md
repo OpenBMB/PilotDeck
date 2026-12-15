@@ -54,10 +54,23 @@ and explicit MCP executables/environment selections take precedence. Disabling
 deleting environments or interrupting old tasks. It is a preference, not an execution
 sandbox. An application upgrade creates a new venv; user additions are retained in
 the previous directory but are not copied automatically between Python payloads.
-The first turn validates library imports in the staging venv, then checks interpreter
+The Gateway validates library imports in the background in the staging venv, then checks interpreter
 version and prefix after atomic publication without importing the same libraries
 twice. A Gateway opening an existing or concurrently published venv still performs
 the full import check. Settings metadata reads do not initialize the environment.
+After a failed verification, chat turns wait at least 60 seconds before scheduling
+another attempt. The full Settings check can retry immediately.
+
+Windows packaging copies the pinned NumPy wheel's private MSVCP140 runtime next
+to the bundled interpreter under its original DLL name for PyMuPDF. Keep the
+wheel and its notices intact. When updating NumPy, verify each Windows wheel and
+update the corresponding `msvcp140Sha256` in `runtime.json`. Native tests check
+the loaded path even when the build host has a system VC++ runtime.
+
+On Linux ARM64 guests reporting generic Arm part 0x000 and SME without SVE, the
+Gateway selects the ARMV8 OpenBLAS kernel for the bundled environment unless the
+caller selected a core. Recheck [OpenBLAS #6011](https://github.com/OpenMathLib/OpenBLAS/issues/6011)
+when updating NumPy and SciPy.
 
 Browser clients use the same Gateway capability and setting. Standalone Web/CLI
 deployments can prepare a matching payload and set `PILOTDECK_PYTHON_ROOT` to its
