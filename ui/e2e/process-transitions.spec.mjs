@@ -462,25 +462,30 @@ test('decision card previews the batch and keeps its controls reachable on narro
   const panel = page.getByRole('region', { name: /允许执行这 2 条命令/ });
   await expect(panel.getByText('curl https://example.com/beijing')).toBeVisible();
   await expect(panel.getByText('curl https://example.com/shanghai')).toBeVisible();
-  await panel.getByRole('checkbox').check();
-  await expect(panel.getByText('bash:curl:*')).toBeVisible();
+  await expect(panel.getByRole('checkbox')).toHaveCount(0);
+  await expect(panel.getByRole('button')).toHaveText(['本次全部允许', '始终允许', '全部拒绝']);
+  await expect(panel.getByRole('button', { name: '始终允许' })).toHaveAttribute('title', /bash:curl:/);
   await panel.screenshot({ path: test.info().outputPath('approval-zh.png') });
   await page.setViewportSize({ width: 360, height: 560 });
-  await panel.getByRole('button', { name: '详情' }).click();
-  await expect(panel.getByRole('button', { name: '允许并记住' })).toBeInViewport();
+  await expect(panel.getByRole('button', { name: '始终允许' })).toBeInViewport();
   await panel.getByRole('button', { name: '全部拒绝' }).click();
   await expect(panel).toHaveCount(0);
   await page.evaluate(() => {
     window.streamFixture.setAppearance('default', true);
     window.streamFixture.showRequests([{
       requestId: 'risk', toolName: 'bash', context: { reviewReason: 'risk' },
-      input: { command: 'curl https://example.com/' + 'x'.repeat(400), description: '查询北京今天的天气' },
+      input: { command: 'curl https://example.com/' + 'x'.repeat(1200), description: '查询北京今天的天气' },
     }]);
   });
   const risk = page.getByRole('region', { name: '允许执行这条命令吗？' });
-  await expect(risk.getByRole('checkbox')).toHaveCount(0);
+  await expect(risk.getByRole('button')).toHaveText(['允许一次', '始终允许', '拒绝']);
+  await expect(risk.getByRole('button', { name: '始终允许' })).toBeDisabled();
+  await expect(risk.getByText('查询北京今天的天气')).toHaveCount(0);
   await expect(risk.getByRole('button', { name: '允许一次' })).toBeInViewport();
-  expect(await risk.locator('.pd-decision-body').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  const body = risk.locator('.pd-decision-body');
+  expect(await body.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight)).toBe(true);
+  await body.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect(risk.getByRole('button', { name: '拒绝' })).toBeInViewport();
   await risk.screenshot({ path: test.info().outputPath('risk-zh-dark.png') });
 });
 

@@ -73,7 +73,6 @@ export default function PermissionRequestsBanner({
       })}
 
       {Array.from(grouped.values(), requests => (
-        // A changed batch must never inherit a previously checked persistent grant.
         <div className="pb-3" key={JSON.stringify(requests.map(request => request.requestId))}>
           <ToolPermissionPanel requests={requests} handlePermissionDecision={handlePermissionDecision}
             handleGrantToolPermission={handleGrantToolPermission} />

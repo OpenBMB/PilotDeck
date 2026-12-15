@@ -4,30 +4,31 @@ import { useTranslation } from 'react-i18next';
 import './decision-card.css';
 
 interface DecisionCardProps {
-  icon: LucideIcon;
+  icon?: LucideIcon;
   title: string;
   subtitle?: string;
   trailing?: ReactNode;
-  warning?: boolean;
   children?: ReactNode;
   secondary?: ReactNode;
   actions: ReactNode;
 }
 
 export function DecisionCard({
-  icon: Icon, title, subtitle, trailing, warning, children, secondary, actions,
+  icon: Icon, title, subtitle, trailing, children, secondary, actions,
 }: DecisionCardProps) {
   return (
-    <section className="pd-decision" aria-label={title} data-warning={warning || undefined}>
+    <section className="pd-decision" aria-label={title}>
       <div className="pd-decision-body">
-        <header className="pd-decision-head">
-          <span className="pd-decision-icon"><Icon size={19} strokeWidth={1.8} aria-hidden /></span>
-          <div className="min-w-0 flex-1">
-            <h3>{title}</h3>
-            {subtitle && <div className="pd-decision-caption">{subtitle}</div>}
-          </div>
-          {trailing}
-        </header>
+        {Icon && (
+          <header className="pd-decision-head">
+            <span className="pd-decision-icon"><Icon size={19} strokeWidth={1.8} aria-hidden /></span>
+            <div className="min-w-0 flex-1">
+              <h3>{title}</h3>
+              {subtitle && <div className="pd-decision-caption">{subtitle}</div>}
+            </div>
+            {trailing}
+          </header>
+        )}
         {children}
       </div>
       <footer className="pd-decision-footer">

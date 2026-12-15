@@ -42,7 +42,7 @@
   scrollbar-width: thin;
   border-radius: inherit;
 }
-.pd-decision-head, .pd-decision-footer, .pd-decision-actions, .pd-decision-remember,
+.pd-decision-head, .pd-decision-footer, .pd-decision-actions,
 .pd-decision-button, .pd-decision-link, .pd-decision-option {
   display: flex;
   align-items: center;
@@ -63,43 +63,23 @@
   color: var(--brand-strong);
   background: var(--brand-soft);
 }
-.pd-decision[data-warning] .pd-decision-icon {
-  background: color-mix(in srgb, var(--decision-warning) 10%, transparent);
-}
-.pd-decision[data-warning] :is(.pd-decision-icon, .pd-decision-note) { color: var(--decision-warning); }
 .pd-decision-note {
   display: flex;
   align-items: flex-start;
   gap: 7px;
   font-size: 13px;
-  color: var(--decision-muted);
-  margin-top: 12px;
+  color: var(--decision-warning);
+  margin-bottom: 8px;
 }
 .pd-decision-note svg { flex: none; margin-top: 2px; }
-.pd-decision-preview, .pd-decision-scope {
-  padding: 10px 12px;
-  background: var(--decision-soft);
-  margin: 14px 0 0;
-  border-radius: 9px;
-}
 .pd-decision-preview {
   white-space: pre-wrap;
-  font: 12.5px/1.65 ui-monospace, SFMono-Regular, Consolas, monospace;
+  font: 13px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
   tab-size: 4;
 }
 .pd-decision-preview > div + div { margin-top: 7px; padding-top: 7px; border-top: 1px solid var(--decision-line); }
 .pd-decision-add { color: var(--decision-add); }
 .pd-decision-remove { color: var(--decision-remove); }
-.pd-decision-details {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 6px 16px;
-  font-size: 12px;
-  margin: 12px 0 0;
-}
-.pd-decision-details dt, .pd-decision-scope { color: var(--decision-muted); }
-.pd-decision-scope { font-size: 12px; }
-.pd-decision-scope code { display: block; margin-top: 3px; color: var(--decision-ink); }
 
 .pd-decision-footer {
   flex: none;
@@ -108,8 +88,6 @@
   border-top: 1px solid color-mix(in srgb, var(--decision-line) 65%, transparent);
   padding: 12px var(--decision-pad);
 }
-.pd-decision-remember { font-size: 13px; cursor: pointer; color: var(--decision-muted); }
-.pd-decision-remember input { flex: none; accent-color: var(--brand); }
 .pd-decision-actions { margin-left: auto; flex-wrap: wrap; justify-content: flex-end; }
 .pd-decision-button, .pd-decision-link {
   justify-content: center;
@@ -222,9 +200,8 @@
   .pd-decision-head h3 { font-size: 14px; }
   .pd-decision-button { padding: 6px 11px; }
   .pd-decision-icon { width: 29px; height: 29px; border-radius: 8px; }
-  .pd-decision-remember { width: 100%; }
 }
 @media (pointer: coarse) {
-  .pd-decision-button, .pd-decision-link, .pd-decision-remember { min-height: 44px; }
+  .pd-decision-button, .pd-decision-link { min-height: 44px; }
   .pd-decision-field { font-size: 16px; }
 }

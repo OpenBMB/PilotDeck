@@ -16,7 +16,7 @@ it('keeps automatic review escalations separate even when their rule suggestion 
   render(<I18nextProvider i18n={i18n}><PermissionRequestsBanner
     pendingPermissionRequests={requests} handlePermissionDecision={decide}
     handleGrantToolPermission={() => ({ success: true })} /></I18nextProvider>);
-  expect(screen.getByText(/Review timed out/)).toBeTruthy();
+  expect(screen.getByTitle(/Review timed out/)).toBeTruthy();
   expect(screen.getByText(/beyond your request/)).toBeTruthy();
   fireEvent.click(screen.getAllByRole('button', { name: 'Allow once' })[0]);
   expect(decide).toHaveBeenCalledWith(['timeout'], { allow: true });
@@ -70,38 +70,45 @@ const command = (requestId: string) => ({
   requestId, toolName: 'bash', input: { command: 'curl https://example.com/' + requestId, description: 'Read weather' },
 });
 
-it('shows each command and requires an explicit opt-in for exactly the batch being approved', async () => {
-  const { decide, grant, update } = await mountRequests([command('a')]);
+it('offers three direct actions and only persists the rule on Always allow', async () => {
+  const { decide, grant } = await mountRequests([command('a')], 'zh-CN');
   expect(screen.getByText('curl https://example.com/a')).toBeTruthy();
-  expect(screen.getByText('Read weather')).toBeTruthy();
-  fireEvent.click(button('Details'));
-  expect(screen.getByText('bash:curl:*')).toBeTruthy();
-  fireEvent.click(button('Collapse'));
-  fireEvent.click(screen.getByRole('checkbox'));
-  expect(screen.getByText(/other arguments and destinations/)).toBeTruthy();
+  expect(screen.queryByText('Read weather')).toBeNull();
+  expect(screen.queryByRole('heading')).toBeNull();
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(screen.getAllByRole('button').map(item => item.textContent)).toEqual(['允许一次', '始终允许', '拒绝']);
+  expect(button('始终允许').title).toContain('bash:curl:*');
   expect(grant).not.toHaveBeenCalled();
+  fireEvent.click(button('始终允许'));
+  expect(grant).toHaveBeenCalledExactlyOnceWith({ entry: 'bash:curl:*', toolName: 'bash' });
+  expect(decide).toHaveBeenCalledExactlyOnceWith(['a'], { allow: true, rememberEntry: 'bash:curl:*' });
+});
+
+it('shows each command and only approves the current batch once', async () => {
+  const { decide, grant, update } = await mountRequests([command('a')]);
+  expect(button('Always allow').title).toContain('other arguments and destinations');
   update([command('a'), command('b')]);
-  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(false);
+  expect(screen.getByText('curl https://example.com/a')).toBeTruthy();
   expect(screen.getByText('curl https://example.com/b')).toBeTruthy();
   fireEvent.click(button('Allow all once'));
   expect(decide).toHaveBeenCalledWith(['a', 'b'], { allow: true });
   expect(grant).not.toHaveBeenCalled();
 });
 
-it('keeps the saved rule visible in details without offering to save the same grant twice', async () => {
+it('prevents duplicate persistent grants without adding a notice or details', async () => {
   localStorage.setItem('pilotdeck-settings', JSON.stringify({ allowedTools: ['bash:curl:*'] }));
   try {
     const { decide, grant, update } = await mountRequests([command('a')]);
     expect(screen.queryByText(/allow rule is saved/)).toBeNull();
     expect(screen.queryByText('bash:curl:*')).toBeNull();
     expect(screen.queryByRole('checkbox')).toBeNull();
-    fireEvent.click(button('Details'));
-    expect(screen.getByText('bash:curl:*')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Details' })).toBeNull();
+    expect((button('Always allow') as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(button('Allow once'));
     expect(decide).toHaveBeenCalledWith(['a'], { allow: true });
     expect(grant).not.toHaveBeenCalled();
     update([{ ...command('b'), context: { reviewReason: 'timeout' } }]);
-    expect(screen.getByText(/Review timed out/)).toBeTruthy();
+    expect(screen.getByTitle(/Review timed out/)).toBeTruthy();
   } finally {
     localStorage.removeItem('pilotdeck-settings');
   }
@@ -113,16 +120,25 @@ it('shows file edits and explicitly saves only the proposed directory rule', asy
   expect(screen.getByText('/reports/week.md')).toBeTruthy();
   expect(screen.getByText('− Monday')).toBeTruthy();
   expect(screen.getByText('+ Tuesday')).toBeTruthy();
-  fireEvent.click(screen.getByRole('checkbox'));
-  expect(screen.getByText('edit_file:/reports/*')).toBeTruthy();
-  fireEvent.click(button('允许并记住'));
+  expect(button('始终允许').title).toContain('edit_file:/reports/*');
+  fireEvent.click(button('始终允许'));
   expect(grant).toHaveBeenCalledWith({ entry: 'edit_file:/reports/*', toolName: 'edit_file' });
   expect(decide).toHaveBeenCalledWith(['edit'], { allow: true, rememberEntry: 'edit_file:/reports/*' });
 });
 
+it('disables persistent approval without an applicable directory rule', async () => {
+  const { decide, grant } = await mountRequests([{ requestId: 'write', toolName: 'write_file',
+    input: { file_path: 'notes.md', content: 'Hello' } }]);
+  expect(screen.getByText('notes.md')).toBeTruthy();
+  expect((button('Always allow') as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(button('Allow once'));
+  expect(decide).toHaveBeenCalledWith(['write'], { allow: true });
+  expect(grant).not.toHaveBeenCalled();
+});
+
 it.each(['manual', 'risk', 'scope'])('limits %s handoffs to the current action', async reviewReason => {
   const { decide, grant } = await mountRequests([{ ...command('a'), context: { reviewReason } }]);
-  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect((button('Always allow') as HTMLButtonElement).disabled).toBe(true);
   fireEvent.click(button('Deny'));
   expect(decide).toHaveBeenCalledWith(['a'], { allow: false, message: 'User denied tool use' });
   expect(grant).not.toHaveBeenCalled();
@@ -134,7 +150,7 @@ it('keeps an unknown tool input visible and never grants a rule on a batch denia
   })));
   expect(screen.getByText(/"one"/)).toBeTruthy();
   expect(screen.getByText(/"two"/)).toBeTruthy();
-  fireEvent.click(screen.getByRole('checkbox'));
+  expect(screen.getAllByText('mcp__demo__lookup')).toHaveLength(2);
   fireEvent.click(button('Deny all'));
   expect(decide).toHaveBeenCalledWith(['one', 'two'], { allow: false, message: 'User denied tool use' });
   expect(grant).not.toHaveBeenCalled();
