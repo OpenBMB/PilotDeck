@@ -480,7 +480,9 @@ test('decision card previews the batch and keeps its controls reachable on narro
   const risk = page.getByRole('region', { name: '允许执行这条命令吗？' });
   await expect(risk.getByRole('button')).toHaveText(['允许一次', '始终允许', '拒绝']);
   await expect(risk.getByRole('button', { name: '始终允许' })).toBeDisabled();
-  await expect(risk.getByText('查询北京今天的天气')).toHaveCount(0);
+  await expect(risk.getByRole('heading', { name: '允许执行这条命令吗？' })).toBeVisible();
+  await expect(risk.getByText('查询北京今天的天气')).toBeVisible();
+  await expect(risk.getByText('详情')).toHaveCount(0);
   await expect(risk.getByRole('button', { name: '允许一次' })).toBeInViewport();
   const body = risk.locator('.pd-decision-body');
   expect(await body.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight)).toBe(true);

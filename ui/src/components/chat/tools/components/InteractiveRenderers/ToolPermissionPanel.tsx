@@ -1,4 +1,4 @@
-import { TriangleAlert } from 'lucide-react';
+import { ShieldAlert, ShieldCheck, TriangleAlert } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import type { PendingPermissionRequest } from '../../../types/types';
 import { buildPilotDeckToolPermissionEntry, formatToolInputForDisplay, reviewReason } from '../../../utils/chatPermissions';
@@ -55,6 +55,8 @@ export function ToolPermissionPanel({ requests, handleGrantToolPermission, handl
   const scopeKey = kind === 'command' ? 'commandScope'
     : kind === 'edit' || kind === 'write' ? 'fileScope' : 'toolScope';
   const scope = canRemember ? `${entry} · ${t(`permissionBanner.${scopeKey}`)}` : t('permissionBanner.onceOnly');
+  const description = !batch && objectValue(first.input).description;
+  const subtitle = typeof description === 'string' ? description.trim() : undefined;
   const title = batch
     ? t(kind === 'command' ? 'permissionBanner.commands' : 'permissionBanner.batch', { count: ids.length })
     : t(`permissionBanner.prompt.${kind}`, { tool });
@@ -66,7 +68,7 @@ export function ToolPermissionPanel({ requests, handleGrantToolPermission, handl
   };
 
   return (
-    <DecisionCard title={title}
+    <DecisionCard icon={warning ? ShieldAlert : ShieldCheck} title={title} subtitle={subtitle}
       actions={<>
         <button type="button" className="pd-decision-button primary"
           title={reason && !warning ? t(`permissionBanner.review.${reason}`) : undefined}

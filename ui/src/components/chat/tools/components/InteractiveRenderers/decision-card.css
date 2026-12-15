@@ -69,10 +69,14 @@
   gap: 7px;
   font-size: 13px;
   color: var(--decision-warning);
-  margin-bottom: 8px;
+  margin-top: 12px;
 }
 .pd-decision-note svg { flex: none; margin-top: 2px; }
 .pd-decision-preview {
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--decision-soft);
   white-space: pre-wrap;
   font: 13px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
   tab-size: 4;

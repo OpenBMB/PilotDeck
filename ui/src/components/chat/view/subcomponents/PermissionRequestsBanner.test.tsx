@@ -73,8 +73,9 @@ const command = (requestId: string) => ({
 it('offers three direct actions and only persists the rule on Always allow', async () => {
   const { decide, grant } = await mountRequests([command('a')], 'zh-CN');
   expect(screen.getByText('curl https://example.com/a')).toBeTruthy();
-  expect(screen.queryByText('Read weather')).toBeNull();
-  expect(screen.queryByRole('heading')).toBeNull();
+  expect(screen.getByRole('heading', { name: '允许执行这条命令吗？' })).toBeTruthy();
+  expect(screen.getByText('Read weather')).toBeTruthy();
+  expect(screen.queryByText('详情')).toBeNull();
   expect(screen.queryByRole('checkbox')).toBeNull();
   expect(screen.getAllByRole('button').map(item => item.textContent)).toEqual(['允许一次', '始终允许', '拒绝']);
   expect(button('始终允许').title).toContain('bash:curl:*');
@@ -88,6 +89,8 @@ it('shows each command and only approves the current batch once', async () => {
   const { decide, grant, update } = await mountRequests([command('a')]);
   expect(button('Always allow').title).toContain('other arguments and destinations');
   update([command('a'), command('b')]);
+  expect(screen.getByRole('heading', { name: 'Allow these 2 commands?' })).toBeTruthy();
+  expect(screen.queryByText('Read weather')).toBeNull();
   expect(screen.getByText('curl https://example.com/a')).toBeTruthy();
   expect(screen.getByText('curl https://example.com/b')).toBeTruthy();
   fireEvent.click(button('Allow all once'));
