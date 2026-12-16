@@ -82,9 +82,9 @@ try {
     await page.screenshot({ path: path.join(output, `${language}-${theme}.png`) });
     await dialog.getByRole('button', { name: language === 'en' ? 'Stop forwarding port 43123' : '停止转发端口 43123' }).click();
     await expect(dialog.getByRole('link')).toHaveCount(0);
-    await page.keyboard.press('Escape');
     const label = language === 'en' ? 'Remote background tasks' : '远程后台任务';
     await page.getByRole('button', { name: label, exact: true }).click();
+    await expect(dialog).toHaveCount(0);
     const tasks = page.getByRole('dialog', { name: label });
     await expect(tasks.getByText('PID 113')).toBeVisible();
     await expect(tasks.getByText(language === 'en' ? 'Failed (17)' : '失败 (17)')).toBeVisible();

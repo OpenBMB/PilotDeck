@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Activity, Loader2, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../../utils/api';
@@ -6,12 +6,10 @@ import { remoteJson } from '../project-creation-wizard/data/remoteWorkspaceApi';
 
 type Task = { id: string; pid: number; startedAt: number; exitCode: number | null };
 
-export default function RemoteTasks({ project }: { project: string }) {
+export default function RemoteTasks({ project, open, onToggle }: { project: string; open: boolean; onToggle: () => void }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
   const [tasks, setTasks] = useState<Task[]>();
   const [error, setError] = useState('');
-  const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
     let stopped = false, timer: ReturnType<typeof setTimeout>;
@@ -26,25 +24,17 @@ export default function RemoteTasks({ project }: { project: string }) {
       if (!stopped) timer = setTimeout(refresh, 5000);
     }
     void refresh();
-    const outside = (event: PointerEvent) => { if (!panel.current?.contains(event.target as Node)) setOpen(false); };
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false); };
-    document.addEventListener('pointerdown', outside);
-    document.addEventListener('keydown', escape);
-    return () => {
-      stopped = true; clearTimeout(timer);
-      document.removeEventListener('pointerdown', outside);
-      document.removeEventListener('keydown', escape);
-    };
+    return () => { stopped = true; clearTimeout(timer); };
   }, [project, open]);
 
   const label = t('remoteWorkspace.tasks');
-  return <div ref={panel}>
+  return <div>
     <button type="button" aria-label={label} title={label} aria-expanded={open}
       className="rounded p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-      onClick={() => { setTasks(undefined); setError(''); setOpen(!open); }}><Activity size={15} /></button>
+      onClick={() => { setTasks(undefined); setError(''); onToggle(); }}><Activity size={15} /></button>
     {open && <div role="dialog" aria-label={label} className="absolute right-0 top-full z-[100] mt-2 w-80 max-w-[90vw] rounded-xl border border-neutral-200 bg-white p-4 text-neutral-900 shadow-xl dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100">
       <div className="mb-2 flex items-center justify-between"><strong>{label}</strong>
-        <button type="button" onClick={() => setOpen(false)} aria-label={t('remoteWorkspace.close')}><X size={16} /></button>
+        <button type="button" onClick={onToggle} aria-label={t('remoteWorkspace.close')}><X size={16} /></button>
       </div>
       <p className="mb-3 text-neutral-500">{t('remoteWorkspace.taskHint')}</p>
       {error ? <p role="alert" className="break-words text-red-500">{error}</p> : !tasks ? <Loader2 className="animate-spin" size={16} />

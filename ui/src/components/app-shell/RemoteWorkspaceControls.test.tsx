@@ -44,3 +44,14 @@ it('shows retained remote jobs and exit status without issuing another command',
   fireEvent.keyDown(document, { key: 'Escape' });
   expect(screen.queryByRole('dialog')).toBeNull();
 });
+
+it('switches directly between ports and tasks without overlapping panels', async () => {
+  vi.mocked(api.get).mockResolvedValue({ ok: true, json: async () => ({ tasks: [], ports: [] }) } as Response);
+  const i18n = await createTestI18n();
+  render(<I18nextProvider i18n={i18n}><RemoteWorkspaceControls project={{ name: 'fixture', displayName: 'Fixture', fullPath: '/local/metadata', location: { kind: 'ssh', connectionId: 'host-id', rootPath: '/srv/app' } }} /></I18nextProvider>);
+  for (const name of ['Ports', 'Remote background tasks', 'Ports']) {
+    fireEvent.click(screen.getByRole('button', { name }));
+    expect(screen.getAllByRole('dialog')).toHaveLength(1);
+    expect(screen.getByRole('dialog', { name })).toBeTruthy();
+  }
+});
