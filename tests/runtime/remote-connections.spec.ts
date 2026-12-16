@@ -83,8 +83,8 @@ test('late data and write errors from a disconnected SSH transport cannot interr
     });
     return child;
   }
-  const old = transport(), next = transport();
-  const transports = [old, next];
+  const old = transport(), files = transport(), next = transport();
+  const transports = [old, files, next];
   const spawn = t.mock.method(childProcess, 'spawn', () => transports.shift()!);
   syncBuiltinESMExports();
   t.after(() => { spawn.mock.restore(); syncBuiltinESMExports(); });
@@ -97,13 +97,13 @@ test('late data and write errors from a disconnected SSH transport cannot interr
   const oldRequest = once(old, 'request');
   const interrupted = assert.rejects(connection.call('process.list', {}), /SSH disconnected/);
   const [, lateWriteError] = await oldRequest;
-  assert.equal(spawn.mock.callCount(), 1, "preconnect and the first operation must share the handshake");
+  assert.equal(spawn.mock.callCount(), 2, "selection and the first operation share one control and one file stream");
   connection.disconnect();
   await interrupted;
 
   connection.preconnect();
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(spawn.mock.callCount(), 1, "only a foreground operation may reconnect an established worker");
+  assert.equal(spawn.mock.callCount(), 2, "only a foreground operation may reconnect an established worker");
   const nextRequest = once(next, 'request');
   const resumed = connection.call('process.list', {});
   const [id, acknowledge] = await nextRequest;
@@ -118,19 +118,23 @@ test('late data and write errors from a disconnected SSH transport cannot interr
   assert.equal(connection.getStatus().error, 'SSH disconnected');
 });
 
-function mockStreams(t: import('node:test').TestContext, epochs: string[] = []) {
+function mockStreams(t: import('node:test').TestContext, epochs: string[] = [], holdFiles = false) {
   const streams: Array<ReturnType<typeof stream>> = [];
   function stream(index: number) {
     const requests: { id: string; method: string }[] = [];
+    let finishHello: () => void;
     const child = Object.assign(new EventEmitter(), {
+      finishHello: () => finishHello(),
       requests, stdout: new PassThrough(), stderr: new PassThrough(), kill: t.mock.fn(() => true),
       stdin: Object.assign(new EventEmitter(), {
         write(line: string, done: () => void) {
           const { id, method } = JSON.parse(line);
-          if (method === 'hello') queueMicrotask(() => child.stdout.write(JSON.stringify({
-            id, result: { protocol: 1, platform: 'linux', epoch: epochs[index] ?? 'same' },
-          }) + '\n'));
-          else { requests.push({ id, method }); child.emit('request', id, method); }
+          if (method === 'hello') {
+            finishHello = () => child.stdout.write(JSON.stringify({
+              id, result: { protocol: 1, platform: 'linux', epoch: epochs[index] ?? 'same' },
+            }) + '\n');
+            if (!holdFiles || index !== 1) queueMicrotask(finishHello);
+          } else { requests.push({ id, method }); child.emit('request', id, method); }
           done();
         },
       }),
@@ -148,6 +152,72 @@ function mockStreams(t: import('node:test').TestContext, epochs: string[] = []) 
   t.after(() => { connection.dispose(); spawn.mock.restore(); syncBuiltinESMExports(); });
   return { connection, streams };
 }
+
+test('selection warms one file stream without delaying commands and file callers share its handshake', async t => {
+  const { connection, streams } = mockStreams(t, [], true);
+  connection.preconnect();
+  connection.preconnect();
+  await connection.connectProject();
+  assert.equal(streams.length, 2);
+  const [control, files] = streams;
+  const sent = once(control, 'request');
+  const command = connection.call('process.list', {});
+  const [id] = await sent;
+  control.stdout.write(JSON.stringify({ id, result: 'running' }) + '\n');
+  assert.equal(await command, 'running');
+  const snapshot = connection.call('fs.checkpoint', {});
+  const read = connection.call('fs.read', {});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(files.requests.length, 0);
+  files.finishHello();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(streams.length, 2);
+  assert.deepEqual(files.requests.map(r => r.method).sort(), ['fs.checkpoint', 'fs.read']);
+  for (const r of files.requests) files.stdout.write(JSON.stringify({ id: r.id, result: r.method }) + '\n');
+  assert.deepEqual(await Promise.all([snapshot, read]), ['fs.checkpoint', 'fs.read']);
+});
+
+test('a failed background file handshake leaves control usable and retries on the first file request', async t => {
+  const { connection, streams } = mockStreams(t, [], true);
+  await connection.connect();
+  assert.equal(streams.length, 1, 'a host probe only needs control');
+  connection.preconnect();
+  await new Promise(resolve => setImmediate(resolve));
+  streams[1].emit('close');
+  await new Promise(resolve => setImmediate(resolve));
+  const sent = once(streams[0], 'request');
+  const command = connection.call('process.list', {});
+  const [id] = await sent;
+  streams[0].stdout.write(JSON.stringify({ id, result: 'ok' }) + '\n');
+  assert.equal(await command, 'ok');
+  assert.equal(streams.length, 2, 'no reconnect loop');
+  const read = connection.call('fs.read', {});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(streams.length, 3);
+  const retry = streams[2];
+  retry.stdout.write(JSON.stringify({ id: retry.requests[0].id, result: 'retried' }) + '\n');
+  assert.equal(await read, 'retried');
+});
+
+test('disconnect retires a pending project file handshake and ignores late replies', async t => {
+  const { connection, streams } = mockStreams(t, [], true);
+  await connection.connectProject();
+  connection.disconnect();
+  assert.equal(streams[1].kill.mock.callCount(), 1);
+  streams[1].finishHello();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(connection.getStatus().state, 'disconnected');
+  assert.equal(streams.length, 2);
+});
+
+test('a preconnected peer from a different Worker cannot receive a write', async t => {
+  const { connection, streams } = mockStreams(t, ['original', 'replacement']);
+  await connection.connectProject();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(streams.length, 2);
+  await assert.rejects(connection.call('fs.write', {}), /WORKER_RESTARTED/);
+  assert.equal(streams.flatMap(s => s.requests).length, 0);
+});
 
 test('a stalled file transfer neither blocks process cancellation nor poisons its next transfer', async t => {
   const { connection, streams } = mockStreams(t);

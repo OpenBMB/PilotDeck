@@ -1494,7 +1494,7 @@ class ProjectRuntimeRegistry {
     const remoteWorkspace = remoteWorkspaceFor(runtime.projectRoot, this.options.pilotHome);
     if (remoteWorkspace) {
       const endSshWait = startStage("sshWaitMs");
-      await remoteWorkspace.connection.connect();
+      await remoteWorkspace.connection.connectProject();
       endSshWait();
       const remoteTools = bindRemoteTools(sessionTools, remoteWorkspace, runtime.projectRoot);
       this.remoteRuntimes.add(remoteTools);

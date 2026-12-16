@@ -43,7 +43,7 @@ Both builds use Docker; use native hosts or configure cross-architecture contain
 ```mermaid
 flowchart LR
     UI[Desktop UI and local Gateway] --> Control[OpenSSH control stream]
-    UI --> Data[Lazy OpenSSH file stream]
+    UI --> Data[OpenSSH file stream]
     Control --> Proxy[Worker connect proxies]
     Data --> Proxy
     Proxy --> Socket[Private Unix socket]
@@ -60,7 +60,7 @@ Each context preparation makes one conditional `fs.instructions` request on the 
 
 A two-second deadline bounds the remote check. On failure the model keeps desktop instructions and the remote location, receives a warning and gets no unverified cached rules. The next preparation retries. User cancellation still stops preparation. Gateway dispatch timing includes `instructionMs`.
 
-The first connection handles commands, process control and watch requests. File reads, uploads, directory listings, searches and checkpoint snapshots share a second OpenSSH stream opened on demand. Both streams verify the same Worker epoch. Worker sessions disable implicit SSH forwards. Explicit loopback forwards use their own transport. A request deadline retires the stalled stream and the next caller reconnects. A failed control stream also retires its file stream. The client never automatically resubmits a command, keystroke or edit.
+The first connection handles commands, process control and watch requests. File reads, uploads, directory listings, searches and checkpoint snapshots share a second OpenSSH stream. On project selection or session start the Gateway begins opening this stream in the background once the control handshake succeeds. Commands can run immediately. File operations join any pending handshake and check that both streams use the same Worker epoch before dispatch. If preconnection has failed, the first file operation opens a fresh stream. Connection probes and watches alone leave the file stream unopened. Worker sessions disable implicit SSH forwards. Explicit loopback forwards use their own transport. A request deadline retires the stalled stream and the next caller reconnects. A failed control stream also retires its file stream. The client never automatically resubmits a command, keystroke or edit.
 
 Protocol 1 uses newline-delimited JSON. `hello` returns an epoch, platform and capabilities. Subsequent requests carry an ID and epoch. The server rejects obsolete generations. Mutation IDs are deduplicated; the most recent 4,096 results are retained and up to 262,144 identity hashes prevent replay after result eviction. `operation.status` queries a retained result. Unknown/expired results require reconciliation, never blind command/input replay. Reaching the identity limit fails closed until a new idle generation starts.
 

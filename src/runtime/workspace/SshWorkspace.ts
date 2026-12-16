@@ -33,7 +33,7 @@ export function sshArguments(profile: RemoteConnectionProfile): string[] {
 }
 export type ConnectionStatus = { state: "disconnected" | "connecting" | "connected"; error?: string; epoch?: string };
 
-/** An authenticated control stream with a lazy bulk peer. Losing either leaves remote PTYs intact. */
+/** An authenticated control stream with an independent bulk peer. Losing either leaves remote PTYs intact. */
 export class SshConnection {
   private child?: ChildProcessWithoutNullStreams;
   private connecting?: Promise<Hello>;
@@ -121,7 +121,19 @@ export class SshConnection {
   }
   preconnect(): void {
     // Never consume a worker epoch change on behalf of an established session.
-    if (!this.hello && !this.connecting && !this.disposed) void this.connect().catch(() => {});
+    if (this.disposed || this.retireCallback || (this.hello && !this.child)) return;
+    void this.connectProject().catch(() => {});
+  }
+  /** Only selected projects and Gateway sessions need a speculative file stream.
+   * The first file RPC joins the handshake and still checks the Worker epoch.
+   * Never reconnect an established stream or hold up control RPCs here. */
+  async connectProject(): Promise<Hello> {
+    const hello = await this.connect();
+    const files = this.bulk;
+    if (files && !files.hello && !files.connecting && !this.retireCallback) {
+      void files.connect().catch(() => {});
+    }
+    return hello;
   }
   async connect(): Promise<Hello> {
     if (this.disposed) throw new Error("SSH connection was disposed.");

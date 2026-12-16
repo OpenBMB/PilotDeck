@@ -73,7 +73,10 @@ test('Linux SSH install, files and PTY state survive loss of the local connectio
   let second: SshConnection | undefined, workerPid: number | undefined, terminalId: string | undefined;
   const owner = randomUUID();
   try {
-    const hello = await connection.connect(); workerPid = (hello as any).pid;
+    connection.preconnect();
+    const hello = await connection.connectProject(); workerPid = (hello as any).pid;
+    const fileStream = (connection as any).bulk.child;
+    assert.ok(fileStream, 'project selection opens the file stream before any file operation');
     assert.equal(hello.platform, 'linux');
     const workspace = new SshWorkspace(connection, root);
     const filesystem = new SshWorkspace(connection, '/');
@@ -88,6 +91,7 @@ test('Linux SSH install, files and PTY state survive loss of the local connectio
     assert.equal(ssh(`readlink /proc/${workerPid}/exe`), `${server}/bin/${generation}/pilotdeck-worker`);
     const version = await workspace.write('hello.txt', Buffer.from('hello'), null);
     assert.equal((await workspace.read('hello.txt')).bytes.toString(), 'hello');
+    assert.equal((connection as any).bulk.child, fileStream, 'the first file operations reuse the warm stream');
     await assert.rejects(workspace.write('hello.txt', Buffer.from('overwrite'), null), /CONFLICT/);
     await workspace.write('hello.txt', Buffer.from('updated'), version.version);
     terminalId = (await workspace.spawn(owner, 'bash --noprofile --norc -i', true)).processId;
