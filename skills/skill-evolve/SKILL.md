@@ -41,7 +41,9 @@ Do not advance when the required artifact is missing, malformed, or has a non-co
 ## Evidence-bounded engineering
 
 Skill candidates must improve ordinary engineering work, not replace technical
-judgment with a topic-specific answer. Before drafting rules, require an evidence
+judgment with a topic-specific answer. Keep the shared evidence discipline here;
+do not copy this whole section into every generated skill. Before drafting rules,
+require an evidence
 ledger with three labels:
 
 - `observed`: directly supported by supplied source, tool output, test, or user
@@ -71,12 +73,22 @@ first in the vocabulary of the supplied materials. Then give the smallest local
 implementation direction and the next confirming check. Do not let a long list of
 unknowns, optional redesigns, or future integration work obscure the direct answer.
 
-Every drafted workflow must include a scope lock: requested behavior, allowed files
-or interfaces, preserved behavior, and explicit non-goals. Prefer the smallest
-reversible change. Verification must be executable when possible and cover the normal
-path plus an appropriate boundary, failure, cancellation, repeated-application, or
-unchanged-input case. If a dependency is unavailable, use a deterministic injected
-substitute only to exercise the local contract and label integration as unknown.
+Prefer the smallest reversible change. Verification must be executable when
+possible and cover the normal path plus an appropriate boundary, failure,
+cancellation, repeated-application, or unchanged-input case. If a dependency is
+unavailable, use a deterministic injected substitute only to exercise the local
+contract and label integration as unknown.
+
+### Action-first drafting
+
+When the request gives a concrete implementation direction and the workspace has
+editable code plus local tests, implement the smallest viable change from the
+observable local interfaces and run a focused test. Record inaccessible external
+context as a limitation or follow-up; do not stop at zero edits merely because
+some context is unknown. Ask for clarification only for a material ambiguity in
+the goal or an irreversible external side effect. Use a fast edit-test loop:
+inspect the smallest relevant slice, make an early scoped edit, and test before
+expanding exploration or producing extra artifacts.
 
 Do not encode source-specific names, paths, line numbers, thresholds, rubric terms,
 answer fragments, or trigger phrases from a source task into a reusable skill.
@@ -106,7 +118,7 @@ retry selected after seeing a preferred result.
 
 ## Selection rules
 
-When the user does not specify sessions, use the current project and the highest-scoring eligible sessions, up to 10. When the user does not specify subtasks, include all eligible subtasks from the selected sessions. When the user says “all”, remove the default count but keep the current-project boundary unless they also request all projects. Keep at most five task types.
+When the user does not specify sessions, use the current project and the highest-scoring eligible sessions, up to 10. When the user does not specify subtasks, include all eligible subtasks from the selected sessions. When the user says “all”, remove the default count but keep the current-project boundary unless they also request all projects. A single evolution run may produce at most five high-leverage, non-overlapping task types or skills, and should prefer 1–3 sharp, high-precision skills over filling the cap with generic advice. Prefer skills that directly change implementation correctness or prevent a recurring engineering defect. Reject or merge generic meta-process, verification-checklist, evidence-ledger, or reporting-style skills unless they demonstrate measurable executable lift over baseline.
 
 When prior feedback exists, add it to the session score: repeated successful reuse is positive evidence, repeated user correction is negative evidence, and no usage is unknown rather than failure. Never treat one successful run as proof of generalization.
 
@@ -125,9 +137,10 @@ write `UNKNOWN` rather than zero when a field is unavailable.
 
 Call a result `improved` only when the frozen criteria show a higher treatment mean
 under the pre-registered rule. If baseline is already at the maximum or all required
-criteria pass, report `ceiling` or `no observed gain`; a tie is not evidence. Expose
-any per-case regression even when another case improves. Natural selection is a
-separate adoption signal and cannot repair a forced-read failure.
+criteria pass, report `ceiling` or `no observed gain`; a tie is not evidence and
+**must NOT be installed** (no lift, no install). Expose any per-case regression even
+when another case improves. Natural selection is a separate adoption signal and cannot
+repair a forced-read failure.
 
 ## Modes
 
@@ -137,9 +150,9 @@ In `interactive` mode, ask the user to confirm `scope.md`, then `skill-plan.md`,
 
 ## Boundaries
 
-The matcher must classify each result as `new`, `merge`, `override`, or `unrelated` and list allowed files and sections. Do not edit an unrelated skill. Built-in skills are read-only; an override is installed at user level with the same name. Before a merge, copy the existing `SKILL.md` to `<work>/backup/<slug>/SKILL.md`.
+The matcher must classify each result as `new`, `merge`, `override`, or `unrelated` and list allowed files and sections. Each skill description must name a concrete technical action and scenario boundary. Avoid broad triggers such as generic verification, evidence, workflow, or implementation language. Do not edit an unrelated skill. Built-in skills are read-only; an override is installed at user level with the same name. Before a merge, copy the existing `SKILL.md` to `<work>/backup/<slug>/SKILL.md`.
 
-The installer owns file writes and validates that the installed body is byte-for-byte the evaluated body. Curation is a proposal stage: it cannot silently merge or delete skills. Every merge must have representative regression cases and pass them before installation. If a user correction arrives after evaluation, create a new draft version and rerun its cases before installation.
+The installer owns file writes and validates that the installed body is byte-for-byte the evaluated body. Curation is a proposal stage: it cannot silently merge or delete skills. It must compare trigger words and concrete scenario boundaries across all candidates, then merge or narrow candidates with overlapping triggers or repeated rules. Every merge must have representative regression cases and pass them before installation. If a user correction arrives after evaluation, create a new draft version and rerun its cases before installation.
 
 ## Completion
 

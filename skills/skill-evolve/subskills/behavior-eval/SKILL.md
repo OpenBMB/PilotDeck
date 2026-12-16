@@ -10,13 +10,42 @@ For each eligible case, create two fresh general-purpose subagents with the same
 1. Baseline: do not read or use the candidate skill.
 2. With skill: read the candidate `SKILL.md` and follow it.
 
-Default to written deliverables without file modifications. When the user authorizes a runnable artifact test, give both agents separate empty directories under `<work>` and the same build/test envelope. They may write and execute only disposable local fixtures there, install local dependencies, and start local preview servers for testing. Do not edit the user's source files, send messages, push code, delete business files, or perform other external actions. Record this execution mode and its paths in the report; a written answer is not evidence that an application runs. Check the same criteria against both outputs.
+### Lightweight Executable Workspace Requirement
+
+For any skill targeting coding, debugging, refactoring, testing, or runtime contracts,
+`behavior-eval` MUST run in **lightweight disposable workspace mode** (not prose-only
+`written deliverable` mode):
+
+1. Build a minimal self-contained fixture under `<work>/fixtures/<slug>/<case-id>/`
+   (1–3 small source files plus a fast local acceptance test, e.g. `node --test`,
+   completing in < 2s with no network or external side effects).
+2. Verify **fail-before-fix**: run the fixture's acceptance test before either arm starts
+   and confirm it fails for the real defect class.
+3. Copy the fixture into two separate clean directories (`<work>/eval/<slug>/<case-id>/baseline/`
+   and `.../with-skill/`) and launch the paired fresh subagents **in parallel** (emit both subagent calls in the same turn) against their own copy. Keep subagent prompts and final reports concise so neither arm wastes turns on verbose essays.
+4. **Anti-spoilering**: write the request as a realistic user prompt; do NOT spell out
+   the hidden defect, edge case, or skill rule in the prompt text.
+5. Grade both arms primarily by **actual executable test pass/fail and workspace diff**
+   (whether the arm edited code and turned the failing test green without breaking
+   existing behavior), not by prose report style.
+
+Reserve `written deliverable` mode strictly for genuinely non-code tasks (e.g., pure
+writing or communication). Never edit the user's real source repository, send messages,
+push code, delete business files, or perform external side effects. Record the execution
+mode, fixture path, pre-edit test result, and post-edit test results in the report.
 
 Freeze the criteria and trial budget before observing either arm. Use a separate judge or observable verifier. In the baseline, exclude the candidate and its rules, discovery outputs, test answers, and treatment outputs. Match tool access and record context/model settings that cannot be controlled. If treatment is instructed to read the skill, label it `forced-read`; natural selection is not measured. Do not increase the trial count until a preferred result appears.
 
 Save one shared task/input file and scoring contract before either run. Use fresh sessions and separate project skill directories; the baseline must not discover the candidate through the skill catalog. Give both arms identical common instructions, adding only the candidate path to treatment. Neither arm reads the other arm's output.
 
 Each criterion is PASS only with a matching observation, FAIL only with contradictory evidence, and UNKNOWN when untested or evidence is insufficient. Key dispatch, source code, and an author's success claim alone do not demonstrate runtime behavior. Report PASS/total and UNKNOWN separately; UNKNOWN never earns a pass. Missing required observations prevent complete acceptance. Record contract violations as INVALID rather than treating them as model quality.
+
+Treat analysis paralysis as a draft defect: if the with-skill agent abandons an
+available local implementation, makes zero edits while only analyzing or asking
+for context, or turns a recoverable unknown into a refusal, mark the draft for
+revision. Also mark defects when the skill adds lengthy process, unrequested
+files, or extra rounds without improving acceptance criteria. Check that the
+candidate does not overlap another skill's trigger words or repeat its rules.
 
 For repeated evaluation, run every requested repetition for every arm and case with
 fresh sessions. Pre-register whether a missing, timed-out, invalid, or unscorable

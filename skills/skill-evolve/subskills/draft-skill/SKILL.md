@@ -12,25 +12,19 @@ For one approved task type, read its evidence and decision, then write:
 <work>/<slug>/cases.md
 ```
 
-Use `distill` when the evidence contains a successful accepted behavior. Use `diagnose` when the evidence is a failure or correction and the draft must prevent a specific transferable mistake. The draft must contain a single-line `name` and `description`, reusable rules traced to user corrections or preferences, inputs, outputs, workflow, and reasons. Remove secrets, personal data, one-off titles, file names, numbers, and answer content. Use one to three recoverable requests as cases; include checkable criteria and save long inputs under `inputs/`.
+Use `distill` when the evidence contains a successful accepted behavior. Use `diagnose` when the evidence is a failure or correction and the draft must prevent a specific transferable mistake. The draft must contain a single-line `name` and `description` (explicitly naming both a narrow positive trigger "Use when..." and a negative exclusion "Do not use for..."), a compact set of reusable rules, inputs, outputs, an implementation order, common traps, and a minimum executable verification assertion. Remove secrets, personal data, one-off titles, file names, numbers, and answer content. Keep the body focused and typically 150–350 words; omit generic engineering advice already supplied by the orchestrator. Use one to two high-signal recoverable requests as cases; for any coding, debugging, refactoring, or runtime-contract skill, specify a lightweight disposable workspace fixture (1–3 small files + a fast local failing test, < 2s) under `fixtures/` and do NOT spoil the hidden defect or rule inside the user request prompt. When creating multiple small draft or fixture files, batch them in parallel tool calls or a single shell command instead of one file per turn.
 
-The workflow must make the agent:
-
-1. establish an evidence ledger separating observed facts, marked inferences, and
-   unknowns;
-2. trace the smallest relevant caller/callee slice and identify the local decision,
-   mutation boundary, returned value, and failure or exit behavior;
-3. inspect later request, projection, consumer, or serialization boundaries before
-   declaring an early construction point a hard limitation;
-4. answer current behavior before proposing a local implementation direction;
-5. lock requested scope and preserved behavior before editing;
-6. implement the smallest change satisfying the request; and
-7. run a focused verification plan that distinguishes executed evidence from a
-   proposed check.
+Apply action-first rules: when the request gives a clear implementation direction
+and local code plus tests are available, inspect the smallest relevant slice, make
+the minimal viable edit, and run a focused test. Mark inaccessible external
+context as a limitation or follow-up; do not stop at zero edits just because an
+unknown remains. Ask before proceeding only for a materially ambiguous goal or an
+irreversible external side effect. Use a fast edit-test loop and do not generate
+unrequested evidence ledgers, scope-lock templates, or large scaffolding.
 
 Do not turn a correction into a fixed answer, keyword trigger, source-specific
 recipe, or broad redesign rule. A candidate fails drafting review if it encourages
-unrequested behavior changes, treats an inference as fact, or reports an unexecuted
-check.
+unrequested behavior changes, treats an inference as fact, reports an unexecuted
+check, causes analysis paralysis, or duplicates another skill's trigger and rules.
 
 Do not modify an existing installed skill. The draft is a candidate until evaluation completes.

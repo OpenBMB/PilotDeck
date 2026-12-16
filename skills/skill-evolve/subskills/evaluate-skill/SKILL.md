@@ -17,8 +17,21 @@ first, then case means and the overall mean. Treat `selected`, `read`, and `appl
 as trace facts, not solver claims. `forced-read` quality is compared only with its
 paired baseline; `natural-selection` is a separate adoption observation.
 
-Reject or revise a draft when it causes over-design, unrequested behavior changes,
-unsupported certainty, or a verification plan that is not executed. A ceiling or tie
-must be recorded as no observed gain, not as a pass caused by the skill.
+Reject or revise a draft when it causes over-design, unrequested behavior
+changes, unsupported certainty, an unexecuted verification plan, analysis
+paralysis, zero local edits despite an actionable request, unrequested files or
+rounds, or trigger/rule overlap with another skill.
+
+### Strict Lift Gate (No Lift, No Install)
+
+A candidate may reach `status: complete` and be recommended for installation **only**
+when paired `behavior-eval` demonstrates `delta: improved` (strictly higher executable/
+acceptance pass rate for `with-skill` than `baseline` with zero regressions, and on
+code cases actual code edits + passing fixture tests). If `behavior-eval` reports
+`ceiling`, `unchanged`, `tie`, or `no observed gain`:
+
+- Do **NOT** install the candidate ("no regression" is never sufficient to install).
+- Either fix a spoiled/too-easy fixture once (without adding hints) and rerun, or mark
+  the candidate `rejected (no observed lift)` and drop it.
 
 Write `<work>/<slug>/evaluation.md` with version, case results, baseline and with-skill criterion counts, paired delta, failure category (`misread`, `missing_step`, `wrong_trigger`, `contradicted`, `unrelated`, or `insufficient_input`), chosen version, and `status: complete` only when the chosen version is ready for confirmation. A later correction invalidates the result and requires a new version.

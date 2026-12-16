@@ -13,6 +13,13 @@ Read `run.md`, `candidates.md`, and the user's latest request. Resolve:
 - the default rule used;
 - exclusions and unresolved questions.
 
+Enforce the run-wide output cap before handing off: select at most five task
+types. Group subtasks that share the same technical action, failure mode, and
+verification boundary; do not create separate types for generic evidence,
+verification, reporting, or honesty concerns. Prefer a type that can change code
+correctness or prevent a repeated defect. Record any dropped or merged type and
+the reason in `scope.md`.
+
 Write `<work>/scope.md` with `kind: evolution-scope`, `mode`, `sessions`, `subtasks`, `taskTypes`, `defaultApplied`, and `next-action`.
 
 Preserve the verbatim source request in a frozen case input before drafting. A selected subtask must have an explicit label and boundary; passing it does not imply the original task passed. Record changes to the requested objective as a new case, never as a replacement for the original.
