@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import test from "node:test";
@@ -8,37 +8,58 @@ import { verifyInstall } from "../../skills/skill-evolve/scripts/verify-install.
 
 const root = join(process.cwd(), "skills", "skill-evolve");
 const orchestrator = join(root, "SKILL.md");
-const subskills = readdirSync(join(root, "subskills"), { withFileTypes: true })
+const subskillNames = readdirSync(join(root, "subskills"), { withFileTypes: true })
   .filter((entry) => entry.isDirectory())
-  .map((entry) => join(root, "subskills", entry.name, "SKILL.md"));
+  .map((entry) => entry.name)
+  .sort();
+const subskills = subskillNames.map((name) => join(root, "subskills", name, "SKILL.md"));
 
-test("skill-evolve exposes one top-level skill and internal stage modules", () => {
+test("skill-evolve exposes the 7-step paper pipeline and excludes deprecated 12-step modules", () => {
   assert.equal(existsSync(orchestrator), true);
-  assert.equal(subskills.length, 12);
+  assert.deepEqual(subskillNames, [
+    "attribute-decision",
+    "draft-evolve",
+    "extract-stages-evidence",
+    "install-skill",
+    "mock-eval",
+    "profile-student",
+    "select-sessions",
+  ]);
   assert.equal(subskills.every((path) => existsSync(path)), true);
+  assert.equal(existsSync(join(root, "subskills", "behavior-eval")), false);
+  assert.equal(existsSync(join(root, "subskills", "curation")), false);
 });
 
-test("each stage documents the Markdown handoff contract", () => {
+test("each stage documents single-line frontmatter and the 7-step Markdown handoff contract", () => {
   const documents = [orchestrator, ...subskills].map((path) => readFileSync(path, "utf8"));
   for (const document of documents) {
     assert.match(document, /^---\nname: [^\n]+\ndescription: [^\n]+\n---/);
   }
-  assert.match(readFileSync(orchestrator, "utf8"), /candidates\.md/);
-  assert.match(readFileSync(orchestrator, "utf8"), /evidence/);
-  assert.match(readFileSync(orchestrator, "utf8"), /skill-plan\.md/);
-  assert.match(readFileSync(orchestrator, "utf8"), /decision\.md/);
-  assert.match(readFileSync(orchestrator, "utf8"), /behavior-eval/);
-  assert.match(readFileSync(orchestrator, "utf8"), /curation\.md/);
-  assert.match(readFileSync(orchestrator, "utf8"), /feedback-ledger/);
-  assert.match(readFileSync(orchestrator, "utf8"), /install-report\.md/);
+  const main = readFileSync(orchestrator, "utf8");
+  assert.match(main, /pipeline:\s*7-step-paper/);
+  for (const artifact of ["candidates.md", "stages.md", "evidence", "student-profile.md", "decision.md", "eval-report.md", "install-report.md"]) {
+    assert.match(main, new RegExp(artifact.replace(".", "\\.")));
+  }
 });
 
-test("behavior evaluation distinguishes written answers from isolated runnable artifacts", () => {
-  const behavior = readFileSync(join(root, "subskills", "behavior-eval", "SKILL.md"), "utf8");
-  assert.match(behavior, /separate empty directories/);
-  assert.match(behavior, /Freeze the criteria and trial budget/);
-  assert.match(behavior, /forced-read/);
-  assert.match(behavior, /written answer is not evidence/);
+test("mock-eval enforces two-phase catalog recall/precision and natural-first sandbox adherence", () => {
+  const mockEval = readFileSync(join(root, "subskills", "mock-eval", "SKILL.md"), "utf8");
+  assert.match(mockEval, /Phase A/);
+  assert.match(mockEval, /Catalog Recall/);
+  assert.match(mockEval, /Negative Exclusion/);
+  assert.match(mockEval, /Phase B/);
+  assert.match(mockEval, /Natural-First/);
+  assert.match(mockEval, /REVISE_TRIGGER/);
+  assert.match(mockEval, /REVISE_BODY/);
+  assert.match(mockEval, /Zero-Edit Paralysis/i);
+});
+
+test("draft-evolve enforces prefix-grounded triggers, action-first anti-paralysis, and routing cases", () => {
+  const draft = readFileSync(join(root, "subskills", "draft-evolve", "SKILL.md"), "utf8");
+  assert.match(draft, /Prefix-Grounded/i);
+  assert.match(draft, /Anti-Paralysis/i);
+  assert.match(draft, /Positive Recall/);
+  assert.match(draft, /Negative Exclusion/);
 });
 
 test("sessions reader handles pilotdeck restore visibility, query, limit, and project filtering", () => {
@@ -107,12 +128,4 @@ test("verify-install enforces evaluated bytes and allowed heading scope", () => 
   writeFileSync(after, changed.replace("description: Demo", "description: Demo").replace("## Other\nsame", "## New\nnew"));
   writeFileSync(evaluated, readFileSync(after));
   assert.equal(verifyInstall({ before, after, evaluated, allowedScope: ["Rules"] }).ok, false);
-});
-
-test("feedback ledger contract names stable reuse and runner fields", () => {
-  const ledger = readFileSync(join(root, "subskills", "feedback-ledger", "SKILL.md"), "utf8");
-  for (const field of ["sessionId", "reuseCount", "correctionCount", "forcedReadPass", "naturalSelectionPass", "runner"]) {
-    assert.match(ledger, new RegExp(`\\b${field}\\b`));
-  }
-  assert.match(ledger, /Deduplicate by/);
 });

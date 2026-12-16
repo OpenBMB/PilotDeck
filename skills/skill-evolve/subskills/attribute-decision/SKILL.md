@@ -1,0 +1,39 @@
+---
+name: skill-evolve-attribute-decision
+description: Compare stage evidence against the existing skill library, deduplicate redundant capabilities, and route each failure deterministically via read logs to NEW, REVISE_TRIGGER, REVISE_BODY, MERGE_DEDUP, or DEPRECATE.
+---
+
+# Attribute Decision
+
+Read `<work>/evidence/*.md`, `<work>/stages.md`, and the existing skills listed in `<available-skills>` (inspecting names and `description` / `When to use` fields).
+
+Decide the exact evolution action for each stage. Enforce a run-wide cap of at most 5 resulting high-leverage skills (prefer 1–3 sharp engineering skills; reject generic reporting/checklist fluff).
+
+## 1. Skill Library Matching & Overlap Check
+
+For each candidate stage, compare its `Observable Entry State` and `Goal` against all existing skills in `<available-skills>`:
+- **No Match**: No existing skill covers this entry state or problem domain.
+- **Direct Match**: An existing skill already targets this entry state.
+- **Partial Overlap / Variant**: An existing skill covers a closely related domain, but lacks this specific subcase or user preference.
+
+## 2. Deterministic Attribution Routing (Read-Log Based)
+
+For stages requiring evolution, determine the action deterministically from the read log strictly before $t^*$:
+
+| Situation | Read Log before $t^*$ | Decision Action | Target | Rationale |
+| :--- | :--- | :---: | :--- | :--- |
+| **No Existing Skill** | N/A | **`NEW`** | New `<slug>` | The capability is absent in the library. |
+| **Skill Exists, Not Opened** | $k \notin \text{ReadLog}(t^*)$ | **`REVISE_TRIGGER`** | Existing `$k$` | Context mismatch: description failed to trigger at entry. **Freeze body, rewrite `description` / `When to use`.** |
+| **Skill Exists, Opened but Failed** | $k \in \text{ReadLog}(t^*)$ | **`REVISE_BODY`** | Existing `$k$` | Model mismatch: skill was opened but failed or caused zero-edit paralysis. **Freeze trigger, rewrite `Steps` / `Do not use when`.** |
+| **Duplicate / Minor Variation** | Overlaps heavily with existing $k$ | **`MERGE_DEDUP`** | Existing `$k$` | Anti-bloat: merge rules into existing skill rather than adding redundant files. |
+| **Persistent Repeat Failure** | Opened in 2+ consecutive runs and still failed or caused paralysis | **`DEPRECATE`** | Existing `$k$` | Strategy is harmful or unsuitable for this model; remove or replace. |
+| **Stage Solved without Issues** | Fully satisfied, no corrections | **`KEEP`** | - | No action needed. |
+
+## 3. General (Non-Stage) Issues
+
+If the evidence `Scope` was marked `general` (e.g., formatting rules, reporting style):
+- Route action as **`UPDATE_GLOBAL_CONVENTIONS`** and record to `<work>/global-conventions.md` instead of creating a generic micro-skill.
+
+## 4. Output Artifact
+
+Write `<work>/decision.md` with a summary table (`Stage Slug`, `Existing Match`, `Read Log Status`, `Action`, `Evolution Target`, `Focus`) and `Action Summary` counts.

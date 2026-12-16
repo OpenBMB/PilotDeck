@@ -1,14 +1,30 @@
 ---
 name: skill-evolve-install-skill
-description: Install an evaluated skill or bounded merge with backups, confirmation, and an auditable report.
+description: Safely install evaluated skills into user or project skill libraries with automated backups, byte-for-byte verification, and auditable install receipts.
 ---
 
 # Install Skill
 
-Read `skill-plan.md`, `decision.md`, `evaluation.md`, and `curation.md`. Install only the exact chosen version and only actions approved by the decision and curation artifacts. Never install or update a candidate whose `evaluation.md` recorded `ceiling`, `unchanged`, `tie`, `no observed gain`, or failed the executable workspace lift gate; skip it and record the rejection reason in `install-report.md`. Before a merge, copy the current `SKILL.md` to `<work>/backup/<slug>/SKILL.md`. Apply only the sections listed in `allowedScope`; reject the operation if the diff escapes that scope.
+Read `<work>/decision.md`, `<work>/<slug>/eval-report.md`, and the approved `<work>/<slug>/v{k}/SKILL.md` files.
 
-New skills go to `${PILOT_HOME:-~/.pilotdeck}/skills/<slug>/SKILL.md` or the project-level `.pilotdeck/skills/<slug>/SKILL.md` selected by the user. A built-in override always goes to the user level. Existing-skill replacement or merge requires explicit confirmation even in auto mode.
+## 1. Strict Install Gate
 
-Write `<work>/install-report.md` with installed paths, backup paths, chosen versions, pass rates, confirmation, and `status: complete`. If installation is declined, write `status: skipped` and preserve all drafts.
+Install ONLY candidates whose `eval-report.md` recorded **`Final Status: PASSED`** (passing BOTH Phase A Recall/Precision AND Phase B Adherence with zero-edit paralysis check passed and zero leakage). Skip any `REJECTED` candidate and record the rejection reason in `<work>/install-report.md`. Installing 0 skills is valid if no candidate cleared the gate.
 
-For an explicitly authorized isolated experiment, a new candidate may be adopted only into that experiment's project skill directory. Record this as experimental adoption, separately from user acceptance or global installation. Verify the installed body equals the evaluated body and stop once `install-report.md` is written — do **not** run an extra post-install reuse subagent loop inside offline headless evolution, because the outer benchmark suite executes independent held-out evaluation. Installation alone is not reuse, and a single reuse is not generalization.
+## 2. Installation Target Resolution
+
+- **Headless Auto / Isolated Experiment Mode**: Install to `<project_root>/.pilotdeck/skills/<slug>/SKILL.md`.
+- **Interactive Mode**: Let the user choose between `${PILOT_HOME:-~/.pilotdeck}/skills/<slug>/SKILL.md` (user-level default) and `<project_root>/.pilotdeck/skills/<slug>/SKILL.md` (project-level). Built-in skills are read-only; overrides always go to user level.
+
+## 3. Backup & Byte-for-Byte Verification
+
+Before modifying, replacing, merging, or deleting any existing installed skill:
+1. Create `<work>/backup/<slug>/`.
+2. Copy the current `SKILL.md` to `<work>/backup/<slug>/SKILL.md`.
+3. After writing the approved `v{k}/SKILL.md`, verify byte-for-byte equality (`cmp`) between the evaluated file and the installed file.
+
+## 4. Install Receipt & Clean Stop
+
+Write `<work>/install-report.md` listing installed/updated/deprecated/rejected skills, target paths, backup paths, Phase A/B pass rates, and `status: complete` (or `status: skipped` if 0 skills installed). Update `<work>/run.md` to `status: complete`.
+
+In headless auto / offline experiments, **stop immediately** after writing `<work>/install-report.md` — do NOT launch extra post-install reuse subagent loops, because the outer benchmark suite runs independent held-out evaluation.
