@@ -403,6 +403,9 @@ function ChatInterface({
   const handleWebSocketReconnect = useCallback(async () => {
     if (!selectedProject || !selectedSession) return;
 
+    // An acknowledgement can be lost with the old socket. The status query
+    // below determines whether Stop can be retried on the new connection.
+    setIsAbortPending(false);
     // Reset streaming refs so stale accumulated text from the previous
     // connection doesn't merge with freshly-fetched server messages.
     if (streamTimerRef.current) {
@@ -436,7 +439,17 @@ function ChatInterface({
     sendMessage,
   ]);
 
+  const handleAbortFailed = useCallback(() => {
+    if (!isLoading || !isAbortPending) return;
+    setIsAbortPending(false);
+    setIsAborting(false);
+    setCanAbortSession(true);
+    setPilotDeckStatus(null);
+    addToast('error', t('input.stopNotSent'));
+  }, [addToast, isAbortPending, isLoading, setCanAbortSession, setIsAborting, setPilotDeckStatus, t]);
+
   useChatRealtimeHandlers({
+    onAbortFailed: handleAbortFailed,
     sessionScope,
     provider: 'pilotdeck',
     selectedProject,

@@ -924,7 +924,7 @@ export class InProcessGateway implements Gateway {
     }));
     if (!completed) {
       // Keep the session reserved. The turn stream will publish its actual outcome.
-      throw new Error("STOP_PENDING: The turn is still stopping. Wait for it to finish before retrying.");
+      throw Object.assign(new Error("The turn is still stopping. Wait for it to finish before retrying."), { code: "STOP_PENDING" });
     }
   }
 

@@ -102,7 +102,6 @@ import {
     enqueueInputViaGateway,
     deleteQueuedInputViaGateway,
     moveQueuedInputToFrontViaGateway,
-    pauseInputQueueViaGateway,
     resumeInputQueueViaGateway,
     steerQueuedInputViaGateway,
 } from './pilotdeck-bridge.js';
@@ -2651,12 +2650,14 @@ function handleChatConnection(ws, request) {
             } else if (data.type === 'abort-session') {
                 console.log('[DEBUG] Abort session request:', data.sessionId);
                 const provider = data.provider || 'pilotdeck';
-                pauseInputQueueViaGateway(data.sessionId, streamWriter, 'user_stopped');
-                const runId = typeof data.runId === 'string' ? data.runId : undefined;
-                const success = await abortViaGateway(data.sessionId, provider, runId);
-                // A timed-out abort still owns the turn. Let the stream deliver
-                // its eventual completion instead of manufacturing a success.
-                if (success) writer.send(createNormalizedMessage({ kind: 'complete', exitCode: 0, aborted: true, success, sessionId: data.sessionId, provider, runId }));
+                const requestedRunId = typeof data.runId === 'string' ? data.runId : undefined;
+                const { status, runId } = await abortViaGateway(data.sessionId, requestedRunId, streamWriter);
+                // A pending stop owns the turn until the stream delivers completion.
+                if (status === 'completed') {
+                    writer.send(createNormalizedMessage({ kind: 'complete', exitCode: 0, aborted: true, success: true, sessionId: data.sessionId, provider, runId }));
+                } else if (status === 'failed') {
+                    writer.send({ type: 'abort-session-failed', sessionId: data.sessionId, runId });
+                }
             } else if (data.type === 'permission-response') {
                 if (data.requestId) {
                     await decidePermissionViaGateway(

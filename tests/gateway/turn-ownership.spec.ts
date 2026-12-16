@@ -119,7 +119,7 @@ test('a stop deadline cannot acknowledge completion while the writer is draining
   const stream = collect(gateway.submitTurn(input('busy')));
   await entered.promise;
   try {
-    await assert.rejects(gateway.abortTurn({ sessionKey: 'synthetic-session', runId: 'busy' }), /STOP_PENDING/);
+    await assert.rejects(gateway.abortTurn({ sessionKey: 'synthetic-session', runId: 'busy' }), { code: 'STOP_PENDING' });
     assert.equal(router.hasActiveTurn('synthetic-session'), true);
   } finally { drain.resolve(); await stream; }
   assert.equal(router.hasActiveTurn('synthetic-session'), false);
