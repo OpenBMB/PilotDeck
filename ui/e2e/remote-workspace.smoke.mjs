@@ -76,6 +76,9 @@ try {
     const portsButton = page.getByRole('button', { name: language === 'en' ? 'Port forwarding' : '端口转发', exact: true });
     await expect(portsButton).toHaveCount(0);
     await connected.click();
+    const menu = page.getByRole('dialog').filter({ has: portsButton });
+    await expect(menu).toContainText('Development');
+    await expect(menu).not.toContainText('/srv/demo');
     await page.getByRole('button', { name: language === 'en' ? 'Refresh connection status' : '刷新连接状态' }).click();
     await expect(page.getByText(language === 'en' ? 'Project reachable · 12 ms' : '项目可访问 · 12 毫秒')).toBeVisible();
     await portsButton.click();

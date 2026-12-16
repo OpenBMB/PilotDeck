@@ -8,7 +8,7 @@ import type { Project } from '../../types/app';
 import { useFloatingPanel } from '../ui/useFloatingPanel';
 import { useRemoteWorkspace } from './useRemoteWorkspace';
 
-const actionStyle = 'flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left hover:bg-neutral-100 disabled:opacity-50 dark:hover:bg-neutral-800';
+const actionStyle = 'flex h-9 w-full items-center text-left gap-2 rounded-lg px-2 text-[13px] text-neutral-600 transition-colors hover:bg-[var(--pd-accent-hover,#eff6ff)] hover:text-[var(--pd-accent-strong,#1d4ed8)] focus:bg-[var(--pd-focus,#eff6ff)] focus:text-[var(--pd-accent-strong,#1d4ed8)] focus:outline-none dark:text-neutral-300 dark:hover:bg-[var(--pd-accent-hover,#172554)] dark:hover:text-[var(--pd-accent-strong,#bfdbfe)] dark:focus:bg-[var(--pd-focus,#172554)] dark:focus:text-[var(--pd-accent-strong,#bfdbfe)] disabled:opacity-50 [&>svg]:shrink-0 [&>svg]:text-neutral-400';
 type Action = 'check' | 'reconnect';
 
 export default function RemoteWorkspaceControls({ project }: { project: Project }) {
@@ -21,10 +21,10 @@ export default function RemoteWorkspaceControls({ project }: { project: Project 
   const trigger = useRef<HTMLButtonElement>(null);
   const close = () => setView(undefined);
   const { panelRef, style } = useFloatingPanel(!!view, trigger, close, {
-    side: 'below', width: view === 'ports' ? 380 : 292, maxHeight: 540,
+    side: 'below', width: view === 'ports' ? 380 : 224, maxHeight: 540,
   });
   const state = pending === 'reconnect' ? 'reconnecting' : status.state;
-  const host = project.executionHost || project.remoteLabel || 'SSH';
+  const host = project.executionHost || 'SSH';
 
   useEffect(() => {
     if (view) panelRef.current?.focus({ preventScroll: true });
@@ -53,26 +53,23 @@ export default function RemoteWorkspaceControls({ project }: { project: Project 
         setError('');
         setView('connection');
       }}
-      className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800">
+      className="file-entry">
       {pending ? <Loader2 size={13} className="animate-spin" aria-hidden /> :
         <span className={`h-1.5 w-1.5 rounded-full ${state === 'connected' ? 'bg-emerald-500' : 'bg-amber-500'}`} />}
       <span aria-live="polite">{t(`remoteWorkspace.${state}`)}</span>
       {status.manual && <CircleAlert size={13} className="text-amber-600" aria-label={t('remoteWorkspace.manual')} />}
-      <ChevronDown size={13} aria-hidden />
+      <ChevronDown size={14} strokeWidth={1.75} aria-hidden />
     </button>
     {view && createPortal(
       <div role="dialog" ref={panelRef} style={style} tabIndex={-1}
         aria-label={t(view === 'ports' ? 'remoteWorkspace.ports' : 'remoteWorkspace.connection')}
-        className="overflow-y-auto rounded-xl border border-neutral-200 bg-white text-sm text-neutral-900 shadow-lg outline-none dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100">
+        className="overflow-y-auto rounded-xl border border-neutral-200 bg-white text-[13px] text-neutral-600 shadow-xl shadow-black/10 outline-none dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300">
         {view === 'ports' ? <PortForwards project={project} back={() => setView('connection')}
           close={() => { close(); trigger.current?.focus(); }} /> :
           <>
-            <div className="flex items-start gap-2.5 border-b border-neutral-200 px-4 py-3 dark:border-neutral-700">
-              <Server size={16} className="mt-0.5 shrink-0 text-neutral-500" />
-              <div className="min-w-0">
-                <div className="break-words font-medium">{host}</div>
-                <div className="mt-1 break-all font-mono text-xs text-neutral-500 dark:text-neutral-400" dir="ltr">{project.location?.rootPath}</div>
-              </div>
+            <div className="flex items-center gap-2 border-b border-neutral-200 px-3.5 py-2.5 dark:border-neutral-700">
+              <Server size={16} strokeWidth={1.75} className="shrink-0 text-neutral-400" />
+              <span className="truncate" title={host}>{host}</span>
             </div>
             {status.manual && <div className="px-4 pt-3 text-xs text-amber-700 dark:text-amber-400">
               <strong>{t('remoteWorkspace.manual')}</strong>
@@ -80,13 +77,13 @@ export default function RemoteWorkspaceControls({ project }: { project: Project 
             </div>}
             <div className="p-1.5">
               <button type="button" className={actionStyle} onClick={() => setView('ports')}>
-                <Cable size={16} />{t('remoteWorkspace.ports')}<ChevronRight size={14} className="ml-auto text-neutral-500" />
+                <Cable size={16} strokeWidth={1.75} />{t('remoteWorkspace.ports')}<ChevronRight size={14} className="ml-auto" />
               </button>
               <button type="button" className={actionStyle} disabled={!!pending} onClick={() => void run('check')}>
-                <RefreshCw size={16} className={pending === 'check' ? 'animate-spin' : ''} />{t('remoteWorkspace.check')}
+                <RefreshCw size={16} strokeWidth={1.75} className={pending === 'check' ? 'animate-spin' : ''} />{t('remoteWorkspace.check')}
               </button>
               <button type="button" className={actionStyle} disabled={!!pending} onClick={() => void run('reconnect')}>
-                <RotateCw size={16} className={pending === 'reconnect' ? 'animate-spin' : ''} />{t('remoteWorkspace.reconnect')}
+                <RotateCw size={16} strokeWidth={1.75} className={pending === 'reconnect' ? 'animate-spin' : ''} />{t('remoteWorkspace.reconnect')}
               </button>
             </div>
             {(error || status.error) ? <p role="alert" className="break-words px-4 pb-3 text-xs text-red-500">{error || status.error}</p>
@@ -128,7 +125,7 @@ function PortForwards({ project, back, close }: { project: Project; back: () => 
   return <div className="p-4 text-xs">
       <div className="mb-2 flex items-center gap-2">
         <button type="button" onClick={back} aria-label={t('remoteWorkspace.back')}><ArrowLeft size={16} /></button>
-        <strong className="flex-1 text-sm">{t('remoteWorkspace.ports')}</strong>
+        <span className="flex-1 text-[13px] font-medium">{t('remoteWorkspace.ports')}</span>
         <button type="button" onClick={close} aria-label={t('remoteWorkspace.close')}><X size={16} /></button>
       </div>
       <p className="mb-3 text-neutral-500">{t('remoteWorkspace.portHint')}</p>

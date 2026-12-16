@@ -35,13 +35,13 @@ it('adds an explicit forward, opens its local URL and stops only that forward', 
 async function showMenu() {
   const i18n = await createTestI18n();
   render(<I18nextProvider i18n={i18n}><RemoteWorkspaceControls project={{
-    name: 'remote one', displayName: 'Demo', fullPath: '/private/metadata', executionHost: 'Development',
+    name: 'remote one', displayName: 'Demo', fullPath: '/private/metadata', executionHost: 'Development', remoteLabel: 'dev:/srv/app',
     location: { kind: 'ssh', connectionId: 'host-id', rootPath: '/srv/app' },
   }} /></I18nextProvider>);
   const trigger = screen.getByRole('button');
   fireEvent.click(trigger);
   expect(screen.getByText('Development')).toBeTruthy();
-  expect(screen.getByText('/srv/app')).toBeTruthy();
+  expect(screen.queryByText(/\/srv\/app/)).toBeNull();
   expect(screen.queryByText('/private/metadata')).toBeNull();
   return trigger;
 }
