@@ -9,7 +9,8 @@ import type { ProcessObservation, ProcessOutputObservation, RemoteConnectionProf
 type Hello = { protocol: number; epoch: string; platform: string; arch: string; home: string; capabilities: string[] };
 type RequestOptions = { operationId?: string; timeoutMs?: number; signal?: AbortSignal };
 const bulkMethods = new Set(["fs.read", "fs.write", "fs.list", "fs.checkpoint", "fs.scan", "fs.search", "fs.fingerprint"]);
-const abortable = new Set(["fs.read", "fs.list", "fs.checkpoint", "fs.scan", "fs.search", "fs.fingerprint",
+// Instruction replies have a small independent budget. Do not queue them behind bulk files.
+const abortable = new Set(["fs.instructions", "fs.read", "fs.list", "fs.checkpoint", "fs.scan", "fs.search", "fs.fingerprint",
   "fs.watch", "fs.stat", "fs.lstat", "process.read", "process.output", "process.list", "process.tasks"]);
 
 // Do not cancel a shared handshake or a mutation already sent to the worker.

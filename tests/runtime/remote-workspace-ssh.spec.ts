@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { RemoteInstructionDiscovery } from '../../src/runtime/workspace/RemoteInstructionDiscovery.js';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { SshConnection, SshWorkspace } from '../../src/runtime/workspace/SshWorkspace.js';
 import { PortForwards } from '../../src/runtime/workspace/PortForwards.js';
@@ -61,7 +63,7 @@ test('Linux external file changes stream and loopback HTTP forwarding recovers o
     ssh(`rm -rf ${root}`);
   }
 });
-test('Linux SSH install, files and PTY state survive loss of the local connection', { skip: !host, timeout: 120_000 }, async () => {
+test('Linux SSH install, files and PTY state survive loss of the local connection', { skip: !host, timeout: 120_000 }, async t => {
   const profile = { id: randomUUID(), name: 'Isolated SSH test', host: host! };
   const ssh = (command: string) => execFileSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host!, command], { encoding: 'utf8', timeout: 30_000 }).trim();
   const root = ssh('mktemp -d /tmp/pilotdeck-remote-test.XXXXXXXX');
@@ -103,6 +105,15 @@ test('Linux SSH install, files and PTY state survive loss of the local connectio
     assert.equal(snapshot.entries.length, 50);
     assert.deepEqual(snapshot.entries.filter((e: any) => e.data).map((e: any) => e.path), ['settings.txt']);
     assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) < 16000);
+    const home = await mkdtemp(join(tmpdir(), 'pilotdeck-ssh-rules-'));
+    const instructions = new RemoteInstructionDiscovery(join(home, 'project'), home, new SshWorkspace(connection, modelRoot));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const remoteRules = async () => (await instructions.discover()).filter(l => l.path.startsWith(modelRoot + '/')).map(l => l.content);
+    assert.deepEqual(await remoteRules(), []);
+    ssh(`printf first > ${modelRoot}/PILOTDECK.md`);
+    assert.deepEqual(await remoteRules(), ['first']);
+    assert.deepEqual(await remoteRules(), ['first']);
+    ssh(`printf other > ${modelRoot}/PILOTDECK.md`);
     // A blocked bulk response must not delay a process observation.
     const bulk = (connection as any).bulk.child;
     bulk.stdout.pause();
@@ -110,6 +121,7 @@ test('Linux SSH install, files and PTY state survive loss of the local connectio
     const transfer = workspace.read('synthetic-model/download.log', abort.signal);
     try {
       await delay(100);
+      assert.deepEqual(await remoteRules(), ['other'], 'rule refresh bypasses a blocked bulk transfer');
       const jobs = await workspace.call('process.list', { owner }, { timeoutMs: 3000 });
       assert.ok(jobs.processes.some((job: any) => job.id === task.processId && job.exitCode === 17));
     } finally {
@@ -118,6 +130,22 @@ test('Linux SSH install, files and PTY state survive loss of the local connectio
       bulk.stdout.resume();
     }
     assert.equal((await workspace.read('hello.txt')).bytes.toString(), 'updated');
+    const control = (connection as any).child;
+    control.stdout.pause();
+    try {
+      const warnings: string[] = [];
+      const start = Date.now();
+      const fallback = await instructions.discover(undefined, w => warnings.push(w.code));
+      const elapsed = Date.now() - start;
+      assert.deepEqual(warnings, ['remote_instructions_timeout']);
+      assert.ok(elapsed < 5000, 'instruction timeout is independent of the ordinary RPC timeout');
+      assert.ok(fallback.some(l => l.content.includes(modelRoot)));
+      assert.ok(!fallback.some(l => l.content === 'other'));
+      console.log(JSON.stringify({ instructionTimeoutMs: elapsed }));
+    } finally { control.stdout.resume(); }
+    assert.deepEqual(await remoteRules(), ['other'], 'late replies cannot replace the next check');
+    ssh(`rm ${modelRoot}/PILOTDECK.md`);
+    assert.deepEqual(await remoteRules(), []);
     connection.dispose();
     second = new SshConnection(profile, undefined, server);
     assert.equal((await second.connect()).epoch, hello.epoch, 'the server process survives a completely new desktop connection');

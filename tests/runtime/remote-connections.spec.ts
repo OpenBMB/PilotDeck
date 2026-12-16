@@ -1,14 +1,15 @@
+import { RemoteInstructionDiscovery } from '../../src/runtime/workspace/RemoteInstructionDiscovery.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import childProcess from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { PassThrough } from 'node:stream';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { ConnectionInUseError, connectionProjects, deleteConnection, readConnection, registerRemoteProject, saveConnection, unregisterRemoteProject, validateConnection, withConnectionMutation } from '../../src/runtime/workspace/registry.js';
-import { changedRemoteProjects, connectionFor, remoteWorkspaceFor, SshConnection } from '../../src/runtime/workspace/SshWorkspace.js';
+import { changedRemoteProjects, connectionFor, remoteWorkspaceFor, SshConnection, SshWorkspace } from '../../src/runtime/workspace/SshWorkspace.js';
 
 test('connection identity survives rename, edits apply to future owners, and references prevent deletion', async t => {
   const home = await mkdtemp(join(tmpdir(), 'pilotdeck-connections-'));
@@ -196,4 +197,54 @@ test('a cancelled observation stops waiting before the RPC deadline and never di
   await assert.rejects(connection.call('process.spawn', {}, { signal: controller.signal }), { name: 'AbortError' });
   assert.deepEqual(streams.flatMap(s => s.requests.map(r => r.method)), ['fs.checkpoint']);
   assert.equal(connection.getStatus().state, 'connected');
+});
+
+test('instruction snapshots validate empty and populated caches, and never apply stale rules on failure', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'pilotdeck-instructions-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const { connection } = mockStreams(t);
+  const workspace = new SshWorkspace(connection, '/srv/app');
+  const discovery = new RemoteInstructionDiscovery(join(home, 'local'), home, workspace);
+  const versions: unknown[] = [];
+  const responses = [
+    { version: 'empty', entries: [] },
+    { version: 'empty' },
+    { version: 'edited', entries: [{ path: 'PILOTDECK.md', content: 'checked' }] },
+    { version: 'edited' },
+    undefined,
+    { version: 'empty', entries: [] },
+  ];
+  t.mock.method(workspace, 'call', async (method: string, params: { known?: string }) => {
+    assert.equal(method, 'fs.instructions');
+    versions.push(params.known);
+    const result = responses.shift();
+    if (!result) throw new Error('synthetic disconnect');
+    return result;
+  });
+  await writeFile(join(home, 'PILOTDECK.md'), 'desktop');
+  const warnings: string[] = [];
+  for (const expected of [false, false, true, true, false, false]) {
+    const layers = await discovery.discover(undefined, warning => warnings.push(warning.code));
+    assert.ok(layers.some(layer => layer.content === 'desktop'));
+    assert.ok(layers.some(layer => layer.content.includes('/srv/app')));
+    assert.equal(layers.some(layer => layer.content === 'checked'), expected);
+  }
+  assert.deepEqual(versions, [undefined, 'empty', 'empty', 'edited', 'edited', 'edited']);
+  assert.deepEqual(warnings, ['instruction_discovery_failed']);
+});
+
+test('cancelling instruction discovery releases the observation without dropping the SSH connection', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'pilotdeck-instructions-'));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const { connection, streams } = mockStreams(t);
+  await connection.connect();
+  const discovery = new RemoteInstructionDiscovery(join(home, 'local'), home, new SshWorkspace(connection, '/srv/app'));
+  const controller = new AbortController();
+  const sent = once(streams[0], 'request');
+  const result = discovery.discover(controller.signal);
+  assert.equal((await sent)[1], 'fs.instructions');
+  controller.abort();
+  await assert.rejects(result, { name: 'AbortError' });
+  assert.equal(connection.getStatus().state, 'connected');
+  assert.equal(streams.length, 1);
 });

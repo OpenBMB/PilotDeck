@@ -4,7 +4,7 @@ A static Rust executable providing directory-scoped file operations, regular-exp
 
 - `src/main.rs`: `serve`, `connect` and `--version` entry points.
 - `src/server.rs`: authenticated-user socket ownership, bootstrap lock, RPC framing, bounded concurrency, mutation deduplication and idle shutdown.
-- `src/files.rs`: capability-based path resolution, bounded reads/scans, checkpoint fingerprints and previews, expected-version writes and atomic publication.
+- `src/files.rs`: capability-based path resolution, bounded reads/scans, conditional instruction snapshots, checkpoint fingerprints and previews, expected-version writes and atomic publication.
 - `src/watches.rs`: bounded native recursive file notifications, revision cursors and idle watch cleanup.
 - `src/processes.rs`: PTY/process ownership, project task summaries, start reconciliation, bounded output/input, exit observation, resize, cancellation and reconnect leases.
 

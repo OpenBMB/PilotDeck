@@ -6,7 +6,7 @@ The Gateway binds a project's workspace tools to its registered location once pe
 - [SshWorkspace.ts](SshWorkspace.ts) verifies and installs the pinned executable through system OpenSSH, separates bulk file RPCs from process control and reconciles Worker generations. Selecting a registered SSH project can begin the initial handshake in the background. The first operation joins that handshake. Reconnection stays in the foreground so the caller sees Worker epoch changes.
 - [PortForwards.ts](PortForwards.ts) manages explicit loopback-only SSH port forwards and reconnects them without changing their local ports.
 - [remoteTools.ts](remoteTools.ts) retains tool schemas and central permission checks while binding file, search, command, task and terminal operations to the server. Unsupported workspace tools are unavailable explicitly.
-- [RemoteInstructionDiscovery.ts](RemoteInstructionDiscovery.ts) adds remote project instructions to the desktop's global instructions. Installed integrations, hooks and skills remain desktop-managed.
+- [RemoteInstructionDiscovery.ts](RemoteInstructionDiscovery.ts) checks the session’s cached project instructions with one bounded Worker request and preserves desktop guidance and SSH location on failure. Installed integrations, hooks and skills remain desktop-managed.
 - [remoteGit.ts](remoteGit.ts) supplies Git execution and review fingerprints. Checkpoint and user-edit entry points remain in [session/checkpoints](../../session/README.md).
 - The Web server's `remoteWorkspaces`, `remoteProjectFiles`, `remoteGitRoutes` and `remoteShell` adapters use this same provider. UI file writes still go through Gateway checkpoint coordination.
 

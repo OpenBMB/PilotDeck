@@ -310,8 +310,10 @@ export class DefaultContextRuntime implements ContextRuntime {
     }
 
     if (this.instructionDiscovery) {
+      const endInstructions = startStage("instructionMs");
       try {
-        const layers = await awaitWithAbort(input.abortSignal, () => this.instructionDiscovery!.discover(input.abortSignal));
+        const layers = await awaitWithAbort(input.abortSignal, () =>
+          this.instructionDiscovery!.discover(input.abortSignal, warning => diagnostics.push(warning)));
         if (layers.length > 0) {
           const blocks = layers.map(l => {
             const desc = instructionScopeDescription(l.scope);
@@ -330,7 +332,7 @@ export class DefaultContextRuntime implements ContextRuntime {
           severity: "warning",
           message: "Failed to discover PILOTDECK.md instruction files.",
         });
-      }
+      } finally { endInstructions(); }
     }
 
     input.abortSignal?.throwIfAborted();

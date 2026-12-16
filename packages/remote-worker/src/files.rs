@@ -45,6 +45,10 @@ fn metadata(meta: cap_std::fs::Metadata) -> Value {
         "size": meta.len(), "mode": meta.mode(), "mtimeMs": meta.modified().ok().and_then(|t| t.into_std().duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0)})
 }
 fn read(dir: &Dir, path: &Path) -> Result<Vec<u8>, String> {
+    read_limited(dir, path, MAX_FILE)
+}
+
+fn read_limited(dir: &Dir, path: &Path, limit: usize) -> Result<Vec<u8>, String> {
     // A concurrent rename can replace a scanned file with a FIFO.
     use cap_std::fs::OpenOptionsExt;
     let mut options = cap_std::fs::OpenOptions::new();
@@ -55,11 +59,16 @@ fn read(dir: &Dir, path: &Path) -> Result<Vec<u8>, String> {
     }
     let mut data = Vec::new();
     Read::by_ref(&mut file)
-        .take((MAX_FILE + 1) as u64)
+        .take((limit + 1) as u64)
         .read_to_end(&mut data)
         .map_err(err)?;
-    if data.len() > MAX_FILE {
-        return Err("file exceeds 10 MiB limit".into());
+    if data.len() > limit {
+        return Err(if limit == MAX_FILE {
+            "file exceeds 10 MiB limit"
+        } else {
+            "remote instruction limit exceeded"
+        }
+        .into());
     }
     Ok(data)
 }
@@ -74,6 +83,7 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value, String> {
     let dir = Dir::open_ambient_dir(&root, ambient_authority()).map_err(err)?;
     let path = relative(&root, p.get("path").and_then(Value::as_str).unwrap_or("."))?;
     match method {
+        "fs.instructions" => instructions(&dir, p),
         "fs.lstat" => Ok(metadata(dir.symlink_metadata(&path).map_err(err)?)),
         "fs.stat" => Ok(metadata(dir.metadata(&path).map_err(err)?)),
         "fs.realpath" => {
@@ -402,6 +412,76 @@ fn fingerprint(meta: &cap_std::fs::Metadata) -> String {
         .as_bytes(),
     )
 }
+// Check only known instruction paths. A negative result has a version too.
+// Use the directory capability for both enumeration and reads, including links.
+fn instructions(dir: &Dir, params: &Value) -> Result<Value, String> {
+    use std::io::ErrorKind::NotFound;
+    let rules = Path::new(".pilotdeck/rules");
+    let mut names = Vec::new();
+    match dir.read_dir(rules) {
+        Ok(entries) => {
+            for (index, entry) in entries.enumerate() {
+                if index >= 10_000 {
+                    return Err("directory entry limit exceeded".into());
+                }
+                let name = entry.map_err(err)?.file_name();
+                if name.to_str().is_some_and(|name| name.ends_with(".md")) {
+                    names.push(name);
+                }
+            }
+        }
+        Err(e) if e.kind() == NotFound => {}
+        Err(e) => return Err(err(e)),
+    }
+    names.sort_unstable();
+    let mut files = Vec::new();
+    let mut count = 0;
+    let paths = [
+        PathBuf::from("PILOTDECK.md"),
+        PathBuf::from(".pilotdeck/PILOTDECK.md"),
+    ]
+    .into_iter()
+    .chain(names.into_iter().map(|name| rules.join(name)))
+    .chain([PathBuf::from("PILOTDECK.local.md")]);
+    for path in paths {
+        let rule = path.starts_with(rules);
+        if rule && count >= 100 {
+            continue;
+        }
+        match dir.metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                if rule {
+                    count += 1;
+                }
+                files.push((path, fingerprint(&meta)));
+            }
+            Ok(_) if rule => {}
+            Ok(_) => return Err("not a regular instruction file".into()),
+            Err(e) if e.kind() == NotFound => {}
+            Err(e) => return Err(err(e)),
+        }
+    }
+    let version = hash(&serde_json::to_vec(&files).map_err(err)?);
+    if params["known"].as_str() == Some(&version) {
+        return Ok(json!({"version": version}));
+    }
+    // Match the original JS string length budget, bounding bytes even for UTF-8.
+    let mut remaining = 128_000usize;
+    let mut entries = Vec::new();
+    for (path, stamp) in files {
+        let data = read_limited(dir, &path, remaining * 3)?;
+        if fingerprint(&dir.metadata(&path).map_err(err)?) != stamp {
+            return Err("instruction file changed during read".into());
+        }
+        let content = String::from_utf8_lossy(&data);
+        remaining = remaining
+            .checked_sub(content.encode_utf16().count())
+            .ok_or("remote instruction limit exceeded")?;
+        entries.push(json!({"path": path, "content": content}));
+    }
+    Ok(json!({"version": version, "entries": entries}))
+}
+
 fn checkpoint(
     dir: &Dir,
     entries: &mut [Value],
