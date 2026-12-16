@@ -100,7 +100,7 @@ The event stream may include model_selection_changed with provider, model, sourc
 
 Local callers may pass `submitTurn(input, { signal })` to cancel that specific submission. The signal is not part of the serialized request. Disconnect and iterator cancellation belong to the originating request, including preparation before `input_accepted`; a rejected duplicate cannot cancel another request with the same public `runId`. For stream cleanup, `abort_turn` may include `requestId`, which is resolved only within the sending WebSocket connection. Without `requestId`, the existing `{ sessionKey, runId?, reason? }` Stop API remains supported; a supplied stale `runId` is ignored.
 
-A session remains reserved until execution drains, independently of how quickly its consumer reads events. Hard timeouts include preparation and retire the timed-out session before releasing the reservation. Cancellation before execution emits an aborted completion without accepting input. A failed `response` addressed to a stream terminates that stream with its structured error code and details.
+A session remains reserved until execution drains, independently of how quickly its consumer reads events. If the Stop deadline expires, `abort_turn` reports a `STOP_PENDING` error. Clients must continue observing the original stream for completion. Hard timeouts include preparation and retire the timed-out session before releasing the reservation. Cancellation before execution emits an aborted completion without accepting input. A failed `response` addressed to a stream terminates that stream with its structured error code and details.
 
 ## Error and compatibility reference
 

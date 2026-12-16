@@ -9,7 +9,7 @@ const mock = await vi.hoisted(async () => {
     return { gateway: null, home, previousHome };
 });
 vi.mock('./services/gatewayConnectionCache.js', () => ({ createGatewayConnectionCache: () => ({ get: async () => mock.gateway, invalidate: () => {} }) }));
-import { enqueueInputViaGateway, gatewayEventToFrames, getInputQueueStateViaGateway, serializeQueuedInputForStorage, runChatViaGateway, createAlwaysOnTurnEventForwarder, grantSessionPermissionViaGateway, steerQueuedInputViaGateway } from './pilotdeck-bridge.js';
+import { abortViaGateway, enqueueInputViaGateway, gatewayEventToFrames, getInputQueueStateViaGateway, serializeQueuedInputForStorage, runChatViaGateway, createAlwaysOnTurnEventForwarder, grantSessionPermissionViaGateway, steerQueuedInputViaGateway } from './pilotdeck-bridge.js';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +21,16 @@ import { requestLimiters } from './middleware/rateLimits.js';
 import { backgroundChatWriter, createSessionActivityRegistry } from './session-activity.js';
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const item = id => ({ id, runId: id, command: 'fixture', displayText: id, options: { projectPath: '/tmp/sending-project' } });
+
+it('does not acknowledge a stop deadline as a successful completion', async () => {
+    const abortTurn = vi.fn().mockRejectedValueOnce(new Error('STOP_PENDING'));
+    mock.gateway = { abortTurn };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+        expect(await abortViaGateway('web:s_stop', 'pilotdeck', 'target')).toBe(false);
+        expect(abortTurn).toHaveBeenCalledWith({ sessionKey: 'web:s_stop', runId: 'target' });
+    } finally { warn.mockRestore(); }
+});
 
 it('preserves the Gateway grant acknowledgement for a scheduled task conversation', async () => {
     const entry = 'bash:printf:*';

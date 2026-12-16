@@ -76,6 +76,7 @@ interface UseChatComposerStateArgs {
   cycleRunMode: () => void;
   isLoading: boolean;
   canAbortSession: boolean;
+  activeRunId?: string | null;
   inputQueuePaused?: boolean;
   enqueuePreparedInput?: (item: PreparedQueuedInput) => Promise<{ ok: boolean; error?: string }>;
   tokenBudget: Record<string, unknown> | null;
@@ -283,6 +284,7 @@ export function useChatComposerState({
   cycleRunMode,
   isLoading,
   canAbortSession,
+  activeRunId,
   inputQueuePaused = false,
   enqueuePreparedInput,
   tokenBudget,
@@ -1937,14 +1939,15 @@ export function useChatComposerState({
 
     if (!targetSessionId) {
       console.warn('Abort requested but no concrete session ID is available yet.');
-      return;
+      return false;
     }
 
-    sendMessage({
+    if (!sendMessage({
       type: 'abort-session',
       sessionId: targetSessionId,
+      ...(activeRunId ? { runId: activeRunId } : {}),
       provider: 'pilotdeck',
-    });
+    })) return false;
 
     setCanAbortSession(false);
     setIsAborting(true);
@@ -1953,7 +1956,8 @@ export function useChatComposerState({
       tokens: 0,
       can_interrupt: false,
     });
-  }, [canAbortSession, currentSessionId, pendingViewSessionRef, selectedSession?.id, sendMessage, setCanAbortSession, setIsAborting, setPilotDeckStatus]);
+    return true;
+  }, [activeRunId, canAbortSession, currentSessionId, pendingViewSessionRef, selectedSession?.id, sendMessage, setCanAbortSession, setIsAborting, setPilotDeckStatus]);
 
   const handleGrantToolPermission = useCallback(
     (suggestion: { entry: string; toolName: string }) => {

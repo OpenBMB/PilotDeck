@@ -59,6 +59,15 @@ pub struct Process {
     master: Mutex<Option<Box<dyn portable_pty::MasterPty + Send>>>,
     kill: Mutex<Box<dyn FnMut() + Send>>,
 }
+impl Process {
+    fn close(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.closing = true;
+        if state.exit.is_none() {
+            (self.kill.lock().unwrap())();
+        }
+    }
+}
 pub struct Processes {
     records: Mutex<HashMap<String, Arc<Process>>>,
 }
@@ -112,12 +121,22 @@ impl Processes {
         }
         if method == "process.reconcileSpawn" {
             let operation_id = text(p, "operationId")?;
-            let records = self.records.lock().unwrap();
-            let id = records
+            let found = self
+                .records
+                .lock()
+                .unwrap()
                 .iter()
                 .find(|(_, record)| record.owner == owner && record.operation_id == operation_id)
-                .map(|(id, _)| id);
-            return Ok(json!({"processId": id}));
+                .map(|(id, record)| (id.clone(), record.clone()));
+            // The server serializes reconciliation with spawn and fences a
+            // late request. Stop here even when the return path is stalled.
+            if let Some((id, record)) = found {
+                if p["stop"].as_bool() == Some(true) {
+                    record.close();
+                }
+                return Ok(json!({"processId": id}));
+            }
+            return Ok(json!({"processId": null}));
         }
         if method == "process.list" || method == "process.touch" {
             let records = self.records.lock().unwrap();
@@ -230,11 +249,7 @@ impl Processes {
                 Ok(json!({}))
             }
             "process.close" => {
-                let mut state = record.state.lock().unwrap();
-                state.closing = true;
-                if state.exit.is_none() {
-                    (record.kill.lock().unwrap())();
-                }
+                record.close();
                 Ok(json!({}))
             }
             _ => Err(format!("unknown process method: {method}")),

@@ -2400,15 +2400,15 @@ async function recordGatewayStatusMessage(gateway, { sessionKey, turnId, project
     }
 }
 
-export async function abortViaGateway(sessionId, _provider = 'pilotdeck') {
+export async function abortViaGateway(sessionId, _provider = 'pilotdeck', requestedRunId) {
     const gw = await ensureGateway();
     const sessionKey = isPilotDeckSessionKey(sessionId) ? sessionId : null;
     if (!sessionKey) return false;
     const state = sessionState.get(sessionKey);
     try {
-        const runId = state?.runId;
+        const runId = requestedRunId || state?.runId;
         await gw.abortTurn({ sessionKey, runId });
-        if (state && (!runId || state.runId === runId)) {
+        if (state && state.runId === runId) {
             setLocalActiveRun(state, undefined);
         }
         return true;

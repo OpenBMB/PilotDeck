@@ -365,6 +365,7 @@ function ChatInterface({
     cycleRunMode,
     isLoading,
     canAbortSession,
+    activeRunId,
     inputQueuePaused: inputQueue.queueState.paused,
     enqueuePreparedInput: inputQueue.enqueue,
     tokenBudget,
@@ -463,20 +464,23 @@ function ChatInterface({
   });
 
   useEffect(() => {
-    if (!isLoading || !canAbortSession) {
-      setIsAbortPending(false);
-    }
-  }, [canAbortSession, isLoading]);
+    // Sending Stop itself disables the button. Only the end of the turn or
+    // a change of owner clears its pending indicator.
+    if (!isLoading) setIsAbortPending(false);
+  }, [isLoading]);
 
   useEffect(() => {
     setIsAbortPending(false);
-  }, [currentSessionId, selectedSession?.id]);
+  }, [currentSessionId, selectedSession?.id, activeRunId]);
 
   const handleAbortWithPending = useCallback(() => {
     if (!isLoading || !canAbortSession || isAbortPending) return;
-    handleAbortSession();
+    if (handleAbortSession() === false) {
+      addToast('error', t('input.stopNotSent'));
+      return;
+    }
     setIsAbortPending(true);
-  }, [canAbortSession, handleAbortSession, isAbortPending, isLoading]);
+  }, [addToast, canAbortSession, handleAbortSession, isAbortPending, isLoading, t]);
 
   const handleResumeInputQueue = useCallback(() => {
     void inputQueue.resume().then((result) => {

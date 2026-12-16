@@ -2652,8 +2652,11 @@ function handleChatConnection(ws, request) {
                 console.log('[DEBUG] Abort session request:', data.sessionId);
                 const provider = data.provider || 'pilotdeck';
                 pauseInputQueueViaGateway(data.sessionId, streamWriter, 'user_stopped');
-                const success = await abortViaGateway(data.sessionId, provider);
-                writer.send(createNormalizedMessage({ kind: 'complete', exitCode: success ? 0 : 1, aborted: true, success, sessionId: data.sessionId, provider }));
+                const runId = typeof data.runId === 'string' ? data.runId : undefined;
+                const success = await abortViaGateway(data.sessionId, provider, runId);
+                // A timed-out abort still owns the turn. Let the stream deliver
+                // its eventual completion instead of manufacturing a success.
+                if (success) writer.send(createNormalizedMessage({ kind: 'complete', exitCode: 0, aborted: true, success, sessionId: data.sessionId, provider, runId }));
             } else if (data.type === 'permission-response') {
                 if (data.requestId) {
                     await decidePermissionViaGateway(

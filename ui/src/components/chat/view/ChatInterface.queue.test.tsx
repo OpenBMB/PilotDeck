@@ -212,6 +212,24 @@ describe('ChatInterface queue integration', () => {
       expect(screen.getByRole('button', { name: /Fork from here/ })).toHaveProperty('disabled', false);
     } finally { fork.mockRestore(); }
   });
+  it('keeps Stop pending while the turn drains and does not send duplicate stops', async () => {
+    queueMocks.useChatSessionState.mockReturnValue(createChatSessionState());
+    const chat = () => <ChatInterface {...({ selectedProject: { name: 'PilotDeck', fullPath: '/workspace/PilotDeck' },
+      selectedSession: { id: 'web:s_queue' }, ws: { readyState: WebSocket.OPEN }, sendMessage: vi.fn() } as any)} />;
+    const view = render(chat());
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '' } });
+    fireEvent.click(screen.getByTitle('Stop'));
+    queueMocks.useChatSessionState.mockReturnValue(createChatSessionState({ canAbortSession: false }));
+    view.rerender(chat());
+    expect(screen.getByTitle('Stopping...')).toHaveProperty('disabled', true);
+    expect(await screen.findByText('Waiting for stop confirmation…', {}, { timeout: 2500 })).toBeTruthy();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(queueMocks.handleAbortSession).toHaveBeenCalledTimes(1);
+    queueMocks.useChatSessionState.mockReturnValue(createChatSessionState({ isLoading: false, activeRunId: null }));
+    view.rerender(chat());
+    expect(screen.queryByText('Waiting for stop confirmation…')).toBeNull();
+  });
+
   it.each(['draft', 'sent'])('closes the %s preview with Escape without stopping the active reply', (kind) => {
     queueMocks.useChatSessionState.mockReturnValue(createChatSessionState());
     vi.stubGlobal('URL', class extends URL {

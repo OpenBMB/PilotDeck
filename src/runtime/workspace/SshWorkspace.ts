@@ -3,26 +3,17 @@ import { createHash, randomUUID } from "node:crypto";
 import { access, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
+import { awaitWithAbort } from "../abort.js";
 import { connectionTransportKey, readConnection, readRemoteProject, validateConnection } from "./registry.js";
 import type { ProcessObservation, ProcessOutputObservation, RemoteConnectionProfile, WorkspaceEntry, WorkspaceFile, WorkspaceProvider } from "./types.js";
 
 type Hello = { protocol: number; epoch: string; platform: string; arch: string; home: string; capabilities: string[] };
-type RequestOptions = { operationId?: string; timeoutMs?: number; signal?: AbortSignal };
+type RequestOptions = { reconcileSpawn?: boolean; operationId?: string; timeoutMs?: number; signal?: AbortSignal };
 const bulkMethods = new Set(["fs.read", "fs.write", "fs.list", "fs.checkpoint", "fs.scan", "fs.search", "fs.fingerprint"]);
 // Instruction replies have a small independent budget. Do not queue them behind bulk files.
 const abortable = new Set(["fs.instructions", "fs.read", "fs.list", "fs.checkpoint", "fs.scan", "fs.search", "fs.fingerprint",
   "fs.watch", "fs.stat", "fs.lstat", "process.read", "process.output", "process.list", "process.tasks"]);
 
-// Do not cancel a shared handshake or a mutation already sent to the worker.
-function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return work;
-  return new Promise((resolve, reject) => {
-    const cancel = () => reject(signal.reason);
-    signal.addEventListener("abort", cancel, { once: true });
-    if (signal.aborted) cancel();
-    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
-  });
-}
 type Pending = { method: string; resolve(value: any): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> };
 export class RemoteOperationError extends Error {
   constructor(message: string, public readonly operationId?: string, public readonly uncertainMethod?: string) { super(message); this.name = "RemoteOperationError"; }
@@ -127,8 +118,9 @@ export class SshConnection {
   /** Only selected projects and Gateway sessions need a speculative file stream.
    * The first file RPC joins the handshake and still checks the Worker epoch.
    * Never reconnect an established stream or hold up control RPCs here. */
-  async connectProject(): Promise<Hello> {
-    const hello = await this.connect();
+  async connectProject(signal?: AbortSignal): Promise<Hello> {
+    // Only this caller stops waiting. Other sessions share the handshake.
+    const hello = await awaitWithAbort(signal, () => this.connect());
     const files = this.bulk;
     if (files && !files.hello && !files.connecting && !this.retireCallback) {
       void files.connect().catch(() => {});
@@ -180,10 +172,10 @@ export class SshConnection {
     try {
       const { signal } = options;
       signal?.throwIfAborted();
-      const hello = await untilAborted(this.connect(), signal);
+      const hello = await awaitWithAbort(signal, () => this.connect());
       const lane = bulkMethods.has(method) && this.bulk ? this.bulk : this;
       if (lane !== this) {
-        const dataHello = await untilAborted(lane.connect(), signal);
+        const dataHello = await awaitWithAbort(signal, () => lane.connect());
         if (dataHello.epoch !== hello.epoch) {
           if (this.bulk === lane) this.disconnect();
           throw new RemoteOperationError("WORKER_RESTARTED: SSH streams refer to different workers. Reconcile before continuing.");
@@ -191,7 +183,7 @@ export class SshConnection {
       }
       signal?.throwIfAborted();
       return await lane.send<T>(method, params, options.operationId ?? randomUUID(), hello.epoch, options.timeoutMs,
-        abortable.has(method) ? signal : undefined);
+        abortable.has(method) || (method === "process.spawn" && options.reconcileSpawn) ? signal : undefined);
     } finally { release(); }
   }
   private send<T>(method: string, params: unknown, id: string, epoch?: string, timeoutMs = 45_000, signal?: AbortSignal): Promise<T> {
@@ -206,7 +198,11 @@ export class SshConnection {
       const cancel = () => {
         this.pending.delete(id);
         clearTimeout(timer);
-        reject(signal?.reason);
+        // A sent spawn may already own a writer. The tool retains its lease
+        // and reconciles this ID even if the original reply never arrives.
+        reject(method === "process.spawn"
+          ? new RemoteOperationError("Cancelled during remote process startup.", id, method)
+          : signal?.reason);
         if (this.command && !this.pending.size && this.child === child) this.disconnect();
       };
       const timer = setTimeout(() => {
@@ -272,23 +268,27 @@ export class SshWorkspace implements WorkspaceProvider {
   call<T = any>(method: string, params: Record<string, unknown> = {}, options?: RequestOptions) { return this.connection.call<T>(method, { ...params, root: this.location.rootPath }, options); }
   async list(path = ".", signal?: AbortSignal): Promise<WorkspaceEntry[]> { return (await this.call("fs.list", { path }, { signal })).entries; }
   async read(path: string, signal?: AbortSignal): Promise<WorkspaceFile> { const r = await this.call("fs.read", { path }, { signal }); return { bytes: Buffer.from(r.data, "base64"), version: r.version }; }
-  async write(path: string, bytes: Buffer, expectedVersion: string | null): Promise<{ version: string }> { return this.call("fs.write", { path, data: bytes.toString("base64"), expectedVersion }); }
-  async mkdir(path: string): Promise<string> { return (await this.call("fs.mkdir", { path })).path; }
+  async write(path: string, bytes: Buffer, expectedVersion: string | null, signal?: AbortSignal): Promise<{ version: string }> { return this.call("fs.write", { path, data: bytes.toString("base64"), expectedVersion }, { signal }); }
+  async mkdir(path: string, signal?: AbortSignal): Promise<string> { return (await this.call("fs.mkdir", { path }, { signal })).path; }
   stat(path: string, signal?: AbortSignal): Promise<Omit<WorkspaceEntry, "name">> { return this.call("fs.stat", { path }, { signal }); }
-  async spawn(owner: string, command: string, pty = false, timeoutMs?: number, signal?: AbortSignal, taskProject?: string) {
+  async spawn(owner: string, command: string, pty = false, timeoutMs?: number, signal?: AbortSignal, taskProject?: string, reconcileSpawn = false) {
     return this.call<{ processId: string }>("process.spawn", { owner, command, pty, timeoutMs,
-      ...(taskProject ? { task: true, project: taskProject } : {}) }, { signal });
+      ...(taskProject ? { task: true, project: taskProject } : {}) }, { signal, reconcileSpawn });
   }
   observe(owner: string, processId: string, stdoutOffset = 0, stderrOffset = 0, waitMs = 1000, signal?: AbortSignal) { return this.call<ProcessObservation>("process.read", { owner, processId, stdoutOffset, stderrOffset, waitMs }, { signal }); }
   observeOutput(owner: string, processId: string, offset: number, maxBytes: number, waitMs = 0, waitForExit = false, signal?: AbortSignal) {
     return this.call<ProcessOutputObservation>("process.output", { owner, processId, offset, maxBytes, waitMs, waitForExit }, { signal });
   }
   close(owner: string, processId: string) { return this.call("process.close", { owner, processId }); }
-  async run(owner: string, command: string, options: { timeoutMs?: number; signal?: AbortSignal; onSpawn?: (processId: string) => void } = {}) {
+  async run(owner: string, command: string, options: { timeoutMs?: number; signal?: AbortSignal; onSpawn?: (processId: string) => void; onCancel?: (processId: string) => void } = {}) {
     if (options.signal?.aborted) throw new Error("Command cancelled before dispatch.");
-    const { processId } = await this.spawn(owner, command, false, options.timeoutMs ?? 30_000, options.signal);
+    const { processId } = await this.spawn(owner, command, false, options.timeoutMs ?? 30_000, options.signal, undefined, !!options.onCancel);
     options.onSpawn?.(processId);
-    const cancel = () => { void this.close(owner, processId).catch(() => {}); }; options.signal?.addEventListener("abort", cancel, { once: true });
+    const cancel = () => {
+      if (options.onCancel) options.onCancel(processId);
+      else void this.close(owner, processId).catch(() => {});
+    };
+    options.signal?.addEventListener("abort", cancel, { once: true });
     if (options.signal?.aborted) cancel();
     let stdout = Buffer.alloc(0), stderr = Buffer.alloc(0), out = 0, error = 0, truncated = false;
     try {

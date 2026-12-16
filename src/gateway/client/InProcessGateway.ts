@@ -447,6 +447,7 @@ export class InProcessGateway implements Gateway {
     });
     this.turnCompletions.set(input.sessionKey, turnDone);
 
+    const preparation = new AbortController();
     let cancelled = false;
     let sessionStarted = false;
     let runningSession: AgentSession | undefined;
@@ -455,6 +456,7 @@ export class InProcessGateway implements Gateway {
       cancel: (reason: string) => {
         if (cancelled) return;
         cancelled = true;
+        preparation.abort(reason);
         this.elicitationBus.rejectSession(input.sessionKey, reason);
         this.permissionBus.rejectSession(input.sessionKey, reason);
         if (sessionStarted) runningSession?.abort(reason);
@@ -604,7 +606,7 @@ export class InProcessGateway implements Gateway {
           projectKey: input.projectKey,
           channelKey: input.channelKey,
           ...(input.sessionKey.startsWith("cron:") ? { workspaceCwd: input.workspaceCwd } : {}),
-        }, runId);
+        }, runId, preparation.signal);
         runningSession = session;
         markTiming("sessionMs");
         if (cancelled) return;
@@ -640,7 +642,7 @@ export class InProcessGateway implements Gateway {
         if (cancelled) return;
         const combined = [...(input.attachments ?? []), ...uploaded];
         const remote = input.projectKey ? this.options.resolveRemoteWorkspace?.(input.projectKey) : undefined;
-        const attachments = remote ? await prepareRemoteAttachments(remote, combined, new Set(uploaded.flatMap(a => a.path ? [a.path] : []))) : combined;
+        const attachments = remote ? await prepareRemoteAttachments(remote, combined, new Set(uploaded.flatMap(a => a.path ? [a.path] : [])), preparation.signal) : combined;
         const allowedReadFiles = await collectRegisteredAttachmentReadFiles(attachments);
         const agentInput = await buildAgentInputWithAttachments(
           input.message,
@@ -899,6 +901,7 @@ export class InProcessGateway implements Gateway {
     if (input.runId && input.runId !== activeRunId) return;
     const reason = input.reason ?? (input.runId ? `aborted:${input.runId}` : "aborted");
     const pending = this.turnCompletions.get(input.sessionKey);
+    const started = performance.now();
     if (cancellation) cancellation.cancel(reason);
     else await this.router.abort(input.sessionKey, reason);
     // Wait for the in-flight `submitTurn` (if any) to fully unwind so
@@ -916,10 +919,12 @@ export class InProcessGateway implements Gateway {
       }),
     ]);
     if (timer) clearTimeout(timer);
+    console.info("[gateway:stop]", JSON.stringify({
+      runId: activeRunId, elapsedMs: Math.round(performance.now() - started), completed,
+    }));
     if (!completed) {
-      console.warn(
-        `[pilotdeck] abortTurn timed out after ${this.abortTurnTimeoutMs}ms for session ${input.sessionKey}.`,
-      );
+      // Keep the session reserved. The turn stream will publish its actual outcome.
+      throw new Error("STOP_PENDING: The turn is still stopping. Wait for it to finish before retrying.");
     }
   }
 

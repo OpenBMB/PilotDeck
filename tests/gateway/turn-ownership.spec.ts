@@ -91,6 +91,40 @@ for (const stage of ['config', 'session', 'attachments', 'selection'] as const) 
   });
 }
 
+test('Stop interrupts remote session preparation without waiting for the shared connection', { timeout: 5000 }, async t => {
+  const entered = deferred();
+  const router = new SessionRouter({ idleSweepIntervalMs: 0, createSession: async (_context, signal) => {
+    assert.ok(signal);
+    entered.resolve();
+    await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+    throw signal.reason;
+  } });
+  t.after(() => router.shutdown());
+  const gateway = new InProcessGateway(router);
+  const stream = collect(gateway.submitTurn(input('connecting')));
+  await entered.promise;
+  await gateway.abortTurn({ sessionKey: 'synthetic-session', runId: 'connecting' });
+  assert.ok((await stream).some(e => e.type === 'turn_completed' && e.finishReason === 'aborted'));
+  assert.equal(router.hasActiveTurn('synthetic-session'), false);
+});
+
+test('a stop deadline cannot acknowledge completion while the writer is draining', { timeout: 5000 }, async t => {
+  const entered = deferred(), drain = deferred();
+  const session = { abort() {}, dispose: async () => {}, submit: async function* () {
+    entered.resolve(); await drain.promise;
+  } } as unknown as AgentSession;
+  const { gateway, router } = await fixture(t, () => session, { abortTurnTimeoutMs: 20 });
+  const safety = setTimeout(drain.resolve, 3000);
+  t.after(() => clearTimeout(safety));
+  const stream = collect(gateway.submitTurn(input('busy')));
+  await entered.promise;
+  try {
+    await assert.rejects(gateway.abortTurn({ sessionKey: 'synthetic-session', runId: 'busy' }), /STOP_PENDING/);
+    assert.equal(router.hasActiveTurn('synthetic-session'), true);
+  } finally { drain.resolve(); await stream; }
+  assert.equal(router.hasActiveTurn('synthetic-session'), false);
+});
+
 test('a stale Stop cannot cancel the active run; matching Stop drains it', { timeout: 5000 }, async t => {
   const release = deferred(); let aborts = 0;
   const session = { abort() { aborts++; release.resolve(); }, dispose: async () => {}, submit: async function* () {

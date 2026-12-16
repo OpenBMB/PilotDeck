@@ -658,6 +658,12 @@ export default function Composer({
   const attachmentLimitError = imageErrors.get(MAX_ATTACHMENTS_ERROR_KEY);
   const modelBlocksSubmission = !isModelSelectionReady && !canSubmitWithoutModel;
   const disabled = !hasDraftContent || isSubmitPending || hasPendingAttachments || hasUploadingImages || modelBlocksSubmission || !isPermissionModeReady;
+  const [showStopWait, setShowStopWait] = useState(false);
+  useEffect(() => {
+    if (!isAbortPending) { setShowStopWait(false); return; }
+    const timer = setTimeout(() => setShowStopWait(true), 750);
+    return () => clearTimeout(timer);
+  }, [isAbortPending]);
   const primaryAction = getComposerPrimaryAction({
     isLoading,
     isInputQueuePaused,
@@ -1770,6 +1776,9 @@ export default function Composer({
                     ) : null}
                   </div>
 
+                  {isAbortPending && showStopWait && (
+                    <span role="status" className="text-xs text-muted-foreground">{t("input.stopWait")}</span>
+                  )}
                   {primaryAction === "stop" ? (
                     <button
                       type="button"

@@ -588,7 +588,7 @@ export class CheckpointStore {
     await this.writeRecord("edits", edit, update);
   }
   /** Caller owns the lease. Unknown post-crash edits remain reviewable but cannot be overwritten. */
-  async recoverInterrupted(sessionId: string): Promise<void> {
+  async recoverInterrupted(sessionId: string, signal?: AbortSignal): Promise<void> {
     const records = await this.list(sessionId), completed = new Set(records.filter(record => record.phase === "after").map(record => record.beforeId));
     const orphan = records.filter(record => record.phase === "before").at(-1);
     if (!orphan || completed.has(orphan.id)) return;
@@ -599,11 +599,12 @@ export class CheckpointStore {
     const completedCommands = new Set(records.filter(record => record.phase === "command" && record.status === "complete").map(record => record.id));
     for (const edit of edits.sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""))) {
       if (edit.beforeId === orphan.id && !(edit.parentOperationId && completedCommands.has(edit.parentOperationId))) {
-        if (!edit.after) { edit.after = await this.captureFile(edit.path); edit.uncertain = true; }
+        if (!edit.after) { edit.after = await this.captureFile(edit.path, true, signal); edit.uncertain = true; }
         mergeTrackedEdit(tracked, edit.path, edit);
       }
     }
-    const after = await this.capture(sessionId, orphan.turnId, "after");
+    const after = await this.capture(sessionId, orphan.turnId, "after", undefined, signal);
+    signal?.throwIfAborted();
     after.beforeId = orphan.id; after.status = "incomplete";
     after.journalVersion = orphan.journalVersion;
     for (const command of records.filter(record => record.phase === "command" && record.beforeId === orphan.id && record.status === "incomplete")) {
@@ -720,7 +721,8 @@ export class WorkspaceCheckpoints {
     const releaseTurn = registerWorkspaceTurn(store.workspace, sessionId, turnId);
     const unpin = await store.pin();
     try {
-      await store.recoverInterrupted(sessionId);
+      await store.recoverInterrupted(sessionId, signal);
+      signal?.throwIfAborted();
       const before: Checkpoint = { version: 1, journalVersion: 2, id: randomUUID(), sessionId, turnId, workspace: store.workspace,
         createdAt: new Date().toISOString(), phase: "before", status: "complete", files: {}, contextHash: await store.putObject(Buffer.from(JSON.stringify(messages))) };
       await store.save(before);
@@ -754,10 +756,11 @@ export class WorkspaceCheckpoints {
     try { return await operationContext.run({ owner: frame.owner, command: frame }, task); }
     finally { await this.finishCommand(frame); }
   }
-  async trackEdit(filePath: string, _turnId: string, options: { allowUnprotected?: boolean } = {}): Promise<void> {
+  async trackEdit(filePath: string, _turnId: string, options: { allowUnprotected?: boolean; signal?: AbortSignal } = {}): Promise<void> {
     const active = this.current(), relative = await this.relativePath(filePath, active);
     if (!active || !relative) return;
-    const before = await active.store.captureFile(relative);
+    const before = await active.store.captureFile(relative, true, options.signal);
+    options.signal?.throwIfAborted();
     if (before.kind === "unprotected" && !options.allowUnprotected) throw new CheckpointError("BACKUP_UNAVAILABLE", `Cannot protect ${relative}: ${before.reason}`);
     const revision = await active.store.revision(relative), frame = this.frame();
     if (frame && !frame.baselines.has(relative)) frame.baselines.set(relative, { before, revision });
