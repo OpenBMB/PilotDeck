@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, Cable, ChevronDown, ChevronRight, CircleAlert, ExternalLink, Loader2, RefreshCw, RotateCw, Server, X } from 'lucide-react';
+import { ArrowLeft, Cable, ChevronRight, CircleAlert, ExternalLink, Loader2, RefreshCw, RotateCw, Server, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { api } from '../../utils/api';
 import { remoteJson } from '../project-creation-wizard/data/remoteWorkspaceApi';
@@ -58,7 +58,6 @@ export default function RemoteWorkspaceControls({ project }: { project: Project 
         <span className={`h-1.5 w-1.5 rounded-full ${state === 'connected' ? 'bg-emerald-500' : 'bg-amber-500'}`} />}
       <span aria-live="polite">{t(`remoteWorkspace.${state}`)}</span>
       {status.manual && <CircleAlert size={13} className="text-amber-600" aria-label={t('remoteWorkspace.manual')} />}
-      <ChevronDown size={13} aria-hidden />
     </button>
     {view && createPortal(
       <div role="dialog" ref={panelRef} style={style} tabIndex={-1}
