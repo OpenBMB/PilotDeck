@@ -89,3 +89,33 @@ describe('remote folder picker API', () => {
     expect((await create('new folder')).status).toBe(200); expect(mocks.mkdir).toHaveBeenCalledWith('/srv/new folder');
   });
 });
+
+it('switches a shared watch immediately after reconnect even with a pending long poll', async () => {
+  const { observeRemoteProject } = await import('../services/remoteWorkspaceEvents.js');
+  const { resolvePilotHome } = await import('../utils/pilotPaths.js');
+  const base = new URL('/projects/demo/', await fixture());
+  const location = { connectionId: 'host', rootPath: '/srv/project' };
+  mocks.project.mockReturnValue({ location });
+  const release = vi.fn();
+  const old = {
+    location, connection: { retain: () => release, connect: async () => ({ epoch: 'first' }) },
+    call: vi.fn((_method, _params, { signal }) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    })),
+  };
+  const next = {
+    location, connection: { retain: () => vi.fn(), connect: async () => ({ epoch: 'next' }) },
+    call: vi.fn(async () => ({ cursor: 'new:1', changed: true })),
+  };
+  let current = old;
+  mocks.reconnect.mockImplementationOnce(async () => { current = next; });
+  const first = [], second = [];
+  const observe = events => observeRemoteProject('/registered', resolvePilotHome(process.env), e => events.push(e), () => current);
+  const stop = observe(first), stopSecond = observe(second);
+  try {
+    await vi.waitFor(() => expect(old.call).toHaveBeenCalledOnce());
+    expect((await fetch(new URL('reconnect', base), { method: 'POST' })).ok).toBe(true);
+    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+    for (const events of [first, second]) expect(events).toContainEqual({ type: 'files', revision: 'new:1' });
+  } finally { stop(); stopSecond(); }
+});

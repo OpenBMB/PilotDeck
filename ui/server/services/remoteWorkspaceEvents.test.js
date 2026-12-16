@@ -142,3 +142,23 @@ it('keeps an oversized project online without repeating scans and detects subseq
     expect(workspace.call.mock.calls.filter(([method]) => method === 'fs.watch')).toHaveLength(1);
   } finally { stop(); vi.useRealTimers(); }
 });
+
+it('keeps manual monitoring on the same Worker when a profile reconnects', async () => {
+  const { restartRemoteWatches } = await import('./remoteWorkspaceEvents.js');
+  const workspace = () => ({
+    location: { connectionId: 'large-host' },
+    connection: { retain: () => vi.fn(), connect: async () => ({ epoch: 'unchanged' }) },
+    call: vi.fn(async method => method === 'fs.watch' ? { manual: true } : { type: 'directory' }),
+  });
+  let current = workspace();
+  const events = [];
+  const stop = observeRemoteProject('/manual', '/synthetic', event => events.push(event), () => current);
+  try {
+    await vi.waitFor(() => expect(events.at(-1)?.manual).toBe(true));
+    current = workspace();
+    restartRemoteWatches('/synthetic', 'large-host');
+    await vi.waitFor(() => expect(current.call).toHaveBeenCalledOnce());
+    expect(current.call.mock.calls[0][0]).toBe('fs.stat');
+    expect(events.at(-1)).toEqual({ type: 'status', state: 'connected', manual: true });
+  } finally { stop(); }
+});

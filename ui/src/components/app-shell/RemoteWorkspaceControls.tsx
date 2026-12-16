@@ -15,6 +15,7 @@ export default function RemoteWorkspaceControls({ project }: { project: Project 
   const { t } = useTranslation();
   const status = useRemoteWorkspace(project);
   const [view, setView] = useState<'connection' | 'ports'>();
+  const forwards = usePortForwards(project, view === 'ports');
   const [pending, setPending] = useState<Action>();
   const [result, setResult] = useState<{ action: Action; elapsedMs: number }>();
   const [error, setError] = useState('');
@@ -39,9 +40,12 @@ export default function RemoteWorkspaceControls({ project }: { project: Project 
       const response = await api.post(`/remote/projects/${encodeURIComponent(project.name)}/${action}`, {});
       const { elapsedMs } = await remoteJson<{ elapsedMs: number }>(response);
       setResult({ action, elapsedMs });
-      if (action === 'reconnect' || status.state !== 'connected') status.retry();
+      status.reportProbe();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      // A rejected replacement says nothing about the active connection.
+      if (action === 'check') status.reportProbe(message);
+      else setError(message);
     } finally { setPending(undefined); }
   };
 
@@ -63,7 +67,7 @@ export default function RemoteWorkspaceControls({ project }: { project: Project 
       <div role="dialog" ref={panelRef} style={style} tabIndex={-1}
         aria-label={t(view === 'ports' ? 'remoteWorkspace.ports' : 'remoteWorkspace.connection')}
         className="overflow-y-auto rounded-xl border border-neutral-200 bg-white text-[13px] text-neutral-600 shadow-xl shadow-black/10 outline-none dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-300">
-        {view === 'ports' ? <PortForwards project={project} back={() => setView('connection')}
+        {view === 'ports' ? <PortForwards forwards={forwards} back={() => setView('connection')}
           close={() => { close(); trigger.current?.focus(); }} /> :
           <>
             <div className="flex items-center gap-2 border-b border-neutral-200 px-3.5 py-2.5 dark:border-neutral-700">
@@ -96,31 +100,38 @@ export default function RemoteWorkspaceControls({ project }: { project: Project 
 
 type Forward = { id: string; remotePort: number; localPort: number; state: 'connecting' | 'connected' | 'reconnecting'; error?: string };
 
-function PortForwards({ project, back, close }: { project: Project; back: () => void; close: () => void }) {
-  const { t } = useTranslation();
+// Keep in-flight submissions and drafts when navigating back. Poll only in the port view.
+function usePortForwards(project: Project, open: boolean) {
   const [ports, setPorts] = useState<Forward[]>([]);
   const [remotePort, setRemotePort] = useState(''), [localPort, setLocalPort] = useState('');
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
+  const [listError, setListError] = useState('');
   const base = `/remote/connections/${encodeURIComponent(project.location!.connectionId!)}`;
   useEffect(() => {
-    if (busy) return;
+    if (!open || busy) return;
     let stopped = false, timer: ReturnType<typeof setTimeout>;
     const refresh = async () => {
       try {
         const result = await remoteJson<{ ports: Forward[] }>(await api.get(`${base}/ports`));
-        if (!stopped) setPorts(result.ports);
+        if (!stopped) { setPorts(result.ports); setListError(''); }
       } catch (e) { if (!stopped) setError(String(e instanceof Error ? e.message : e)); }
       if (!stopped) timer = setTimeout(refresh, 2000);
     };
     void refresh();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [base, busy]);
+  }, [base, busy, open]);
   const change = async (operation: () => Promise<unknown>) => {
     setBusy(true); setError('');
     try { await operation(); }
     catch (e) { setError(String(e instanceof Error ? e.message : e)); }
     finally { setBusy(false); }
   };
+  return { base, ports, remotePort, setRemotePort, localPort, setLocalPort, error: error || listError, busy, change };
+}
+
+function PortForwards({ forwards, back, close }: { forwards: ReturnType<typeof usePortForwards>; back: () => void; close: () => void }) {
+  const { t } = useTranslation();
+  const { base, ports, remotePort, setRemotePort, localPort, setLocalPort, error, busy, change } = forwards;
   return <div className="p-4 text-xs">
       <div className="mb-2 flex items-center gap-2">
         <button type="button" onClick={back} aria-label={t('remoteWorkspace.back')}><ArrowLeft size={16} /></button>

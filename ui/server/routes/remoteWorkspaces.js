@@ -6,7 +6,7 @@ import { resolvePilotHome } from '../utils/pilotPaths.js';
 import { addProjectManually } from '../projects.js';
 import { PortForwards } from '../../../src/runtime/workspace/PortForwards.js';
 import { resolveRegisteredProject } from '../services/projectRegistration.js';
-import { observeRemoteProject } from '../services/remoteWorkspaceEvents.js';
+import { observeRemoteProject, restartRemoteWatches } from '../services/remoteWorkspaceEvents.js';
 
 const forwardManagers = new Map();
 function forwards() {
@@ -87,6 +87,7 @@ router.post('/projects/:project/:action(check|reconnect)', route(async (req, res
   const started = performance.now();
   if (req.params.action === 'reconnect') {
     await reconnectProject(home, connectionId, rootPath);
+    restartRemoteWatches(home, connectionId);
   } else {
     const workspace = new SshWorkspace(connectionFor(home, connectionId), rootPath);
     const info = await workspace.stat('.', AbortSignal.timeout(10_000));

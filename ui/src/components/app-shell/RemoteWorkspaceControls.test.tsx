@@ -3,12 +3,18 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import { createTestI18n } from '../../i18n/testInstance';
-import { api } from '../../utils/api';
+import { api, authenticatedFetch } from '../../utils/api';
 import RemoteWorkspaceControls from './RemoteWorkspaceControls';
-const status = vi.hoisted(() => ({ state: 'connected', manual: false, retry: vi.fn() }));
-vi.mock('./useRemoteWorkspace', () => ({ useRemoteWorkspace: () => status }));
-vi.mock('../../utils/api', () => ({ api: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }));
+const status = { state: 'connected', manual: false };
+let publish: (state: string) => void;
+vi.mock('../../utils/api', () => ({ authenticatedFetch: vi.fn(), api: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }));
 beforeEach(() => {
+  vi.mocked(authenticatedFetch).mockImplementation(async () => new Response(new ReadableStream({
+    start(controller) {
+      publish = state => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify({ type: 'status', state, manual: status.manual })}\n\n`));
+      publish(status.state);
+    },
+  })));
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   status.state = 'connected'; status.manual = false;
 });
@@ -21,7 +27,7 @@ it('adds an explicit forward, opens its local URL and stops only that forward', 
   vi.mocked(api.delete).mockImplementation(async () => { ports = []; return response({ deleted: true }); });
   const i18n = await createTestI18n();
   render(<I18nextProvider i18n={i18n}><RemoteWorkspaceControls project={{ name: 'fixture', displayName: 'Fixture', fullPath: '/local/metadata', location: { kind: 'ssh', connectionId: 'host-id', rootPath: '/srv/app' } }} /></I18nextProvider>);
-  fireEvent.click(screen.getByRole('button', { name: 'Connected' }));
+  fireEvent.click(await screen.findByRole('button', { name: 'Connected' }));
   fireEvent.click(screen.getByRole('button', { name: 'Port forwarding' }));
   fireEvent.change(screen.getByLabelText('Server port'), { target: { value: '3000' } });
   fireEvent.click(screen.getByRole('button', { name: 'Forward port' }));
@@ -38,7 +44,7 @@ async function showMenu() {
     name: 'remote one', displayName: 'Demo', fullPath: '/private/metadata', executionHost: 'Development', remoteLabel: 'dev:/srv/app',
     location: { kind: 'ssh', connectionId: 'host-id', rootPath: '/srv/app' },
   }} /></I18nextProvider>);
-  const trigger = screen.getByRole('button');
+  const trigger = await screen.findByRole('button', { name: status.state === 'disconnected' ? 'Disconnected' : /Connected/ });
   fireEvent.click(trigger);
   expect(screen.getByText('Development')).toBeTruthy();
   expect(screen.queryByText(/\/srv\/app/)).toBeNull();
@@ -54,11 +60,11 @@ it('checks the selected root on demand and reconnects separately without polling
   expect((screen.getByRole('button', { name: 'Reconnect' }) as HTMLButtonElement).disabled).toBe(true);
   await screen.findByText('Project reachable · 17 ms');
   expect(api.post).toHaveBeenCalledWith('/remote/projects/remote%20one/check', {});
-  expect(status.retry).not.toHaveBeenCalled();
+  expect(authenticatedFetch).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
   await screen.findByText('Reconnected · 17 ms');
   expect(api.post).toHaveBeenCalledWith('/remote/projects/remote%20one/reconnect', {});
-  expect(status.retry).toHaveBeenCalledOnce();
+  expect(authenticatedFetch).toHaveBeenCalledTimes(1);
   expect(api.get).not.toHaveBeenCalled();
   fireEvent.keyDown(document, { key: 'Escape' });
   expect(screen.queryByRole('dialog')).toBeNull();
@@ -84,6 +90,44 @@ it('keeps reconnect available after failure and shows the error', async () => {
   await showMenu();
   fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
   expect((await screen.findByRole('alert')).textContent).toBe('Server unavailable');
-  expect(status.retry).not.toHaveBeenCalled();
+  expect(authenticatedFetch).toHaveBeenCalledTimes(1);
   expect((screen.getByRole('button', { name: 'Reconnect' }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+it('reflects a failed check in the header until a new live status arrives', async () => {
+  vi.mocked(api.post).mockRejectedValueOnce(new Error('Probe failed'));
+  const trigger = await showMenu();
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh connection status' }));
+  await screen.findByText('Probe failed');
+  expect(trigger.textContent).toBe('Disconnected');
+  publish('connected');
+  await waitFor(() => expect(trigger.textContent).toBe('Connected'));
+  expect(screen.queryByText('Probe failed')).toBeNull();
+});
+
+it('keeps a pending forward and its outcome across back navigation', async () => {
+  vi.mocked(api.get).mockImplementation(async () => Response.json({ ports: [] }));
+  let finish!: (response: Response) => void;
+  vi.mocked(api.post).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await showMenu();
+  const open = () => fireEvent.click(screen.getByRole('button', { name: 'Port forwarding' }));
+  open();
+  fireEvent.change(screen.getByLabelText('Server port'), { target: { value: '3000' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Forward port' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Back to connection' }));
+  open();
+  expect((screen.getByRole('button', { name: 'Forward port' }) as HTMLButtonElement).disabled).toBe(true);
+  finish(Response.json({ error: 'Port in use' }, { status: 400 }));
+  await screen.findByText('Port in use');
+  expect((screen.getByLabelText('Server port') as HTMLInputElement).value).toBe('3000');
+  expect(api.post).toHaveBeenCalledOnce();
+});
+
+it('keeps the working status when only the replacement fails', async () => {
+  vi.mocked(api.post).mockRejectedValueOnce(new Error('Replacement refused'));
+  const trigger = await showMenu();
+  fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+  await screen.findByText('Replacement refused');
+  expect(trigger.textContent).toBe('Connected');
+  expect(authenticatedFetch).toHaveBeenCalledTimes(1);
 });
