@@ -351,8 +351,8 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
   });
 
   router = new SessionRouter({
-    createSession: (ctx) => registry.createSession(ctx),
-    recreateSession: (ctx, session) => registry.recreateSession(ctx, session),
+    createSession: (ctx, signal) => registry.createSession(ctx, signal),
+    recreateSession: (ctx, session, signal) => registry.recreateSession(ctx, session, signal),
     listSessions: (input) => registry.listSessions(input),
     idleSessionTimeoutMs:
       (defaultRuntime.snapshot.config.gateway?.idleSessionTimeoutMinutes ?? 30) * 60_000,
@@ -1323,8 +1323,8 @@ class ProjectRuntimeRegistry {
     return runtime.mcpReady;
   }
 
-  async createSession(context: GatewaySessionContext) {
-    const prepared = await this.prepareSessionRuntime(context);
+  async createSession(context: GatewaySessionContext, signal?: AbortSignal) {
+    const prepared = await this.prepareSessionRuntime(context, signal);
     try {
       const resumed = await resumeAgentSession({
         sessionId: context.sessionKey,
@@ -1342,8 +1342,8 @@ class ProjectRuntimeRegistry {
     }
   }
 
-  async recreateSession(context: GatewaySessionContext, previousSession: AgentSession) {
-    const prepared = await this.prepareSessionRuntime(context);
+  async recreateSession(context: GatewaySessionContext, previousSession: AgentSession, signal?: AbortSignal) {
+    const prepared = await this.prepareSessionRuntime(context, signal);
     try {
       const previous = previousSession.snapshotForRuntimeReload();
       const storage = createAgentProjectSessionStorage({
@@ -1381,7 +1381,7 @@ class ProjectRuntimeRegistry {
     return !readRemoteProject(runtime.projectRoot, this.options.pilotHome) && resolve(runtime.projectRoot) !== resolve(this.options.pilotHome);
   }
 
-  private async prepareSessionRuntime(context: GatewaySessionContext) {
+  private async prepareSessionRuntime(context: GatewaySessionContext, signal?: AbortSignal) {
     const runtime = this.resolve(context.projectKey);
     runtime.users++;
     let released = false;
@@ -1394,7 +1394,7 @@ class ProjectRuntimeRegistry {
       this.collectRetired();
     };
     try {
-      return await this.prepareLeasedSessionRuntime(context, runtime, releaseSessionResources, dispose => disposers.push(dispose));
+      return await this.prepareLeasedSessionRuntime(context, runtime, releaseSessionResources, dispose => disposers.push(dispose), signal);
     } catch (error) {
       releaseSessionResources();
       throw error;
@@ -1402,7 +1402,7 @@ class ProjectRuntimeRegistry {
   }
 
   private async prepareLeasedSessionRuntime(context: GatewaySessionContext, runtime: ProjectRuntime, releaseSessionResources: () => void,
-    ownResource: (dispose: () => void) => void) {
+    ownResource: (dispose: () => void) => void, signal?: AbortSignal) {
     if (!runtime.python) {
       const enabled = runtime.snapshot.config.runtime?.python.enabled ?? true;
       const initial = await this.python.resolve(enabled, { wait: false });
@@ -1494,7 +1494,7 @@ class ProjectRuntimeRegistry {
     const remoteWorkspace = remoteWorkspaceFor(runtime.projectRoot, this.options.pilotHome);
     if (remoteWorkspace) {
       const endSshWait = startStage("sshWaitMs");
-      await remoteWorkspace.connection.connectProject();
+      await remoteWorkspace.connection.connectProject(signal);
       endSshWait();
       const remoteTools = bindRemoteTools(sessionTools, remoteWorkspace, runtime.projectRoot);
       this.remoteRuntimes.add(remoteTools);

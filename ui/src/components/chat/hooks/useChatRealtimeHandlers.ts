@@ -380,6 +380,7 @@ interface UseChatRealtimeHandlersArgs {
   onReplaceTemporarySession?: (sessionId?: string | null) => void;
   onNavigateToSession?: (sessionId: string) => void;
   onWebSocketReconnect?: () => void;
+  onAbortFailed?: () => void;
   sessionStore: SessionStore;
 }
 
@@ -411,6 +412,7 @@ export function useChatRealtimeHandlers({
   onReplaceTemporarySession,
   onNavigateToSession,
   onWebSocketReconnect,
+  onAbortFailed,
   sessionStore,
 }: UseChatRealtimeHandlersArgs) {
   const { sendMessage, subscribe } = useWebSocket();
@@ -480,6 +482,12 @@ export function useChatRealtimeHandlers({
       const messageType = String(msg.type || '');
 
       switch (messageType) {
+        case 'abort-session-failed':
+          if (!incomingSessionId || incomingSessionId !== activeViewSessionId) return;
+          if (msg.runId && activeRunIdRef.current && msg.runId !== activeRunIdRef.current) return;
+          onAbortFailed?.();
+          return;
+
         case 'websocket-reconnected':
           thinkingBySessionRef.current.clear();
           for (const timer of sessionStatusRetryTimersRef.current.values()) {
@@ -1220,6 +1228,7 @@ export function useChatRealtimeHandlers({
     onReplaceTemporarySession,
     onNavigateToSession,
     onWebSocketReconnect,
+    onAbortFailed,
     selectedProject,
     sessionStore,
   ]);

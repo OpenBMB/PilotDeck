@@ -648,6 +648,7 @@
       "previewUnavailable": "暂不支持预览此文件。创建项目后可下载查看。",
       "previewFailed": "无法读取此文件，请检查权限后重试。",
       "previewTruncated": "仅显示前 128 KiB",
+      "loadMoreEntries": "加载更多条目",
       "emptyDirectory": "此文件夹为空",
       "refresh": "刷新",
       "remoteTitle": "选择服务器文件夹",
@@ -965,6 +966,8 @@
     "chats": "聊天"
   },
   "remoteWorkspace": {
+    "manual": "自动刷新已暂停",
+    "manualHint": "此目录无法启用文件监听。请手动刷新文件或打开更小的子目录。",
     "slow": "响应缓慢",
     "tasks": "远程后台任务",
     "noTasks": "暂无任务",

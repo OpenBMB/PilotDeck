@@ -49,6 +49,9 @@ export default function RemoteWorkspaceControls({ project }: { project: Project 
       <span className={`h-1.5 w-1.5 rounded-full ${status.state === 'connected' ? 'bg-emerald-500' : 'bg-amber-500'}`} />
       {t(`remoteWorkspace.${status.state}`)}
     </span>
+    {status.manual && <span className="text-amber-700 dark:text-amber-400" title={t('remoteWorkspace.manualHint')}>
+      {t('remoteWorkspace.manual')}
+    </span>}
     {status.state !== 'connected' && <button type="button" onClick={status.retry} title={status.error} aria-label={t('remoteWorkspace.retry')} className="rounded p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800"><RotateCw size={13} /></button>}
     <RemoteTasks key={project.name} project={project.name} open={dialog === 'tasks'}
       onToggle={() => setDialog(dialog === 'tasks' ? undefined : 'tasks')} />

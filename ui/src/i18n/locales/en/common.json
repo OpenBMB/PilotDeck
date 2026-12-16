@@ -653,6 +653,7 @@
       "previewUnavailable": "Preview is unavailable for this file. You can download it after creating the project.",
       "previewFailed": "Unable to read this file. Check permissions and try again.",
       "previewTruncated": "Showing the first 128 KiB",
+      "loadMoreEntries": "Load more entries",
       "emptyDirectory": "This folder is empty",
       "refresh": "Refresh",
       "remoteTitle": "Choose server folder",
@@ -984,6 +985,8 @@
     "chats": "Chats"
   },
   "remoteWorkspace": {
+    "manual": "Auto-refresh paused",
+    "manualHint": "File monitoring is unavailable for this folder. Refresh files manually or open a smaller folder.",
     "slow": "Slow response",
     "tasks": "Remote background tasks",
     "noTasks": "No tasks",

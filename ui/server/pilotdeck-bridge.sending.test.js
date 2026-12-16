@@ -9,7 +9,7 @@ const mock = await vi.hoisted(async () => {
     return { gateway: null, home, previousHome };
 });
 vi.mock('./services/gatewayConnectionCache.js', () => ({ createGatewayConnectionCache: () => ({ get: async () => mock.gateway, invalidate: () => {} }) }));
-import { enqueueInputViaGateway, gatewayEventToFrames, getInputQueueStateViaGateway, serializeQueuedInputForStorage, runChatViaGateway, createAlwaysOnTurnEventForwarder, grantSessionPermissionViaGateway, steerQueuedInputViaGateway } from './pilotdeck-bridge.js';
+import { abortViaGateway, enqueueInputViaGateway, gatewayEventToFrames, getInputQueueStateViaGateway, serializeQueuedInputForStorage, runChatViaGateway, createAlwaysOnTurnEventForwarder, grantSessionPermissionViaGateway, steerQueuedInputViaGateway } from './pilotdeck-bridge.js';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +21,31 @@ import { requestLimiters } from './middleware/rateLimits.js';
 import { backgroundChatWriter, createSessionActivityRegistry } from './session-activity.js';
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const item = id => ({ id, runId: id, command: 'fixture', displayText: id, options: { projectPath: '/tmp/sending-project' } });
+
+it('does not acknowledge a stop deadline as a successful completion', async () => {
+    const abortTurn = vi.fn().mockRejectedValueOnce(Object.assign(new Error('Still stopping'), { code: 'STOP_PENDING' }));
+    mock.gateway = { abortTurn };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+        expect(await abortViaGateway('web:s_stop', 'target')).toEqual({ status: 'pending', runId: 'target' });
+        abortTurn.mockRejectedValueOnce(new Error('Gateway disconnected'));
+        expect(await abortViaGateway('web:s_stop', 'target')).toEqual({ status: 'failed', runId: 'target' });
+        expect(abortTurn).toHaveBeenCalledWith({ sessionKey: 'web:s_stop', runId: 'target' });
+    } finally { warn.mockRestore(); }
+});
+
+it('does not submit a stopped turn when preflight finishes later', async () => {
+    const ready = deferred(), sid = 'web:s_preflight';
+    mock.gateway = { abortTurn: vi.fn(), submitTurn: vi.fn() };
+    const writer = { send() {} };
+    const submission = runChatViaGateway('send', { sessionId: sid, projectPath: '/tmp/fixture', runId: 'early' },
+        writer, 'pilotdeck', { getGateway: () => ready.promise });
+    const result = await abortViaGateway(sid, 'early', writer);
+    ready.resolve(mock.gateway);
+    await submission;
+    expect(result.status).toBe('completed');
+    expect(mock.gateway.submitTurn).not.toHaveBeenCalled();
+});
 
 it('preserves the Gateway grant acknowledgement for a scheduled task conversation', async () => {
     const entry = 'bash:printf:*';
@@ -117,6 +142,10 @@ it('shows idle input as sending, preserves concurrent input order, and removes e
     expect((await getInputQueueStateViaGateway(sid)).items[0].status).toBe('dispatching');
     const second = await enqueueInputViaGateway(sid, item('second'), writer);
     expect(second.state.items[1].status).toBe('queued');
+    mock.gateway.abortTurn = vi.fn();
+    expect((await abortViaGateway(sid, 'previous', writer)).status).toBe('stale');
+    expect(mock.gateway.abortTurn).not.toHaveBeenCalled();
+    expect((await getInputQueueStateViaGateway(sid)).paused).toBe(false);
     acceptance.resolve();
     await vi.waitFor(async () => expect((await getInputQueueStateViaGateway(sid)).items.map(x => x.id)).toEqual(['second']));
     expect(calls).toEqual(['first']);

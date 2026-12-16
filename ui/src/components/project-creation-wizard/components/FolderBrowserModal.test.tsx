@@ -54,6 +54,32 @@ describe('remote folder browsing', () => {
     createFolder: vi.fn(async path => path),
     preview: vi.fn(async path => ({ path, name: 'README.md', size: 12, kind: 'text' as const, content: 'Remote preview content' })),
   });
+  it('loads another remote page without replacing the first or duplicating entries', async () => {
+    const source = fixture();
+    source.browse = vi.fn(async (path, offset) => {
+      const item = { path: '/home/demo', name: 'demo', type: 'directory' as const };
+      if (path === '/') return { path, suggestions: [] };
+      return { path: '/home', suggestions: offset ? [item, { name: 'more', path: '/home/more' }] : [item],
+        nextOffset: offset ? undefined : 500 };
+    });
+    render(<FolderBrowserModal isOpen source={source} autoAdvanceOnSelect={false} onClose={vi.fn()} onFolderSelected={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: '加载更多条目' }));
+    expect(await screen.findByRole('button', { name: 'more' })).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'demo' })).toHaveLength(1);
+    expect(source.browse).toHaveBeenCalledWith('/home', 500);
+    expect(screen.queryByRole('button', { name: '加载更多条目' })).toBeNull();
+  });
+  it('opens a known remote path even if its parent and home cannot be listed', async () => {
+    const source = fixture();
+    source.browse = vi.fn(async path => {
+      if (path !== '/home/test/project') throw new Error('Directory unavailable');
+      return { path, suggestions: [] };
+    });
+    render(<FolderBrowserModal isOpen source={source} initialPath="/home/test/project" autoAdvanceOnSelect={false} onClose={vi.fn()} onFolderSelected={vi.fn()} />);
+    await screen.findByRole('region', { name: '/home/test/project' });
+    expect(source.browse).not.toHaveBeenCalledWith('~');
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
   it('lists files, previews their contents and confirms the directory instead of the file', async () => {
     const source = fixture(), selected = vi.fn();
     localStorage.setItem('pilotdeck.folder-picker.v1:1', JSON.stringify({ recent: ['/local-only'] }));

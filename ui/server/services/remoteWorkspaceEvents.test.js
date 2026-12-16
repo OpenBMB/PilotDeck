@@ -1,6 +1,14 @@
 import { expect, it, vi } from 'vitest';
 import { observeRemoteProject } from './remoteWorkspaceEvents.js';
 
+// Vitest's clock replaces global timers, not node:timers/promises.
+vi.mock('node:timers/promises', async importOriginal => {
+  const timers = await importOriginal();
+  return { ...timers, setTimeout: (ms, value, options) => vi.isFakeTimers()
+    ? new Promise(resolve => setTimeout(resolve, ms))
+    : timers.setTimeout(ms, value, options) };
+});
+
 it('shares a watch, publishes external changes, and releases the connection after the last subscriber leaves', async () => {
   let resolveWatch;
   const release = vi.fn();
@@ -86,5 +94,51 @@ it('waits for a Worker reply before showing connected and exposes delayed replie
     resolveWatch({ cursor: '1', changed: true });
     await vi.advanceTimersByTimeAsync(1);
     expect(states.at(-1)).toBe('connected');
+  } finally { stop(); vi.useRealTimers(); }
+});
+
+it('refreshes once when a new subtree forces an active watch into manual mode', async () => {
+  vi.useFakeTimers();
+  const workspace = {
+    connection: { retain: () => vi.fn(), connect: async () => ({ epoch: 'a' }) },
+    call: vi.fn().mockResolvedValueOnce({ cursor: 'a:1', changed: true })
+      .mockResolvedValueOnce({ manual: true }).mockResolvedValue({ type: 'directory' }),
+  };
+  const events = [];
+  const stop = observeRemoteProject('/growing', '/home/test', e => events.push(e), () => workspace);
+  try {
+    await vi.advanceTimersByTimeAsync(300);
+    expect(events.slice(-2).map(e => e.type)).toEqual(['status', 'files']);
+    expect(events.at(-2).manual).toBe(true);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(events.filter(e => e.type === 'files')).toHaveLength(2);
+  } finally { stop(); vi.useRealTimers(); }
+});
+
+it('keeps an oversized project online without repeating scans and detects subsequent disconnects', async () => {
+  vi.useFakeTimers();
+  let online = true;
+  const workspace = {
+    connection: { retain: () => vi.fn(), connect: async () => ({ epoch: 'a' }) },
+    call: vi.fn(async method => {
+      if (method === 'fs.watch') return { manual: true };
+      if (!online) throw new Error('SSH disconnected');
+      return { type: 'directory' };
+    }),
+  };
+  const events = [];
+  const stop = observeRemoteProject('/large', '/home/test', e => events.push(e), () => workspace);
+  try {
+    await vi.advanceTimersByTimeAsync(30001);
+    expect(events.at(-1)).toEqual({ type: 'status', state: 'connected', manual: true });
+    expect(workspace.call.mock.calls.map(([method]) => method)).toEqual(['fs.watch', 'fs.stat', 'fs.stat', 'fs.stat']);
+    online = false;
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(events.at(-1).state).toBe('reconnecting');
+    online = true;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(events.at(-2)).toEqual({ type: 'status', state: 'connected', manual: true });
+    expect(events.at(-1).type).toBe('files');
+    expect(workspace.call.mock.calls.filter(([method]) => method === 'fs.watch')).toHaveLength(1);
   } finally { stop(); vi.useRealTimers(); }
 });

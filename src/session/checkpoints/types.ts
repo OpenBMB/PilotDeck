@@ -35,6 +35,8 @@ export type Checkpoint = {
   workspace: string;
   createdAt: string;
   phase: "before" | "after" | "before_restore" | "command";
+  /** A remote scan exceeded its budget. Missing paths do not imply deletion. */
+  observationLimited?: true;
   status: "complete" | "incomplete";
   files: Record<string, FileVersion>;
   contextHash?: string;

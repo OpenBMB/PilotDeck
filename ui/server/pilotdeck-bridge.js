@@ -1716,6 +1716,10 @@ export async function runChatViaGateway(
             ? await ensureGeneralWorkspaceDirectory(process.env)
             : options.workspaceCwd;
 
+        // Stop may have completed while this submission was still in preflight.
+        if (state.runId !== runId) {
+            return { sessionKey, runId, inputAccepted, sawTurnCompleted, sawGatewayError };
+        }
         const stream = gw.submitTurn({
             sessionKey,
             channelKey,
@@ -2400,21 +2404,23 @@ async function recordGatewayStatusMessage(gateway, { sessionKey, turnId, project
     }
 }
 
-export async function abortViaGateway(sessionId, _provider = 'pilotdeck') {
-    const gw = await ensureGateway();
+export async function abortViaGateway(sessionId, requestedRunId, writer) {
     const sessionKey = isPilotDeckSessionKey(sessionId) ? sessionId : null;
-    if (!sessionKey) return false;
+    if (!sessionKey) return { status: 'failed', runId: requestedRunId };
     const state = sessionState.get(sessionKey);
+    const runId = requestedRunId || state?.runId;
+    // A late Stop must not pause a newer turn's queue, even while connecting.
+    if (state?.runId && state.runId !== runId) return { status: 'stale', runId };
+    pauseInputQueueViaGateway(sessionKey, writer, 'user_stopped');
     try {
-        const runId = state?.runId;
+        const gw = await ensureGateway();
         await gw.abortTurn({ sessionKey, runId });
-        if (state && (!runId || state.runId === runId)) {
-            setLocalActiveRun(state, undefined);
-        }
-        return true;
+        clearActiveRunIfCurrent(state, runId);
+        return { status: 'completed', runId };
     } catch (error) {
+        if (error?.code === 'STOP_PENDING') return { status: 'pending', runId };
         console.warn('[pilotdeck-bridge] abortTurn failed:', error);
-        return false;
+        return { status: 'failed', runId };
     }
 }
 

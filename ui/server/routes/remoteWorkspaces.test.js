@@ -21,11 +21,21 @@ beforeEach(() => {
 afterEach(async () => { for (const server of servers.splice(0)) { server.closeAllConnections(); await new Promise(r => server.close(r)); } vi.clearAllMocks(); });
 describe('remote folder picker API', () => {
   it('returns files and directories in one listing, with the canonical directory', async () => {
-    const url = await fixture(); mocks.call.mockResolvedValue({ path: '/srv/canonical' });
-    mocks.list.mockResolvedValue([{ name: 'a.md', type: 'file' }, { name: 'z-dir', type: 'directory' }]);
+    const url = await fixture();
+    mocks.call.mockResolvedValueOnce({ path: '/srv/canonical' }).mockResolvedValueOnce({
+      entries: [{ name: 'a.md', type: 'file' }, { name: 'z-dir', type: 'directory' }], nextOffset: 500,
+    });
     const result = await (await fetch(url + '/browse?path=~/project')).json();
     expect(mocks.call).toHaveBeenCalledWith('fs.realpath', { path: '/home/test/project' });
-    expect(result).toEqual({ path: '/srv/canonical', entries: [{ name: 'z-dir', type: 'directory', path: '/srv/canonical/z-dir' }, { name: 'a.md', type: 'file', path: '/srv/canonical/a.md' }] });
+    expect(mocks.call).toHaveBeenCalledWith('fs.list', { path: '/srv/canonical', offset: 0, limit: 500 });
+    expect(result).toEqual({ path: '/srv/canonical', nextOffset: 500, entries: [{ name: 'z-dir', type: 'directory', path: '/srv/canonical/z-dir' }, { name: 'a.md', type: 'file', path: '/srv/canonical/a.md' }] });
+  });
+  it('requests a bounded page and rejects invalid offsets', async () => {
+    const url = await fixture();
+    mocks.call.mockResolvedValueOnce({ path: '/srv' }).mockResolvedValueOnce({ entries: [] });
+    expect((await fetch(url + '/browse?path=/srv&offset=500')).status).toBe(200);
+    expect(mocks.call).toHaveBeenCalledWith('fs.list', { path: '/srv', offset: 500, limit: 500 });
+    expect((await fetch(url + '/browse?path=/srv&offset=-1')).status).toBe(400);
   });
   it('returns HTML as inert text and bounds text and image previews', async () => {
     const url = await fixture();

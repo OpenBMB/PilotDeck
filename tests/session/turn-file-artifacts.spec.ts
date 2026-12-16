@@ -11,6 +11,29 @@ import { TurnRunner } from "../../src/agent/turn/TurnRunner.js";
 import { FileArtifactCollector } from "../../src/session/artifacts/FileArtifactCollector.js";
 import { InMemoryTranscriptWriter } from "../../src/session/transcript/InMemoryTranscriptWriter.js";
 
+test("Stop during checkpoint recovery completes the accepted turn without reporting a transcript failure", async () => {
+  const controller = new AbortController();
+  const transcript = new InMemoryTranscriptWriter();
+  const runner = new TurnRunner({} as AgentLoop, transcript, undefined, undefined, undefined, undefined, {
+    fileHistory: {
+      async trackEdit() {},
+      async beginTurn(_session, _turn, _messages, signal) {
+        controller.abort("aborted:recovery");
+        signal!.throwIfAborted();
+      },
+    },
+  });
+  const events: AgentEvent[] = [];
+  for await (const event of runner.run({
+    sessionId: "session", turnId: "recovery", messages: [],
+    input: { type: "text", text: "Test recovery" }, abortSignal: controller.signal,
+  })) events.push(event);
+  assert.deepEqual(events.map(event => event.type), ["turn_started", "input_accepted", "turn_completed"]);
+  const last = events.at(-1);
+  assert.ok(last?.type === "turn_completed" && last.result.type === "aborted");
+  assert.ok(transcript.entries.some(entry => entry.type === "turn_result"));
+});
+
 test("TurnRunner emits and persists file artifacts before completing the turn", async () => {
   const projectRoot = await mkdtemp(join(tmpdir(), "pilotdeck-turn-artifacts-"));
   try {

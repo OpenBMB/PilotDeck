@@ -177,6 +177,21 @@ test('selection warms one file stream without delaying commands and file callers
   assert.deepEqual(await Promise.all([snapshot, read]), ['fs.checkpoint', 'fs.read']);
 });
 
+test('only managed starts detach on Stop and retain the original operation identity', { timeout: 3000 }, async t => {
+  const { connection, streams } = mockStreams(t);
+  await connection.connect();
+  const workspace = new SshWorkspace(connection, '/test');
+  const signal = new AbortController();
+  const sent = once(streams[0], 'request');
+  const pending = workspace.run('owner', 'sleep 60', { signal: signal.signal, onCancel: () => assert.fail('no ID yet') });
+  const [operationId] = await sent;
+  signal.abort();
+  await assert.rejects(pending, { operationId, uncertainMethod: 'process.spawn' });
+  streams[0].stdout.write(JSON.stringify({ id: operationId, result: { processId: 'late' } }) + '\n');
+  assert.equal(streams[0].kill.mock.callCount(), 0);
+  assert.deepEqual(streams[0].requests.map(r => r.method), ['process.spawn']);
+});
+
 test('a failed background file handshake leaves control usable and retries on the first file request', async t => {
   const { connection, streams } = mockStreams(t, [], true);
   await connection.connect();

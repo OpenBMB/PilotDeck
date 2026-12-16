@@ -33,6 +33,26 @@ test('cancelling while a remote terminal starts closes that terminal after its I
   assert.equal(dispose.activeCount(), 0);
 });
 
+test('Stop during edit preparation prevents directory creation and file writes', async t => {
+  const connection = new SshConnection({ id: 'fixture', host: 'example.test', name: 'Fixture' });
+  const workspace = new SshWorkspace(connection, '/srv/synthetic');
+  const registry = createBuiltinRegistry({ agent: false });
+  const dispose = bindRemoteTools(registry, workspace, '/synthetic');
+  t.after(() => { dispose(); connection.dispose(); });
+  workspace.read = async () => { throw new Error('No such file or directory'); };
+  const requests: string[] = [];
+  for (const stage of ['backup', 'mkdir']) {
+    const controller = new AbortController();
+    workspace.mkdir = async () => { requests.push('mkdir'); controller.abort(); return '.'; };
+    workspace.write = async () => { requests.push('write'); return { version: 'new' }; };
+    await assert.rejects(registry.get('write_file')!.execute({ file_path: 'nested/test.txt', content: 'test' }, {
+      sessionId: 'synthetic', abortSignal: controller.signal,
+      fileHistory: { trackEdit: async () => { if (stage === 'backup') controller.abort(); } },
+    } as any), { code: 'tool_aborted' });
+  }
+  assert.deepEqual(requests, ['mkdir']);
+});
+
 test('cancelling while a remote finite command acquires its lease skips dispatch and releases once', async t => {
   const connection = new SshConnection({ id: 'fixture', host: 'example.test', name: 'Fixture' });
   const workspace = new SshWorkspace(connection, '/srv/synthetic');
@@ -130,18 +150,25 @@ test('foreground bash keeps its checkpoint lease across lost observations until 
   const workspace = new SshWorkspace(connection, '/srv/synthetic');
   const registry = createBuiltinRegistry({ agent: false });
   let releases = 0, disconnected = true, starts = 0;
+  const controller = new AbortController();
+  const stops: string[] = [];
+  workspace.close = async (_owner, id) => { stops.push(id); if (disconnected) throw new Error('SSH disconnected'); };
   workspace.spawn = async () => { starts++; return { processId: 'foreground' }; };
   workspace.observe = async () => { throw new Error('SSH disconnected'); };
   workspace.call = async () => { if (disconnected) throw new Error('SSH disconnected'); return { processes: [{ id: 'foreground', status: 'exited' }] } as any; };
   const dispose = bindRemoteTools(registry, workspace, '/synthetic');
   t.after(() => { dispose(); connection.dispose(); });
   await assert.rejects(registry.get('bash')!.execute({ command: 'synthetic command' }, {
-    sessionId: 'synthetic', fileHistory: { trackCommand: async () => async () => { releases++; } },
+    sessionId: 'synthetic', abortSignal: controller.signal,
+    fileHistory: { trackCommand: async () => async () => { releases++; } },
   } as any), /SSH disconnected/);
+  controller.abort();
+  assert.deepEqual(stops, ['foreground']);
   await delay(2100);
   assert.equal(releases, 0); assert.equal(dispose.activeCount(), 1);
   disconnected = false;
   await delay(2100);
+  assert.ok(stops.length >= 2 && stops.every(id => id === 'foreground'));
   assert.equal(releases, 1); assert.equal(dispose.activeCount(), 0); assert.equal(starts, 1);
 });
 

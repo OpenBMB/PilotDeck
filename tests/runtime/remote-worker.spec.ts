@@ -43,8 +43,15 @@ test("native worker scopes files, rejects stale writes, deduplicates mutations a
     await writeFile(join(root, "hello.txt"), "external");
     await assert.rejects(first.call("fs.write", { ...params, expectedVersion: written.version }), /FILE_CONFLICT/);
     assert.equal(await readFile(join(root, "hello.txt"), "utf8"), "external");
+    const cancelled = randomUUID();
+    const writer = await first.call("process.spawn", { root, owner, command: "exec sleep 60" }, cancelled);
+    ids.push(writer.processId);
+    assert.deepEqual(await first.call("process.reconcileSpawn", { owner: "other", operationId: cancelled, stop: true }), { processId: null });
+    assert.equal((await first.call("process.read", { ...writer, owner })).status, "running");
+    assert.deepEqual(await first.call("process.reconcileSpawn", { owner, operationId: cancelled, stop: true }), writer);
+    assert.equal((await first.call("process.read", { ...writer, owner, waitMs: 3000 })).status, "exited");
     const late = randomUUID();
-    assert.deepEqual(await first.call("process.reconcileSpawn", { owner, operationId: late }), { processId: null });
+    assert.deepEqual(await first.call("process.reconcileSpawn", { owner, operationId: late, stop: true }), { processId: null });
     await assert.rejects(first.call("process.spawn", { owner, root, command: "echo unexpected" }, late), /OPERATION_EXPIRED/);
     const spawnId = randomUUID();
     const process = await first.call("process.spawn", { root, owner, command: "printf begin; sleep 0.2; printf end", timeoutMs: 3000 }, spawnId); ids.push(process.processId);

@@ -8,6 +8,7 @@ use std::{
     time::UNIX_EPOCH,
 };
 
+const SCAN_LIMIT: &str = "file scan limit exceeded";
 pub const MAX_FILE: usize = 10 * 1024 * 1024;
 pub fn hash(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
@@ -76,6 +77,24 @@ pub fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+pub fn excluded_directory(name: &str) -> bool {
+    matches!(
+        name,
+        ".git"
+            | ".pilotdeck"
+            | ".tmp"
+            | "node_modules"
+            | ".venv"
+            | "venv"
+            | "dist"
+            | "build"
+            | "coverage"
+            | ".next"
+            | ".cache"
+            | "__pycache__"
+    )
+}
+
 // All paths are resolved by a directory capability. Symlink traversal cannot
 // escape the registered workspace, including between validation and opening.
 pub fn dispatch(method: &str, p: &Value) -> Result<Value, String> {
@@ -96,8 +115,15 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value, String> {
             Ok(json!({"path": canonical.to_string_lossy()}))
         }
         "fs.list" => {
+            // The picker requests a page. Keep the all-or-error contract for
+            // callers which need a complete listing. Count raw entries so
+            // inaccessible links cannot stall or repeat a page.
+            let page = p.get("limit").and_then(Value::as_u64);
+            let limit = page.unwrap_or(10_000).clamp(1, 10_000) as usize;
+            let offset = p["offset"].as_u64().unwrap_or(0) as usize;
             let mut entries = Vec::new();
-            for entry in dir.read_dir(&path).map_err(err)?.take(10_001) {
+            let mut iter = dir.read_dir(&path).map_err(err)?.skip(offset);
+            for entry in iter.by_ref().take(limit) {
                 let entry = entry.map_err(err)?;
                 let name = entry.file_name().to_string_lossy().to_string();
                 // Do not follow an out-of-workspace symlink to get metadata.
@@ -107,11 +133,16 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value, String> {
                     entries.push(value);
                 }
             }
-            if entries.len() > 10_000 {
+            let more = iter.next().transpose().map_err(err)?.is_some();
+            if more && page.is_none() {
                 return Err("directory entry limit exceeded".into());
             }
             entries.sort_by_key(|v| v["name"].as_str().unwrap_or("").to_owned());
-            Ok(json!({"entries": entries}))
+            let mut result = json!({"entries": entries});
+            if more {
+                result["nextOffset"] = json!(offset + limit);
+            }
+            Ok(result)
         }
         "fs.fingerprint" => {
             let meta = dir.symlink_metadata(&path).map_err(err)?;
@@ -258,7 +289,7 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value, String> {
             let mut output = Vec::new();
             let mut count = 0;
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            walk(
+            let scan = walk(
                 method == "fs.checkpoint",
                 &dir,
                 &path,
@@ -268,9 +299,16 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value, String> {
                 deadline,
                 0,
                 p["includeDirs"].as_bool().unwrap_or(false),
-            )?;
+            );
             if method == "fs.checkpoint" {
+                // A partial tree must never look like a complete snapshot with deletions.
+                if scan.as_ref().is_err_and(|error| error == SCAN_LIMIT) {
+                    return Ok(json!({"limited": true}));
+                }
+                scan?;
                 checkpoint(&dir, &mut output, p, deadline)?;
+            } else {
+                scan?;
             }
             Ok(json!({"entries": output}))
         }
@@ -289,7 +327,7 @@ fn walk(
     include_dirs: bool,
 ) -> Result<(), String> {
     if depth > 64 || *count > 100_000 || std::time::Instant::now() > deadline {
-        return Err("file scan limit exceeded".into());
+        return Err(SCAN_LIMIT.into());
     }
     if dir.symlink_metadata(path).map_err(err)?.is_file() {
         let display = path.strip_prefix(".").unwrap_or(path).to_string_lossy();
@@ -315,7 +353,7 @@ fn walk(
     for entry in dir.read_dir(path).map_err(err)? {
         *count += 1;
         if *count > 100_000 || std::time::Instant::now() > deadline {
-            return Err("file scan limit exceeded".into());
+            return Err(SCAN_LIMIT.into());
         }
         let entry = entry.map_err(err)?;
         let name = entry.file_name();
@@ -348,9 +386,7 @@ fn walk(
         if meta.is_dir() {
             // Checkpoint exclusions are directory names. A regular file such
             // as a build script named "build" still needs change tracking.
-            if snapshot
-                && (excluded || ["venv", ".cache", "coverage", ".next"].contains(&name.as_ref()))
-            {
+            if snapshot && excluded_directory(&name) {
                 continue;
             }
             if include_dirs && regex.is_none() {
@@ -509,7 +545,8 @@ fn checkpoint(
             continue;
         }
         if std::time::Instant::now() > deadline {
-            return Err("checkpoint scan limit exceeded".into());
+            // Remaining entries still have their complete metadata stamps.
+            break;
         }
         budget -= size;
         previews += 1;

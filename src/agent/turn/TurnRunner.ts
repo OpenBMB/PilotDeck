@@ -187,6 +187,19 @@ export class TurnRunner {
         await this.turnDependencies.fileHistory?.beginTurn?.(options.sessionId, options.turnId, options.messages, options.abortSignal);
         endCheckpoint();
       } catch (cause) {
+        if (options.abortSignal?.aborted && (cause === options.abortSignal.reason ||
+          (cause instanceof Error && "code" in cause && cause.code === "ABORTED"))) {
+          // The input is durable. An interrupted recovery did not start the agent.
+          const timestamp = this.now().toISOString();
+          const result = classifySystemAbort({
+            type: "aborted", sessionId: options.sessionId, turnId: options.turnId,
+            stopReason: "aborted_streaming", usage: emptyUsage(), permissionDenials: [],
+            turns: 0, startedAt: timestamp, completedAt: timestamp,
+          }, options.abortSignal);
+          await this.transcript.recordTurnResult(options.sessionId, options.turnId, result);
+          yield { type: "turn_completed", sessionId: options.sessionId, turnId: options.turnId, result };
+          return { result, messages };
+        }
         const error = agentError("agent_transcript_error", "Cannot save the file checkpoint before this turn.", cause);
         const result = this.createErrorResult(options, error);
         await this.recordErrorResult(options, result);

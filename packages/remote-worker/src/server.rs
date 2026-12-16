@@ -247,7 +247,12 @@ fn client(stream: UnixStream, server: Arc<Server>) -> io::Result<()> {
             // Count blocked writers against the concurrency bound too.
             let mut frame = serde_json::to_vec(&response).unwrap();
             if frame.len() >= FRAME_LIMIT {
-                frame = serde_json::to_vec(&json!({"id": request.id, "error": {"message": "response too large; narrow the request"}})).unwrap();
+                let fallback = if request.method == "fs.checkpoint" {
+                    json!({"id": request.id, "result": {"limited": true}})
+                } else {
+                    json!({"id": request.id, "error": {"message": "response too large; narrow the request"}})
+                };
+                frame = serde_json::to_vec(&fallback).unwrap();
             }
             frame.push(b'\n');
             let mut output = output.lock().unwrap();

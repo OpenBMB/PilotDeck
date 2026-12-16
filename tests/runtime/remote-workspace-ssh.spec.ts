@@ -109,6 +109,27 @@ test('Linux SSH install, files and PTY state survive loss of the local connectio
     assert.equal(snapshot.entries.length, 50);
     assert.deepEqual(snapshot.entries.filter((e: any) => e.data).map((e: any) => e.path), ['settings.txt']);
     assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) < 16000);
+    // Exercise the picker and watch limits independently of model file size.
+    const flat = new SshWorkspace(connection, root + '/flat');
+    ssh(`mkdir ${root}/flat && cd ${root}/flat && python3 -c 'import os; open("seed","w").close(); [os.link("seed",str(i)) for i in range(10000)]'`);
+    const names = new Set<string>();
+    let pageOffset = 0;
+    for (let i = 0; i < 21; i++) {
+      const result = await flat.call('fs.list', { limit: 500, offset: pageOffset });
+      for (const entry of result.entries) names.add(entry.name);
+      if (i < 20) assert.equal(result.nextOffset, pageOffset + 500);
+      else assert.equal(result.nextOffset, undefined);
+      pageOffset = result.nextOffset;
+    }
+    assert.equal(names.size, 10001);
+    const deep = 'd/'.repeat(66);
+    ssh(`mkdir -p ${root}/oversized/${deep} ${root}/filtered/.cache/${deep}`);
+    const oversized = new SshWorkspace(connection, root + '/oversized');
+    assert.equal((await oversized.call('fs.watch', { waitMs: 0 })).manual, true);
+    assert.deepEqual(await oversized.call('fs.checkpoint'), { limited: true });
+    assert.equal((await oversized.run(owner, 'pwd')).exitCode, 0);
+    assert.equal((await connection.connect()).epoch, hello.epoch);
+    assert.ok((await new SshWorkspace(connection, root + '/filtered').call('fs.watch', { waitMs: 0 })).cursor);
     const home = await mkdtemp(join(tmpdir(), 'pilotdeck-ssh-rules-'));
     const instructions = new RemoteInstructionDiscovery(join(home, 'project'), home, new SshWorkspace(connection, modelRoot));
     t.after(() => rm(home, { recursive: true, force: true }));

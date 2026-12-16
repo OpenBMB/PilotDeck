@@ -210,6 +210,61 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   assert.deepEqual((await store.readCheckpoint(shifted.id, 'session')).changes!.map(c => c.path), ['budget/0']);
   await rm(join(root, 'budget'), { recursive: true });
 
+  // A deep tree triggers the same bounded fallback as a large home directory.
+  const deep = Array(66).fill('d').join('/');
+  const large = join(root, 'unbounded');
+  await mkdir(join(large, deep), { recursive: true });
+  const watch = await new SshWorkspace(connection, large).call('fs.watch', { waitMs: 0 });
+  assert.equal(watch.manual, true);
+  const excluded = join(root, 'filtered');
+  await mkdir(join(excluded, '.cache', deep), { recursive: true });
+  const filtered = new SshWorkspace(connection, excluded);
+  assert.ok((await filtered.call('fs.watch', { waitMs: 0 })).cursor);
+  assert.deepEqual((await filtered.call('fs.checkpoint')).entries, []);
+  await writeFile(join(excluded, 'page1'), 'a');
+  await writeFile(join(excluded, 'page2'), 'b');
+  const pageOne = await filtered.call('fs.list', { limit: 2 });
+  assert.equal(pageOne.nextOffset, 2);
+  const pageTwo = await filtered.call('fs.list', { limit: 2, offset: pageOne.nextOffset });
+  assert.equal(pageTwo.nextOffset, undefined);
+  assert.deepEqual([...pageOne.entries, ...pageTwo.entries].map(e => e.name).sort(), ['.cache', 'page1', 'page2']);
+
+  let scans = 0;
+  connection.call = async (method, params) => {
+    if (method === 'fs.checkpoint') scans++;
+    return call(method, params);
+  };
+  await history.beginTurn('session', 'over-limit', []);
+  const guarded = await history.trackCommand({ background: true });
+  assert.equal(store.busy, true, 'an unobserved writer still owns the lease');
+  await guarded();
+  assert.equal(store.busy, false);
+  const query = await invoke('bash', { command: 'printf queried; pwd' });
+  assert.match((query.content[0] as any).text, /queried.*[\s\S]*exceeds the scan limit/);
+  assert.equal(scans, 1, 'do not repeatedly scan the same oversized tree within a turn');
+  const limited = (await history.finishTurn('complete'))!;
+  assert.equal(limited.status, 'incomplete');
+  assert.deepEqual(limited.changes, []);
+  await history.beginTurn('session', 'large-explicit', []);
+  await invoke('write_file', { file_path: 'explicit.txt', content: 'protected' });
+  const explicit = (await history.finishTurn('complete'))!;
+  const restored = await store.restore('session', (await store.preview('session', explicit.id)).id);
+  assert.equal(existsSync(join(root, 'explicit.txt')), false);
+  await store.restore('session', (await store.undoPreview('session', restored.id, { mode: 'files' })).id);
+  assert.equal(await readFile(join(root, 'explicit.txt'), 'utf8'), 'protected');
+  assert.equal(scans, 1, 'remote restore and undo only back up selected files');
+  await rm(large, { recursive: true });
+  await rm(excluded, { recursive: true });
+  await history.beginTurn('session', 'growing-tree', []);
+  const finishGrowing = await history.trackCommand();
+  await mkdir(join(large, deep), { recursive: true });
+  await finishGrowing();
+  const grown = (await history.finishTurn('complete'))!;
+  assert.equal(grown.status, 'incomplete');
+  assert.deepEqual(grown.changes, [], 'a partial after-scan cannot turn existing files into deletions');
+  await rm(large, { recursive: true });
+  connection.call = call;
+
   const controller = new AbortController();
   await history.beginTurn('session', 'cancel-observation', []);
   const finish = await history.trackCommand({ signal: controller.signal });

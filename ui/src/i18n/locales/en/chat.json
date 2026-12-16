@@ -529,6 +529,8 @@
     },
     "sending": "Sending...",
     "queueSend": "Queue message",
+    "stopWait": "Waiting for stop confirmation…",
+    "stopNotSent": "Stop request could not be sent. Check the connection and retry.",
     "stopping": "Stopping..."
   },
   "documentReferences": {

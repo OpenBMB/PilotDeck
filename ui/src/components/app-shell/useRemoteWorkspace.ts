@@ -3,7 +3,7 @@ import { authenticatedFetch } from '../../utils/api';
 import type { Project } from '../../types/app';
 
 export const REMOTE_FILES_CHANGED = 'pilotdeck:remote-files-changed';
-export type RemoteStatus = { state: 'connecting' | 'slow' | 'connected' | 'reconnecting' | 'disconnected'; error?: string };
+export type RemoteStatus = { state: 'connecting' | 'slow' | 'connected' | 'reconnecting' | 'disconnected'; manual?: boolean; error?: string };
 export function useRemoteWorkspace(project: Project | null): RemoteStatus & { retry: () => void } {
   const [retryToken, setRetryToken] = useState(0);
   const retry = useCallback(() => setRetryToken(value => value + 1), []);
@@ -36,7 +36,7 @@ export function useRemoteWorkspace(project: Project | null): RemoteStatus & { re
                 if (!frame.startsWith('data: ') || abort.signal.aborted) continue;
                 const event = JSON.parse(frame.slice(6));
                 attempts = 0;
-                if (event.type === 'status') setStatus({ state: event.state, error: event.error });
+                if (event.type === 'status') setStatus({ state: event.state, manual: event.manual === true, error: event.error });
                 if (event.type === 'files') window.dispatchEvent(new CustomEvent(REMOTE_FILES_CHANGED, { detail: { projectName: name, revision: event.revision } }));
               }
             }
