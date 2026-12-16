@@ -108,9 +108,11 @@ router.get('/projects/:project/events', async (req, res) => {
 router.get('/connections/:id/browse', route(async (req, res) => {
   const { workspace, home } = await filesystem(req.params.id);
   const path = (await workspace.call('fs.realpath', { path: resolvePath(req.query.path ?? '', home) })).path;
-  const entries = await workspace.list(path);
+  const offset = Number(req.query.offset ?? 0);
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid directory offset.');
+  const { entries, nextOffset } = await workspace.call('fs.list', { path, offset, limit: 500 });
   entries.sort((a, b) => Number(b.type === 'directory') - Number(a.type === 'directory') || a.name.localeCompare(b.name, undefined, { numeric: true }));
-  res.json({ path, entries: entries.map(e => ({ ...e, path: posix.join(path, e.name) })) });
+  res.json({ path, nextOffset, entries: entries.map(e => ({ ...e, path: posix.join(path, e.name) })) });
 }));
 router.post('/connections/:id/folders', route(async (req, res) => {
   const { workspace, home } = await filesystem(req.params.id);

@@ -298,9 +298,13 @@ export class CheckpointStore {
       // Explicit file edits and restore validation still use captureFile.
       type Entry = { path: string; size: number; mode: number; mtimeMs: number; stamp: string;
         version?: string; data?: string; unstable?: boolean };
-      const result = await this.remote.call<{ entries: Entry[] }>("fs.checkpoint", {
+      const result = await this.remote.call<{ entries: Entry[] } | { limited: true }>("fs.checkpoint", {
         known: this.knownRemoteObjects,
       }, { signal });
+      if ("limited" in result) {
+        return { version: 1, id: randomUUID(), sessionId, turnId, workspace: this.workspace, createdAt: new Date().toISOString(),
+          phase, status: "incomplete", observationLimited: true, files };
+      }
       const known = new Set<string>();
       for (const entry of result.entries) {
         signal?.throwIfAborted();
@@ -469,13 +473,18 @@ export class CheckpointStore {
     if (plan.mode !== "conversation" && plan.workspaceRevision !== undefined && plan.workspaceRevision !== await this.scopeRevision()) throw new CheckpointError("STALE_PLAN", "The project branch changed after the preview. Review it again.");
     const selected = selectedPaths ? new Set(await Promise.all(selectedPaths.map(relative => this.normalizeFilePath(relative)))) : undefined;
     const chosen = plan.mode === "conversation" ? [] : plan.files.filter(file => file.status === "ready" && (!selected || selected.has(file.path)));
+    // The remote restore only writes selected files. Save their exact preimages
+    // while checking them, even if a full project scan would exceed its budget.
+    const preimages: Record<string, FileVersion> = Object.create(null);
     for (const file of chosen) {
-      if (!sameOnDisk(await this.captureFile(file.path, false), file.expected) || (file.expectedRevision !== undefined && file.expectedRevision !== await this.revision(file.path))) throw new CheckpointError("STALE_PLAN", `${file.path} changed after the preview. Review it again.`);
+      const current = await this.captureFile(file.path, this.isRemote);
+      if (this.isRemote) preimages[file.path] = current;
+      if (!sameOnDisk(current, file.expected) || (file.expectedRevision !== undefined && file.expectedRevision !== await this.revision(file.path))) throw new CheckpointError("STALE_PLAN", `${file.path} changed after the preview. Review it again.`);
       if (file.target.kind === "file") await this.readObject(file.target.hash);
     }
     if (plan.mode !== "files" && !plan.contextHash) throw new CheckpointError("CONTEXT_UNAVAILABLE", "This checkpoint has no saved conversation context.");
-    const before: Checkpoint = plan.mode === "conversation"
-      ? { version: 1, id: randomUUID(), sessionId, turnId: "restore", workspace: this.workspace, createdAt: new Date().toISOString(), phase: "before_restore", status: "complete", files: {} }
+    const before: Checkpoint = this.isRemote || plan.mode === "conversation"
+      ? { version: 1, id: randomUUID(), sessionId, turnId: "restore", workspace: this.workspace, createdAt: new Date().toISOString(), phase: "before_restore", status: "complete", files: preimages }
       : await this.capture(sessionId, "restore", "before_restore");
     before.contextHash = plan.contextBeforeHash;
     await this.save(before);
@@ -598,6 +607,10 @@ export class CheckpointStore {
     after.beforeId = orphan.id; after.status = "incomplete";
     after.journalVersion = orphan.journalVersion;
     for (const command of records.filter(record => record.phase === "command" && record.beforeId === orphan.id && record.status === "incomplete")) {
+      if (command.observationLimited || after.observationLimited) {
+        await this.invalidateWorkspace();
+        continue;
+      }
       for (const change of await this.changes(command, after)) tracked.set(change.path, { ...change, uncertain: true });
     }
     after.changes = (await this.changes(orphan, after, tracked)).map(change => ({ ...change, ...(!tracked.get(change.path)?.after ? { uncertain: true } : {}) }));
@@ -675,8 +688,11 @@ type ActiveHistory = {
   pending: Map<string, EditRecord>; commands: Set<CommandFrame>; closing: boolean;
   status: "complete" | "incomplete"; releaseTurn: () => void; lastCheckpoint?: string;
   publishing: Promise<unknown>; unpin: () => void;
+  observationLimited?: boolean;
 };
+type CommandOptions = { background?: boolean; signal?: AbortSignal; onObservationLimit?: () => void };
 type CommandFrame = {
+  onObservationLimit?: () => void;
   signal?: AbortSignal;
   history: WorkspaceCheckpoints; active: ActiveHistory; owner: object; id: string;
   before: Checkpoint; revisions: Map<string, string>; baselines: Map<string, { before: FileVersion; revision: string }>;
@@ -773,11 +789,11 @@ export class WorkspaceCheckpoints {
   private merge(active: ActiveHistory, relative: string, edit: TrackedEdit): void {
     mergeTrackedEdit(active.tracked, relative, edit);
   }
-  async trackCommand(options: { background?: boolean; signal?: AbortSignal } = {}): Promise<() => Promise<void>> {
+  async trackCommand(options: CommandOptions = {}): Promise<() => Promise<void>> {
     const frame = await this.startCommand(options);
     return frame ? () => this.finishCommand(frame) : async () => {};
   }
-  private async startCommand(options: { background?: boolean; signal?: AbortSignal }): Promise<CommandFrame | undefined> {
+  private async startCommand(options: CommandOptions): Promise<CommandFrame | undefined> {
     const active = this.current();
     if (!active) return;
     const owner = operationContext.getStore()?.owner ?? {};
@@ -785,10 +801,19 @@ export class WorkspaceCheckpoints {
       label: options.background ? "等待后台写任务结束" : "等待项目命令执行完成" });
     const unpin = await active.store.pin();
     try {
-      const before = await active.store.capture(active.before.sessionId, active.before.turnId, "command", undefined, options.signal);
+      // Retry on the next turn, not once per command in a large project.
+      const before: Checkpoint = active.observationLimited
+        ? { ...active.before, id: randomUUID(), phase: "command", observationLimited: true, contextHash: undefined }
+        : await active.store.capture(active.before.sessionId, active.before.turnId, "command", undefined, options.signal);
+      if (before.observationLimited) {
+        active.observationLimited = true;
+        active.status = "incomplete";
+        options.onObservationLimit?.();
+      }
       before.beforeId = active.before.id;
       before.status = "incomplete";
       for (const relative of active.tracked.keys()) {
+        if (before.observationLimited) break;
         if (!scannedPath(relative) || (active.store.isRemote && active.tracked.get(relative)?.source === "file_tool" && before.files[relative]?.kind === "unprotected"))
           before.files[relative] = await active.store.captureFile(relative, true, options.signal);
       }
@@ -798,7 +823,7 @@ export class WorkspaceCheckpoints {
         revisions.set(relative, await active.store.revision(relative));
       }
       await active.store.save(before);
-      const frame: CommandFrame = { signal: active.store.isRemote ? options.signal : undefined, history: this, active, owner, id: before.id, before, revisions, baselines: new Map(), tracked: new Map(), parent: this.frame(), release, unpin, background: !!options.background, workspaceRevision: await active.store.scopeRevision() };
+      const frame: CommandFrame = { onObservationLimit: options.onObservationLimit, signal: active.store.isRemote ? options.signal : undefined, history: this, active, owner, id: before.id, before, revisions, baselines: new Map(), tracked: new Map(), parent: this.frame(), release, unpin, background: !!options.background, workspaceRevision: await active.store.scopeRevision() };
       active.commands.add(frame);
       return frame;
     } catch (error) { unpin(); release(); throw error; }
@@ -807,7 +832,18 @@ export class WorkspaceCheckpoints {
     return frame.finishing ??= (async () => {
       const active = frame.active;
       try {
-        const after = await active.store.capture(active.before.sessionId, active.before.turnId, "after", undefined, frame.signal);
+        const after = frame.before.observationLimited ? undefined
+          : await active.store.capture(active.before.sessionId, active.before.turnId, "after", undefined, frame.signal);
+        if (!after || after.observationLimited) {
+          // Retain the writer lease through exit, then break restore continuity.
+          // Never compare an incomplete scan against a complete baseline.
+          active.status = "incomplete";
+          active.observationLimited = true;
+          if (after) frame.onObservationLimit?.();
+          await active.store.invalidateWorkspace();
+          if (active.closing) await this.publish(active);
+          return;
+        }
         for (const relative of new Set([...active.tracked.keys(), ...frame.baselines.keys()])) {
           if (!scannedPath(relative) || (active.store.isRemote && active.tracked.get(relative)?.source === "file_tool" && after.files[relative]?.kind === "unprotected"))
             after.files[relative] = await active.store.captureFile(relative, true, frame.signal);

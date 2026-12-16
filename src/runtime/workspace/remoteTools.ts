@@ -143,6 +143,13 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
         if (disposed) throw new Error("Remote session resources were disposed.");
         checkRemoteCancellation(context.abortSignal);
         const owner = ownerFor(context);
+        let observationWarning = "";
+        const trackCommand = () => context.fileHistory?.trackCommand?.({
+          background: true, signal: context.abortSignal,
+          onObservationLimit: () => {
+            observationWarning = "\nRemote workspace exceeds the scan limit. Shell changes cannot be fully tracked or automatically restored.";
+          },
+        });
         if (input.command && classifyBashPermission(input.command).type === "deny") throw new PilotDeckToolRuntimeError("permission_denied", "Dangerous command denied.");
         switch (original.name) {
           case "read_file": {
@@ -202,7 +209,7 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
           case "bash": {
             // Observation failure does not end the remote process. Transfer the
             // lease to its ID so reconciliation can finish the checkpoint on exit.
-            const release = inspection(input.command) ? undefined : await context.fileHistory?.trackCommand?.({ background: true, signal: context.abortSignal });
+            const release = inspection(input.command) ? undefined : await trackCommand();
             let processId: string | undefined;
             starting++;
             try {
@@ -213,8 +220,8 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
               } });
               await settle(result.processId);
               if (context.abortSignal?.aborted) throw new PilotDeckToolRuntimeError("tool_aborted", "Remote command cancelled.", result);
-              if (result.exitCode !== 0) throw new PilotDeckToolRuntimeError("tool_execution_failed", `Remote command exited with code ${result.exitCode}.\n${result.stderr || result.stdout}`, { command: input.command, ...result });
-              return output(`exitCode=${result.exitCode}${result.truncated ? " output_truncated=true" : ""}\n${result.stdout}${result.stderr}`, result);
+              if (result.exitCode !== 0) throw new PilotDeckToolRuntimeError("tool_execution_failed", `Remote command exited with code ${result.exitCode}.\n${result.stderr || result.stdout}${observationWarning}`, { command: input.command, ...result });
+              return output(`exitCode=${result.exitCode}${result.truncated ? " output_truncated=true" : ""}\n${result.stdout}${result.stderr}${observationWarning}`, result);
             } catch (error) {
               if (!processId) await failedStart(error, owner, release, context.abortSignal);
               else if (String(error).includes("PROCESS_GONE:")) await settle(processId);
@@ -288,7 +295,7 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
             owners.add(owner);
             let id = input.terminal_id as string | undefined;
             if (!id) {
-              const release = input.lifecycle === "finite" ? await context.fileHistory?.trackCommand?.({ background: true, signal: context.abortSignal }) : undefined;
+              const release = input.lifecycle === "finite" ? await trackCommand() : undefined;
               starting++;
               try {
                 checkRemoteCancellation(context.abortSignal);
@@ -304,14 +311,14 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
               await workspace.close(owner, id);
               checkRemoteCancellation(context.abortSignal);
             }
-            if (!terminal) return output(`taskId=${id} status=running`, { taskId: id, status: "running" });
+            if (!terminal) return output(`taskId=${id} status=running${observationWarning}`, { taskId: id, status: "running" });
             const cancel = () => { void workspace.close(owner, id!).catch(() => {}); }; context.abortSignal?.addEventListener("abort", cancel, { once: true });
             if (context.abortSignal?.aborted) cancel();
             try {
               const result = await processRead(owner, id, input.wait_ms ?? 1000, input.offset, context.abortSignal);
               const data = { terminal_id: id, status: result.status, exitCode: result.exitCode, output: result.text,
                 nextOffset: result.nextOffset, hasMore: result.stdout.hasMore || result.stderr.hasMore, truncated: result.stdout.truncated || result.stderr.truncated };
-              return output(`terminal_id=${id} status=${result.status} nextOffset=${data.nextOffset}\n${result.text}`, data);
+              return output(`terminal_id=${id} status=${result.status} nextOffset=${data.nextOffset}\n${result.text}${observationWarning}`, data);
             } finally { context.abortSignal?.removeEventListener("abort", cancel); }
           }
         }

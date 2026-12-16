@@ -27,7 +27,7 @@ export type PilotDeckToolFileHistorySink = {
   trackEdit(filePath: string, messageId: string, options?: { allowUnprotected?: boolean }): Promise<void>;
   recordEdit?(filePath: string, messageId: string, writtenContent?: string): Promise<void>;
   /** Capture an execution through completion, including failed or background commands. */
-  trackCommand?(options?: { background?: boolean; signal?: AbortSignal }): Promise<() => Promise<void>>;
+  trackCommand?(options?: { background?: boolean; signal?: AbortSignal; onObservationLimit?: () => void }): Promise<() => Promise<void>>;
   runEdit?<T>(filePath: string, task: () => Promise<T>, signal?: AbortSignal): Promise<T>;
   runCommand?<T>(task: () => Promise<T>, options?: { signal?: AbortSignal }): Promise<T>;
   readVersion?(filePath: string): Promise<string | undefined>;

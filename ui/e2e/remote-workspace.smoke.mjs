@@ -89,7 +89,12 @@ try {
     await expect(tasks.getByText('PID 113')).toBeVisible();
     await expect(tasks.getByText(language === 'en' ? 'Failed (17)' : '失败 (17)')).toBeVisible();
     await page.keyboard.press('Escape');
+    const paused = page.getByText(language === 'en' ? 'Auto-refresh paused' : '自动刷新已暂停', { exact: true });
+    await page.evaluate(() => window.remoteEvents({ type: 'status', state: 'connected', manual: true }));
+    await expect(paused).toBeVisible();
+    await expect(page.getByRole('button', { name: language === 'en' ? 'Retry connection' : '重试连接' })).toHaveCount(0);
     await page.evaluate(() => window.remoteEvents({ type: 'status', state: 'slow' }));
+    await expect(paused).toHaveCount(0);
     await expect(page.getByText(language === 'en' ? 'Slow response' : '响应缓慢', { exact: true })).toBeVisible();
     await page.evaluate(() => window.remoteEvents({ type: 'status', state: 'reconnecting', error: 'Synthetic connection loss' }));
     await expect(page.getByRole('button', { name: language === 'en' ? 'Retry connection' : '重试连接' })).toBeVisible();

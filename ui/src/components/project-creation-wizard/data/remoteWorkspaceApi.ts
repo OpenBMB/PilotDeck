@@ -16,9 +16,11 @@ export function remoteFolderSource(profile: SshProfile): FolderBrowserSource {
   const base = `/remote/connections/${encodeURIComponent(profile.id)}`;
   return {
     key: `ssh:${profile.id}`, label: profile.name,
-    async browse(path) {
-      const data = await remoteJson<{ path: string; entries: FolderSuggestion[] }>(await api.get(`${base}/browse?path=${encodeURIComponent(path)}`));
-      return { path: data.path, suggestions: data.entries };
+    async browse(path, offset) {
+      const page = offset === undefined ? '' : `&offset=${offset}`;
+      const data = await remoteJson<{ path: string; entries: FolderSuggestion[]; nextOffset?: number }>(
+        await api.get(`${base}/browse?path=${encodeURIComponent(path)}${page}`));
+      return { path: data.path, suggestions: data.entries, nextOffset: data.nextOffset };
     },
     async createFolder(path) {
       const split = path.lastIndexOf('/');
