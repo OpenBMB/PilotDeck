@@ -53,12 +53,12 @@ export default function RemoteWorkspaceControls({ project }: { project: Project 
         setError('');
         setView('connection');
       }}
-      className="file-entry">
+      className="flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800">
       {pending ? <Loader2 size={13} className="animate-spin" aria-hidden /> :
         <span className={`h-1.5 w-1.5 rounded-full ${state === 'connected' ? 'bg-emerald-500' : 'bg-amber-500'}`} />}
       <span aria-live="polite">{t(`remoteWorkspace.${state}`)}</span>
       {status.manual && <CircleAlert size={13} className="text-amber-600" aria-label={t('remoteWorkspace.manual')} />}
-      <ChevronDown size={14} strokeWidth={1.75} aria-hidden />
+      <ChevronDown size={13} aria-hidden />
     </button>
     {view && createPortal(
       <div role="dialog" ref={panelRef} style={style} tabIndex={-1}
