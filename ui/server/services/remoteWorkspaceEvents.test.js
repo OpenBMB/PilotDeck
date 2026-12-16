@@ -97,6 +97,24 @@ it('waits for a Worker reply before showing connected and exposes delayed replie
   } finally { stop(); vi.useRealTimers(); }
 });
 
+it('refreshes once when a new subtree forces an active watch into manual mode', async () => {
+  vi.useFakeTimers();
+  const workspace = {
+    connection: { retain: () => vi.fn(), connect: async () => ({ epoch: 'a' }) },
+    call: vi.fn().mockResolvedValueOnce({ cursor: 'a:1', changed: true })
+      .mockResolvedValueOnce({ manual: true }).mockResolvedValue({ type: 'directory' }),
+  };
+  const events = [];
+  const stop = observeRemoteProject('/growing', '/home/test', e => events.push(e), () => workspace);
+  try {
+    await vi.advanceTimersByTimeAsync(300);
+    expect(events.slice(-2).map(e => e.type)).toEqual(['status', 'files']);
+    expect(events.at(-2).manual).toBe(true);
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(events.filter(e => e.type === 'files')).toHaveLength(2);
+  } finally { stop(); vi.useRealTimers(); }
+});
+
 it('keeps an oversized project online without repeating scans and detects subsequent disconnects', async () => {
   vi.useFakeTimers();
   let online = true;

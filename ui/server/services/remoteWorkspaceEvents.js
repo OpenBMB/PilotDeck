@@ -57,7 +57,10 @@ export function observeRemoteProject(projectKey, home, send, resolveWorkspace = 
               if (monitor.abort.signal.aborted) break;
               if (root.type !== 'directory') throw new Error('Remote project is unavailable.');
               emit({ type: 'status', state: 'connected', manual: true });
-              if (attempts) emit({ type: 'files', revision: cursor });
+              // A newly added subtree can exceed the watch budget. Invalidate
+              // the last automatic listing once, without repeating scans on probes.
+              if (attempts || cursor) emit({ type: 'files', revision: cursor });
+              cursor = '';
               attempts = 0;
               await delay(15000, undefined, { signal: monitor.abort.signal });
               continue;
