@@ -54,13 +54,17 @@ async function atomicJson(path: string, data: unknown) {
   await writeFile(temporary, JSON.stringify(data, null, 2) + "\n", { mode: 0o600, flag: "wx" });
   await rename(temporary, path);
 }
-export async function saveConnection(pilotHome: string, input: Omit<RemoteConnectionProfile, "id"> & { id?: string }) {
+export async function saveConnection(pilotHome: string, input: Omit<RemoteConnectionProfile, "id"> & { id?: string }, sessionRevision?: string) {
   const profile = validateConnection({ ...input, id: input.id ?? randomUUID() });
+  if (sessionRevision) profile.sessionRevision = sessionRevision;
   const dir = join(pilotHome, "remote", "connections"); await mkdir(dir, { recursive: true, mode: 0o700 });
   await atomicJson(join(dir, `${profile.id}.json`), profile); return profile;
 }
 export function readConnection(pilotHome: string, id: string): RemoteConnectionProfile {
-  return validateConnection(JSON.parse(readFileSync(join(pilotHome, "remote", "connections", `${validId(id)}.json`), "utf8")));
+  const stored = JSON.parse(readFileSync(join(pilotHome, "remote", "connections", `${validId(id)}.json`), "utf8"));
+  const profile = validateConnection(stored);
+  if (typeof stored.sessionRevision === "string") profile.sessionRevision = stored.sessionRevision;
+  return profile;
 }
 export async function listConnections(pilotHome: string) {
   const dir = join(pilotHome, "remote", "connections");

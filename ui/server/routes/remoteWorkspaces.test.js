@@ -1,9 +1,14 @@
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ list: vi.fn(), read: vi.fn(), stat: vi.fn(), mkdir: vi.fn(), call: vi.fn() }));
+const mocks = vi.hoisted(() => ({ release: vi.fn(), reconnect: vi.fn(), project: vi.fn(), list: vi.fn(), read: vi.fn(), stat: vi.fn(), mkdir: vi.fn(), call: vi.fn() }));
 vi.mock('../../../src/runtime/workspace/SshWorkspace.js', () => ({
-  connectionFor: () => ({ connect: async () => ({ home: '/home/test' }) }),
+  reconnectProject: mocks.reconnect,
+  connectionFor: () => ({ retain: () => mocks.release, connect: async () => ({ home: '/home/test' }) }),
   SshWorkspace: class { constructor() { Object.assign(this, mocks); } },
+}));
+vi.mock('../services/projectRegistration.js', () => ({ resolveRegisteredProject: async () => '/registered' }));
+vi.mock('../../../src/runtime/workspace/registry.js', async importOriginal => ({
+  ...await importOriginal(), readRemoteProject: mocks.project,
 }));
 vi.mock('../projects.js', () => ({ addProjectManually: vi.fn() }));
 import router from './remoteWorkspaces.js';
@@ -19,6 +24,33 @@ beforeEach(() => {
   mocks.read.mockResolvedValue({ bytes: Buffer.from('<script>inert text</script>') });
 });
 afterEach(async () => { for (const server of servers.splice(0)) { server.closeAllConnections(); await new Promise(r => server.close(r)); } vi.clearAllMocks(); });
+describe('SSH project connection actions', () => {
+  it('probes the registered root and opens a replacement only on explicit reconnect', async () => {
+    const base = new URL('/projects/demo/', await fixture());
+    mocks.project.mockReturnValue({ location: { connectionId: 'host', rootPath: '/srv/project' } });
+    mocks.stat.mockResolvedValue({ type: 'directory' });
+    const check = await fetch(new URL('check', base), { method: 'POST' });
+    expect(await check.json()).toEqual({ elapsedMs: expect.any(Number) });
+    expect(mocks.stat).toHaveBeenCalledWith('.', expect.any(AbortSignal));
+    expect(mocks.reconnect).not.toHaveBeenCalled();
+    const reconnect = await fetch(new URL('reconnect', base), {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ connectionId: 'ignored', rootPath: '/ignored' }),
+    });
+    expect(reconnect.ok).toBe(true);
+    expect(mocks.reconnect).toHaveBeenCalledWith(expect.any(String), 'host', '/srv/project');
+  });
+
+  it('rejects unavailable roots and local projects before reconnecting', async () => {
+    const base = new URL('/projects/demo/', await fixture());
+    mocks.project.mockReturnValueOnce({ location: { connectionId: 'host', rootPath: '/srv/project' } })
+      .mockReturnValueOnce(undefined);
+    expect((await fetch(new URL('check', base), { method: 'POST' })).status).toBe(400);
+    expect((await fetch(new URL('reconnect', base), { method: 'POST' })).status).toBe(400);
+    expect(mocks.reconnect).not.toHaveBeenCalled();
+  });
+});
+
 describe('remote folder picker API', () => {
   it('returns files and directories in one listing, with the canonical directory', async () => {
     const url = await fixture();
@@ -26,6 +58,8 @@ describe('remote folder picker API', () => {
       entries: [{ name: 'a.md', type: 'file' }, { name: 'z-dir', type: 'directory' }], nextOffset: 500,
     });
     const result = await (await fetch(url + '/browse?path=~/project')).json();
+    expect(mocks.release).toHaveBeenCalledOnce();
+    expect(mocks.release.mock.invocationCallOrder[0]).toBeGreaterThan(mocks.call.mock.invocationCallOrder[1]);
     expect(mocks.call).toHaveBeenCalledWith('fs.realpath', { path: '/home/test/project' });
     expect(mocks.call).toHaveBeenCalledWith('fs.list', { path: '/srv/canonical', offset: 0, limit: 500 });
     expect(result).toEqual({ path: '/srv/canonical', nextOffset: 500, entries: [{ name: 'z-dir', type: 'directory', path: '/srv/canonical/z-dir' }, { name: 'a.md', type: 'file', path: '/srv/canonical/a.md' }] });
@@ -54,6 +88,37 @@ describe('remote folder picker API', () => {
     const url = await fixture(); mocks.stat.mockResolvedValue({ type: 'directory' });
     const create = name => fetch(url + '/folders', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ parentPath: '/srv', name }) });
     expect((await create('../escape')).status).toBe(400); expect(mocks.mkdir).not.toHaveBeenCalled();
+    expect(mocks.release).toHaveBeenCalledOnce();
     expect((await create('new folder')).status).toBe(200); expect(mocks.mkdir).toHaveBeenCalledWith('/srv/new folder');
   });
+});
+
+it('switches a shared watch immediately after reconnect even with a pending long poll', async () => {
+  const { observeRemoteProject } = await import('../services/remoteWorkspaceEvents.js');
+  const { resolvePilotHome } = await import('../utils/pilotPaths.js');
+  const base = new URL('/projects/demo/', await fixture());
+  const location = { connectionId: 'host', rootPath: '/srv/project' };
+  mocks.project.mockReturnValue({ location });
+  const release = vi.fn();
+  const old = {
+    location, connection: { retain: () => release, connect: async () => ({ epoch: 'first' }) },
+    call: vi.fn((_method, _params, { signal }) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    })),
+  };
+  const next = {
+    location, connection: { retain: () => vi.fn(), connect: async () => ({ epoch: 'next' }) },
+    call: vi.fn(async () => ({ cursor: 'new:1', changed: true })),
+  };
+  let current = old;
+  mocks.reconnect.mockImplementationOnce(async () => { current = next; });
+  const first = [], second = [];
+  const observe = events => observeRemoteProject('/registered', resolvePilotHome(process.env), e => events.push(e), () => current);
+  const stop = observe(first), stopSecond = observe(second);
+  try {
+    await vi.waitFor(() => expect(old.call).toHaveBeenCalledOnce());
+    expect((await fetch(new URL('reconnect', base), { method: 'POST' })).ok).toBe(true);
+    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+    for (const events of [first, second]) expect(events).toContainEqual({ type: 'files', revision: 'new:1' });
+  } finally { stop(); stopSecond(); }
 });

@@ -969,17 +969,11 @@
     "manual": "自动刷新已暂停",
     "manualHint": "此目录无法启用文件监听。请手动刷新文件或打开更小的子目录。",
     "slow": "响应缓慢",
-    "tasks": "远程后台任务",
-    "noTasks": "暂无任务",
-    "running": "运行中",
-    "completed": "已完成",
-    "failed": "失败",
-    "taskHint": "仅显示本项目由 PilotDeck 启动且远端仍保留的后台任务。",
     "connecting": "正在连接",
     "connected": "已连接",
     "reconnecting": "正在重连",
     "disconnected": "已断开",
-    "ports": "端口",
+    "ports": "端口转发",
     "close": "关闭",
     "portHint": "将服务器端口转发到此电脑，仅允许本机访问。",
     "noPorts": "尚未转发端口",
@@ -992,6 +986,11 @@
     "browseFiles": "浏览远程文件",
     "exited": "终端已退出",
     "gone": "远端终端已不存在",
-    "retry": "重试连接"
+    "connection": "SSH 连接",
+    "back": "返回连接菜单",
+    "check": "刷新连接状态",
+    "reconnect": "重新连接",
+    "checked": "项目可访问 · {{ms}} 毫秒",
+    "reconnected": "已重新连接 · {{ms}} 毫秒"
   }
 }

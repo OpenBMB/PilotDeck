@@ -15,6 +15,8 @@ export async function handleRemoteProjectFiles(req, res, workspace, projectKey, 
     return result || '.';
   };
   const mutate = async operation => (await getPilotDeckGateway()).manageCheckpoints({ projectKey, sessionKey: "filesystem:user", action: "filesystem", fileOperation: operation });
+  // A download or preview can span several RPCs across a reconnect.
+  const release = workspace.connection.retain();
   try {
     const endpoint = req.path;
     if (endpoint.endsWith('/files/upload')) { req.projectRoot = projectKey; return next(); }
@@ -112,5 +114,5 @@ export async function handleRemoteProjectFiles(req, res, workspace, projectKey, 
     return res.status(501).json({ error: 'This file operation is not available for remote projects. No local operation was performed.' });
   } catch (error) {
     return res.status(/CONFLICT|changed|FILE_CHANGED/i.test(error.message) ? 409 : /No such file|os error 2\b/.test(error.message) ? 404 : 400).json({ error: error.message });
-  }
+  } finally { release(); }
 }

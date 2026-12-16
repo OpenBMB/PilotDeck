@@ -988,17 +988,11 @@
     "manual": "Auto-refresh paused",
     "manualHint": "File monitoring is unavailable for this folder. Refresh files manually or open a smaller folder.",
     "slow": "Slow response",
-    "tasks": "Remote background tasks",
-    "noTasks": "No tasks",
-    "running": "Running",
-    "completed": "Completed",
-    "failed": "Failed",
-    "taskHint": "Only background tasks started by PilotDeck for this project and retained by the Worker are shown.",
     "connecting": "Connecting",
     "connected": "Connected",
     "reconnecting": "Reconnecting",
     "disconnected": "Disconnected",
-    "ports": "Ports",
+    "ports": "Port forwarding",
     "close": "Close",
     "portHint": "Forward a server port to this computer. Only this computer can connect.",
     "noPorts": "No ports forwarded",
@@ -1011,6 +1005,11 @@
     "browseFiles": "Browse remote files",
     "exited": "Terminal exited",
     "gone": "Terminal no longer available",
-    "retry": "Retry connection"
+    "connection": "SSH connection",
+    "back": "Back to connection",
+    "check": "Refresh connection status",
+    "reconnect": "Reconnect",
+    "checked": "Project reachable · {{ms}} ms",
+    "reconnected": "Reconnected · {{ms}} ms"
   }
 }

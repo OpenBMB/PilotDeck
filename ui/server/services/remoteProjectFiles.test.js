@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import express from 'express';
+import { SshConnection } from '../../../src/runtime/workspace/SshWorkspace.js';
 import { handleRemoteProjectFiles } from './remoteProjectFiles.js';
 const { manage } = vi.hoisted(() => ({ manage: vi.fn(async () => ({ success: true, hash: 'new' })) }));
 vi.mock('../pilotdeck-bridge.js', () => ({ getPilotDeckGateway: async () => ({ manageCheckpoints: manage }) }));
@@ -8,6 +9,7 @@ afterEach(async () => { for (const server of servers.splice(0)) { server.closeAl
 async function fixture() {
   const files = new Map([['a.txt', Buffer.from('server bytes')]]);
   const workspace = {
+    connection: new SshConnection({ name: 'Fixture', id: '11111111-1111-4111-8111-111111111111', host: 'fixture.test' }),
     location: { rootPath: '/srv/project' },
     read: vi.fn(async path => { if (!files.has(path)) throw new Error('No such file or directory'); return { bytes: files.get(path), version: 'original' }; }),
     stat: vi.fn(async () => ({ type: 'file' })),
@@ -36,4 +38,22 @@ describe('remote project file routes', () => {
     expect(result.status).toBe(200);
     expect(manage).toHaveBeenCalledWith(expect.objectContaining({ projectKey: '/local/metadata', action: 'filesystem', fileOperation: expect.objectContaining({ path: 'a.txt', expectedHash: 'original' }) }));
   });
+});
+
+it('finishes a project download when reconnect retires its stream between the scan and read', async () => {
+  const { workspace, url } = await fixture();
+  const retired = vi.fn();
+  workspace.call.mockImplementationOnce(async () => {
+    workspace.connection.retire(retired);
+    return { entries: [{ path: 'a.txt', size: 12 }] };
+  });
+  workspace.read.mockImplementationOnce(async () => {
+    const release = workspace.connection.retain();
+    release();
+    return { bytes: Buffer.from('server bytes') };
+  });
+  const response = await fetch(url + '/download');
+  expect(response.status).toBe(200);
+  expect(response.headers.get('content-type')).toContain('application/zip');
+  expect(retired).toHaveBeenCalledOnce();
 });

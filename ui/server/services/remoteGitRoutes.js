@@ -10,10 +10,12 @@ import { getPilotDeckGateway } from '../pilotdeck-bridge.js';
 export async function remoteGitRoutes(req, res, next, { generateCommitMessage } = {}) {
   const project = req.body?.project ?? req.query.project;
   if (typeof project !== 'string') return next();
+  let release;
   try {
     const projectKey = await resolveRegisteredProject(project, resolvePilotHome(process.env));
     const workspace = remoteWorkspaceFor(projectKey, resolvePilotHome(process.env));
     if (!workspace) return next();
+    release = workspace.connection.retain();
     const git = args => remoteGit(workspace, args);
     const file = () => {
       const input = req.query.file ?? req.body?.file;
@@ -85,4 +87,5 @@ export async function remoteGitRoutes(req, res, next, { generateCommitMessage } 
     }
     return res.status(501).json({ error: 'This Git view is not available for remote projects.' });
   } catch (error) { return res.status(400).json({ error: error.message }); }
+  finally { release?.(); }
 }
