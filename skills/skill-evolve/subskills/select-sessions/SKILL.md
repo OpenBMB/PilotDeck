@@ -5,7 +5,7 @@ description: Automatically rank and select past conversations with high skill ev
 
 # Select Sessions
 
-Select 1 to 5 high-value conversation sessions for skill evolution. If the user already provided specific session IDs or queries, honor them first. Otherwise, run automatic value scoring.
+Select 1 to 5 high-value conversation sessions for skill evolution. If the user already provided specific session IDs or queries, or instructed to use all sessions in `CODEX_SESSIONS_ROOT`, honor that first. Otherwise, run automatic value scoring.
 
 ## 1. List Available Sessions
 
@@ -27,7 +27,7 @@ node "$SESSIONS" read <sessionId> --tool-chars 2000
 
 Score each session using these evidence-based rules:
 
-- **Explicit User Correction (+3 per occurrence, max +9)**: User redirected or corrected the assistant (e.g., "不要用...", "改用...", "应该检查..."). This is the highest-value signal for skill evolution.
+- **Explicit User Correction (+3 per occurrence, max +9)**: User redirected or corrected the assistant (e.g., "不要用...", "改用...", "应该检查..."). Highest-value signal for skill evolution.
 - **Task / Preference Recurrence (+3)**: The user states a durable workflow preference or the same recurring task type appears.
 - **Recoverable Input & Accepted Output (+2)**: The prompt input is concrete and the assistant's final response was accepted.
 - **Severe Context Loss / Unrecoverable Input (-3)**: Key files, clipboard contents, or image inputs are completely missing from the transcript, preventing reproducibility.
@@ -52,4 +52,4 @@ Write `<work>/candidates.md`:
 - Total Eligible: 2
 ```
 
-In interactive mode or when ambiguous, show the top candidates and ask for confirmation before proceeding. In automatic mode, pick the top 1 to 3 positive-scoring sessions.
+In interactive mode or when ambiguous, show the top candidates and ask for confirmation before proceeding. In automatic / headless mode, select all eligible positive-scoring sessions (up to 5, or all sessions in the isolated pool when requested).

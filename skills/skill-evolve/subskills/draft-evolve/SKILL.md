@@ -1,75 +1,71 @@
 ---
 name: skill-evolve-draft-evolve
-description: Author new skills or perform targeted evolution on existing skills conditioned on the student capability profile and deterministic attribution decisions, enforcing step-level verification contracts and de-pollution rules.
+description: Author new skills or perform targeted single-part evolution conditioned on the student profile and deterministic attribution decisions, enforcing prefix-grounded triggers, action-first anti-paralysis rules, and bidirectional recall+adherence test cases.
 ---
 
 # Draft & Evolve Skill
 
-Read `<work>/decision.md`, `<work>/evidence/<slug>.md`, `<work>/student-profile.md`, and the current content of target skills.
+Read `<work>/decision.md`, `<work>/evidence/<slug>.md`, `<work>/student-profile.md`, and the current content of any target skill.
 
-Produce or update skill candidates in `<work>/<slug>/v{k}/SKILL.md` along with test cases in `<work>/<slug>/cases.md`.
+Produce or update skill candidates in `<work>/<slug>/v{k}/SKILL.md` along with test cases in `<work>/<slug>/cases.md`. When creating multiple small draft or fixture files, batch them in parallel tool calls or a single shell command.
 
 ## 1. Golden Rules for Drafting & Evolving
 
-1. **Condition on Student Profile**: Read `<work>/student-profile.md` FIRST. Ensure every step and check respects the student model's verified limits.
-2. **De-Pollution & Generalization**:
-   - Strip all session-specific strings, specific file names, project IDs, commit hashes, or private URLs.
-   - Replace specifics with generic placeholders (e.g. `<REPO_ROOT>`, `<CONFIG_FILE>`, `<PORT>`).
-   - Extract the transferable procedure, not the verbatim answer to a specific problem.
-3. **Four-Part Step Contract**:
-   Every operational step in `Steps` must follow the formula:
-   > **"When `<observable condition>`, do `<action>`; verify `<signal>`; if it fails, `<fallback>`."**
-4. **Step Budget**: Restrict skills to 3 to 7 high-signal steps. Avoid bloated monologues.
+1. **Condition on Student Profile**: Read `<work>/student-profile.md` FIRST. Ensure triggers are recognizable and steps are executable by this model.
+2. **Prefix-Grounded Observable Triggers (Anti-Hindsight)**:
+   - Frontmatter `name` and `description` MUST each be a single line (PilotDeck ignores multi-line YAML).
+   - `description` MUST name **concrete entry-state signals visible BEFORE step $t^*$** (e.g., code/interface shapes, config/CLI patterns, concrete error symptoms, or concrete user request verbs) followed by a narrow negative exclusion (`Do not use for...`).
+   - **NEVER** put post-hoc root causes, outcomes from after $t^*$, or abstract architectural jargon invisible at task entry into `description` or `When to use`.
+3. **De-Pollution & Generalization**:
+   - Strip all session-specific strings, repo/file names, project IDs, commit hashes, thresholds, or answer fragments.
+   - Replace specifics with generic placeholders (`<REPO_ROOT>`, `<CONFIG_FILE>`, `<ENTRY_FN>`).
+4. **Four-Part Step Contract & Step Budget**:
+   - Restrict `Steps` to 3–7 high-signal steps (typically 150–350 words total body).
+   - Every operational step follows: **"When `<observable condition>`, do `<action>`; verify `<signal>`; if it fails, `<fallback>`."**
+5. **Action-First Anti-Paralysis Rule**:
+   - **NEVER** write a rule that tells the agent to stop at zero edits merely because an external layer, host repo, or sibling service is absent from the current workspace.
+   - When local editable code and local tests exist for an actionable request, always instruct the agent to implement the smallest viable local change, run local verification, and record external-layer boundaries as a follow-up note.
 
 ---
 
 ## 2. Execution by Action Type
 
-### Action A: `NEW` (Drafting New Skill)
-Write `<work>/<slug>/v1/SKILL.md`:
-- **Frontmatter**: Single-line `name` and single-line `description` (PilotDeck ignores multi-line YAML frontmatter).
-- **When to use**: State the **observable entry state** (what the agent sees in files, stdout, or env). Never use time markers ("at the start of a task") or arbitrary task names.
-- **Steps**: 3-7 operational steps following the Four-Part Step Contract.
-- **Do not use when**: Explicit negative triggers and boundary indicators.
+### Action A: `NEW`
+Write `<work>/<slug>/v1/SKILL.md` with single-line `name` + `description`, `## When to use`, `## Steps` (3–7 four-part steps), `## Do not use when`, and `## Minimum verification`.
 
 ### Action B: `REVISE_TRIGGER` (Trigger Evolution Only)
 The skill was needed but **not opened before $t^*$**:
-- **FREEZE THE BODY**: Do not alter `Steps` or `Do not use when`.
+- **FREEZE THE BODY**: Do NOT alter `Steps` or `Do not use when`.
 - **Rewrite `description` and `When to use`**:
-  - Incorporate the exact observable symptoms and error signatures from `<work>/evidence/<slug>.md`.
-  - **Surrounding Catalog Distinctness Check**: Read descriptions of neighboring skills in `<available-skills>`. Ensure the new description is cleanly distinguishable from existing skills and will not cause false-positive triggering.
+  - Ground ONLY in `Prefix Steps Before t*` and `Observable Entry State` from `<work>/evidence/<slug>.md` (use post-hoc diagnosis only to understand why it was missed, never as trigger wording).
+  - Check surrounding descriptions in `<available-skills>` to keep the catalog line distinguishable.
 
 ### Action C: `REVISE_BODY` (Body / Content Evolution Only)
-The skill was **opened before $t^*$, but the agent failed or required user correction**:
-- **FREEZE THE TRIGGER**: Do not alter `description` or `When to use`.
+The skill was **opened before $t^*$ but failed, regressed, or caused zero-edit paralysis**:
+- **FREEZE THE TRIGGER**: Do NOT alter `description` or `When to use`.
 - **Rewrite `Steps` and/or `Do not use when`**:
-  - Focus specifically on the step where $t^*$ occurred.
-  - Decompose failing actions into smaller, verifiable units.
-  - Add explicit verification signals and fallback branches.
-  - Incorporate user corrections as explicit operational rules with rationale.
+  - Focus on the step where $t^*$ occurred; decompose coarse steps; remove paralyzing stop-without-editing clauses; compress instead of appending.
 
-### Action D: Both Trigger & Body Revised
-If both aspects must be updated:
-- Follow the **Body First, Trigger Second** ordering rule:
-  1. Revise and solidify the body (`Steps`) first.
-  2. Then write the trigger description (`When to use`) matching the solidified body.
-
-### Action E: `MERGE_DEDUP` (Incremental Preference Merging)
-- Copy the target skill to `<work>/<slug>/v1/SKILL.md`.
-- Inline the new user preference or edge-case handling into the existing relevant step or as a new sub-clause.
-- Keep the overall structure unified without creating a duplicate skill.
+### Action D: `MERGE_DEDUP`
+Copy the target skill to `<work>/<slug>/v1/SKILL.md`, inline the new rule/edge-case cleanly without duplicating existing steps, and keep `description` bounded.
 
 ---
 
-## 3. Generate Test Cases
+## 3. Generate Bidirectional Test Cases (`<work>/<slug>/cases.md`)
 
-For each drafted or evolved skill, write `<work>/<slug>/cases.md`:
-- Extract 1 to 2 reproducible cases directly from the positive/negative trajectories in `evidence/<slug>.md`.
-- Provide:
-  - **Case ID**: `case-1`, `case-2`
-  - **Request**: Verbatim user goal or prompt.
-  - **Input**: Self-contained inline text or path to `<work>/<slug>/inputs/<case>.md`.
-  - **Acceptance Criteria**:
-    - Criterion 1: Directly validates that the previous user correction is respected.
-    - Criterion 2: Confirms the four-part step contract is adhered to.
-    - Criterion 3: Confirms zero leakage of specific session details.
+For every drafted or evolved skill, write `<work>/<slug>/cases.md` with **two mandatory sections**:
+
+### A. Catalog Routing Cases (for Phase A Recall & Precision)
+Entry-state prompts/observations ONLY — de-polluted, renamed entities, NO skill name or rule hints:
+- **Positive Recall (`pos-1`, `pos-2`, optionally `pos-3`)**: Realistic requests or mid-task observations of this exact stage class where the agent MUST open `<slug>`.
+- **Negative Exclusion (`neg-1`, `neg-2`, optionally `neg-3`)**: 1–2 ordinary unrelated coding/debugging/doc requests + 1 near-miss boundary request matching `Do not use when`, where the agent MUST NOT open `<slug>`.
+
+### B. Sandbox Execution Cases (for Phase B Natural-First Adherence)
+1–2 reproducible cases:
+- **Case ID**: `exec-1` (and optionally `exec-2`).
+- **Execution Mode**: For any coding, debugging, refactoring, or contract skill, specify a **minimal disposable workspace fixture** (1–3 small files + fast `<2s` local fail-before-fix test) under `<work>/sandbox/<slug>/<case-id>/`.
+- **Request**: Realistic, anti-spoilered user prompt (do NOT name the skill or spell out the hidden defect/rule).
+- **Acceptance Criteria**:
+  1. Natural skill opening observed in tool trace (`read_skill` / `SKILL.md` read).
+  2. Executable local test flips from FAIL (pre-fix) to PASS (post-fix) with non-zero local edits on actionable code tasks and zero regressions.
+  3. Zero leakage of session-specific literals.

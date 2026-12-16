@@ -1,59 +1,30 @@
 ---
 name: skill-evolve-install-skill
-description: Safely install evaluated skills into user or project skill libraries with automated backups, diff confirmations, and install receipts.
+description: Safely install evaluated skills into user or project skill libraries with automated backups, byte-for-byte verification, and auditable install receipts.
 ---
 
 # Install Skill
 
-Read the approved skill candidates from `<work>/<slug>/v{k}/SKILL.md`, `<work>/decision.md`, and evaluation reports from `<work>/<slug>/eval-report.md`.
+Read `<work>/decision.md`, `<work>/<slug>/eval-report.md`, and the approved `<work>/<slug>/v{k}/SKILL.md` files.
 
-Install the finalized skills cleanly into the appropriate PilotDeck skill directory.
+## 1. Strict Install Gate
 
-## 1. Installation Target Resolution
+Install ONLY candidates whose `eval-report.md` recorded **`Final Status: PASSED`** (passing BOTH Phase A Recall/Precision AND Phase B Adherence with zero-edit paralysis check passed and zero leakage). Skip any `REJECTED` candidate and record the rejection reason in `<work>/install-report.md`. Installing 0 skills is valid if no candidate cleared the gate.
 
-Allow the user to choose between:
-- **Global User Skills (Default)**: `${PILOT_HOME:-~/.pilotdeck}/skills/<slug>/SKILL.md` (active across all projects).
-- **Project-Specific Skills**: `<project_root>/.pilotdeck/skills/<slug>/SKILL.md` (active only in the current project).
+## 2. Installation Target Resolution
 
-Built-in skills in PilotDeck are read-only. An override to a built-in skill is always installed at the user level with the exact same slug.
+- **Headless Auto / Isolated Experiment Mode**: Install to `<project_root>/.pilotdeck/skills/<slug>/SKILL.md`.
+- **Interactive Mode**: Let the user choose between `${PILOT_HOME:-~/.pilotdeck}/skills/<slug>/SKILL.md` (user-level default) and `<project_root>/.pilotdeck/skills/<slug>/SKILL.md` (project-level). Built-in skills are read-only; overrides always go to user level.
 
-## 2. Backup Guarantee
+## 3. Backup & Byte-for-Byte Verification
 
-Before modifying, replacing, or merging into any existing installed skill:
-1. Create directory `<work>/backup/<slug>/`.
-2. Copy the current version of the existing `SKILL.md` to:
-   `<work>/backup/<slug>/SKILL.md.bak_<timestamp>`
+Before modifying, replacing, merging, or deleting any existing installed skill:
+1. Create `<work>/backup/<slug>/`.
+2. Copy the current `SKILL.md` to `<work>/backup/<slug>/SKILL.md`.
+3. After writing the approved `v{k}/SKILL.md`, verify byte-for-byte equality (`cmp`) between the evaluated file and the installed file.
 
-Never overwrite an existing skill without an explicit backup.
+## 4. Install Receipt & Clean Stop
 
-## 3. Installation Execution
+Write `<work>/install-report.md` listing installed/updated/deprecated/rejected skills, target paths, backup paths, Phase A/B pass rates, and `status: complete` (or `status: skipped` if 0 skills installed). Update `<work>/run.md` to `status: complete`.
 
-- **For `NEW` skills**:
-  Create the target directory and write `SKILL.md`.
-- **For `REVISE_TRIGGER` / `REVISE_BODY` / `MERGE_DEDUP`**:
-  Apply the evaluated version directly to the target path.
-
-## 4. Install Receipt & Reporting
-
-Write `<work>/install-report.md`:
-
-```markdown
-# Installation Report
-
-## Completed Actions
-- **`git-conflict-resolution`**:
-  - Type: `NEW`
-  - Target: `~/.pilotdeck/skills/git-conflict-resolution/SKILL.md`
-  - Backup: None
-  - Status: Installed
-- **`python-venv`**:
-  - Type: `REVISE_TRIGGER`
-  - Target: `~/.pilotdeck/skills/python-venv/SKILL.md`
-  - Backup: `<work>/backup/python-venv/SKILL.md.bak_20261209_164000`
-  - Status: Updated
-
-## Notice to User
-The newly evolved skills and triggers will take effect starting from the next conversation turn.
-```
-
-Present a concise summary table of installed skills and backup paths to the user.
+In headless auto / offline experiments, **stop immediately** after writing `<work>/install-report.md` — do NOT launch extra post-install reuse subagent loops, because the outer benchmark suite runs independent held-out evaluation.
