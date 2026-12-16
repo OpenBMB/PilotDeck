@@ -1,7 +1,7 @@
 import express from 'express';
 import { posix } from 'node:path';
 import { listConnections, saveConnection, readConnection, readRemoteProject, validateConnection, connectionTransportKey, connectionProjects, deleteConnection, ConnectionInUseError, withConnectionMutation, registerRemoteProject } from '../../../src/runtime/workspace/registry.js';
-import { connectionFor, disposeConnections, SshConnection, SshWorkspace } from '../../../src/runtime/workspace/SshWorkspace.js';
+import { connectionFor, disposeConnections, reconnectProject, SshConnection, SshWorkspace } from '../../../src/runtime/workspace/SshWorkspace.js';
 import { resolvePilotHome } from '../utils/pilotPaths.js';
 import { addProjectManually } from '../projects.js';
 import { PortForwards } from '../../../src/runtime/workspace/PortForwards.js';
@@ -51,7 +51,7 @@ router.put('/connections/:id', route(async (req, res) => {
         }
       } finally { probe.dispose(); }
     }
-    return saveConnection(home, candidate);
+    return saveConnection(home, candidate, previous.sessionRevision);
   });
   connectionFor(home, id); // Retire idle old transports even if no new project operation follows.
   forwards().list(profile);
@@ -78,6 +78,23 @@ router.delete('/connections/:id/ports/:portId', route(async (req, res) => {
   readConnection(resolvePilotHome(process.env), req.params.id);
   forwards().remove(req.params.id, req.params.portId); res.json({ deleted: true });
 }));
+router.post('/projects/:project/:action(check|reconnect)', route(async (req, res) => {
+  const home = resolvePilotHome(process.env);
+  const root = await resolveRegisteredProject(req.params.project, home);
+  const project = readRemoteProject(root, home);
+  if (!project) throw new Error('This project is not on an SSH server.');
+  const { connectionId, rootPath } = project.location;
+  const started = performance.now();
+  if (req.params.action === 'reconnect') {
+    await reconnectProject(home, connectionId, rootPath);
+  } else {
+    const workspace = new SshWorkspace(connectionFor(home, connectionId), rootPath);
+    const info = await workspace.stat('.', AbortSignal.timeout(10_000));
+    if (info.type !== 'directory') throw new Error('Remote project is unavailable.');
+  }
+  res.json({ elapsedMs: Math.round(performance.now() - started) });
+}));
+
 router.get('/projects/:project/tasks', route(async (req, res) => {
   const home = resolvePilotHome(process.env);
   const root = await resolveRegisteredProject(req.params.project, home);

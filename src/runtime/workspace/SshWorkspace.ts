@@ -4,7 +4,7 @@ import { access, readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { dirname, join, resolve } from "node:path";
 import { awaitWithAbort } from "../abort.js";
-import { connectionTransportKey, readConnection, readRemoteProject, validateConnection } from "./registry.js";
+import { connectionTransportKey, readConnection, readRemoteProject, saveConnection, validateConnection, withConnectionMutation } from "./registry.js";
 import type { ProcessObservation, ProcessOutputObservation, RemoteConnectionProfile, WorkspaceEntry, WorkspaceFile, WorkspaceProvider } from "./types.js";
 
 type Hello = { protocol: number; epoch: string; platform: string; arch: string; home: string; capabilities: string[] };
@@ -303,8 +303,31 @@ export class SshWorkspace implements WorkspaceProvider {
   }
 }
 const connections = new Map<string, SshConnection>();
+// Web and Gateway live in separate processes. A successful reconnect changes
+// their session cache key, without changing the identity of port forwards.
+const sessionKey = (profile: RemoteConnectionProfile) => JSON.stringify([connectionTransportKey(profile), profile.sessionRevision]);
+const cacheKey = (home: string, profile: RemoteConnectionProfile) => JSON.stringify([resolve(home), profile.id, sessionKey(profile)]);
+
+export async function reconnectProject(pilotHome: string, id: string, rootPath: string): Promise<void> {
+  await withConnectionMutation(pilotHome, id, async () => {
+    const profile = { ...readConnection(pilotHome, id), sessionRevision: randomUUID() };
+    const next = new SshConnection(profile);
+    try {
+      const root = await new SshWorkspace(next, rootPath).stat(".", AbortSignal.timeout(30_000));
+      if (root.type !== "directory") throw new Error("Remote project is unavailable.");
+      await saveConnection(pilotHome, profile, profile.sessionRevision);
+    } catch (error) {
+      next.dispose();
+      throw error;
+    }
+    connections.set(cacheKey(pilotHome, profile), next);
+    // Retire obsolete streams only after their current owners release them.
+    connectionFor(pilotHome, id);
+  });
+}
+
 export function connectionFor(pilotHome: string, id: string): SshConnection {
-  const profile = readConnection(pilotHome, id); const key = JSON.stringify([resolve(pilotHome), id, connectionTransportKey(profile)]);
+  const profile = readConnection(pilotHome, id); const key = cacheKey(pilotHome, profile);
   let connection = connections.get(key); if (!connection) { connection = new SshConnection(profile); connections.set(key, connection); }
   connection.profile.name = profile.name;
   connection.cancelRetirement();
@@ -327,7 +350,7 @@ export function changedRemoteProjects(pilotHome: string, canRefresh: (projectKey
   for (const [projectKey, previous] of projectConnections) {
     if (previous.home !== resolve(pilotHome)) continue;
     let transport: string;
-    try { transport = connectionTransportKey(readConnection(pilotHome, previous.id)); }
+    try { transport = sessionKey(readConnection(pilotHome, previous.id)); }
     catch { transport = "missing"; }
     if (transport !== previous.transport && canRefresh(projectKey)) { previous.transport = transport; changed.push(projectKey); }
   }
@@ -337,6 +360,6 @@ export function remoteWorkspaceFor(projectKey: string, pilotHome: string): SshWo
   const project = readRemoteProject(projectKey, pilotHome);
   if (!project) return undefined;
   const connection = connectionFor(pilotHome, project.location.connectionId);
-  if (!projectConnections.has(projectKey)) projectConnections.set(projectKey, { home: resolve(pilotHome), id: project.location.connectionId, transport: connectionTransportKey(connection.profile) });
+  if (!projectConnections.has(projectKey)) projectConnections.set(projectKey, { home: resolve(pilotHome), id: project.location.connectionId, transport: sessionKey(connection.profile) });
   return new SshWorkspace(connection, project.location.rootPath);
 }

@@ -1,9 +1,14 @@
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ list: vi.fn(), read: vi.fn(), stat: vi.fn(), mkdir: vi.fn(), call: vi.fn() }));
+const mocks = vi.hoisted(() => ({ reconnect: vi.fn(), project: vi.fn(), list: vi.fn(), read: vi.fn(), stat: vi.fn(), mkdir: vi.fn(), call: vi.fn() }));
 vi.mock('../../../src/runtime/workspace/SshWorkspace.js', () => ({
+  reconnectProject: mocks.reconnect,
   connectionFor: () => ({ connect: async () => ({ home: '/home/test' }) }),
   SshWorkspace: class { constructor() { Object.assign(this, mocks); } },
+}));
+vi.mock('../services/projectRegistration.js', () => ({ resolveRegisteredProject: async () => '/registered' }));
+vi.mock('../../../src/runtime/workspace/registry.js', async importOriginal => ({
+  ...await importOriginal(), readRemoteProject: mocks.project,
 }));
 vi.mock('../projects.js', () => ({ addProjectManually: vi.fn() }));
 import router from './remoteWorkspaces.js';
@@ -19,6 +24,33 @@ beforeEach(() => {
   mocks.read.mockResolvedValue({ bytes: Buffer.from('<script>inert text</script>') });
 });
 afterEach(async () => { for (const server of servers.splice(0)) { server.closeAllConnections(); await new Promise(r => server.close(r)); } vi.clearAllMocks(); });
+describe('SSH project connection actions', () => {
+  it('probes the registered root and opens a replacement only on explicit reconnect', async () => {
+    const base = new URL('/projects/demo/', await fixture());
+    mocks.project.mockReturnValue({ location: { connectionId: 'host', rootPath: '/srv/project' } });
+    mocks.stat.mockResolvedValue({ type: 'directory' });
+    const check = await fetch(new URL('check', base), { method: 'POST' });
+    expect(await check.json()).toEqual({ elapsedMs: expect.any(Number) });
+    expect(mocks.stat).toHaveBeenCalledWith('.', expect.any(AbortSignal));
+    expect(mocks.reconnect).not.toHaveBeenCalled();
+    const reconnect = await fetch(new URL('reconnect', base), {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ connectionId: 'ignored', rootPath: '/ignored' }),
+    });
+    expect(reconnect.ok).toBe(true);
+    expect(mocks.reconnect).toHaveBeenCalledWith(expect.any(String), 'host', '/srv/project');
+  });
+
+  it('rejects unavailable roots and local projects before reconnecting', async () => {
+    const base = new URL('/projects/demo/', await fixture());
+    mocks.project.mockReturnValueOnce({ location: { connectionId: 'host', rootPath: '/srv/project' } })
+      .mockReturnValueOnce(undefined);
+    expect((await fetch(new URL('check', base), { method: 'POST' })).status).toBe(400);
+    expect((await fetch(new URL('reconnect', base), { method: 'POST' })).status).toBe(400);
+    expect(mocks.reconnect).not.toHaveBeenCalled();
+  });
+});
+
 describe('remote folder picker API', () => {
   it('returns files and directories in one listing, with the canonical directory', async () => {
     const url = await fixture();

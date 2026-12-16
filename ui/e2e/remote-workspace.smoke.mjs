@@ -39,8 +39,9 @@ try {
         { name: 'local-demo', displayName: 'Local demo', fullPath: '/fixture/local', executionHost: 'This computer', sessions: [] },
         { name: 'remote-demo', displayName: 'Remote demo', fullPath: '/fixture/metadata', location: { kind: 'ssh', connectionId: 'fixture-host', rootPath: '/srv/demo' }, executionHost: 'Development', remoteLabel: 'Development:/srv/demo', sessions: [] },
       ];
-      else if (p === '/api/remote/projects/remote-demo/tasks') {
-        body = { tasks: [{ id: 'test-job', pid: 113, startedAt: 1700000000000, exitCode: 17 }] };
+      else if (p === '/api/remote/projects/remote-demo/tasks') errors.push('Unexpected task polling');
+      else if (p === '/api/remote/projects/remote-demo/check' || p === '/api/remote/projects/remote-demo/reconnect') {
+        body = { elapsedMs: 12 };
       }
       else if (p.includes('/remote/connections/fixture-host/ports')) {
         if (request.method() === 'POST') { calls.push(request.postDataJSON()); ports = [{ id: 'forward', remotePort: 3000, localPort: 43123, state: 'connected' }]; body = ports[0]; }
@@ -67,12 +68,18 @@ try {
     await page.getByRole('menuitem', { name: language === 'en' ? 'Browse remote files' : '浏览远程文件' }).click();
     await expect(page.getByText('hello.txt', { exact: true }).first()).toBeVisible();
     expect(await page.evaluate(() => window.nativeOpenCalls)).toEqual([]);
-    await expect(page.getByRole('button', { name: language === 'en' ? 'Ports' : '端口', exact: true })).toBeVisible();
+    const connected = page.getByRole('button', { name: language === 'en' ? 'Connected' : '已连接', exact: true });
+    await expect(connected).toBeVisible();
     files = [...files, { name: 'server-created.txt', path: '/srv/demo/server-created.txt', type: 'file' }];
     await page.evaluate(() => window.remoteEvents({ type: 'files', revision: 'fixture:1' }));
     await expect(page.getByText('server-created.txt', { exact: true }).first()).toBeVisible();
-    await page.getByRole('button', { name: language === 'en' ? 'Ports' : '端口', exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: language === 'en' ? 'Ports' : '端口', exact: true });
+    const portsButton = page.getByRole('button', { name: language === 'en' ? 'Port forwarding' : '端口转发', exact: true });
+    await expect(portsButton).toHaveCount(0);
+    await connected.click();
+    await page.getByRole('button', { name: language === 'en' ? 'Refresh connection status' : '刷新连接状态' }).click();
+    await expect(page.getByText(language === 'en' ? 'Project reachable · 12 ms' : '项目可访问 · 12 毫秒')).toBeVisible();
+    await portsButton.click();
+    const dialog = page.getByRole('dialog', { name: language === 'en' ? 'Port forwarding' : '端口转发', exact: true });
     await dialog.getByLabel(language === 'en' ? 'Server port' : '服务器端口', { exact: true }).fill('3000');
     await dialog.getByRole('button', { name: language === 'en' ? 'Forward port' : '转发端口', exact: true }).click();
     await expect(dialog.getByRole('link')).toHaveAttribute('href', 'http://127.0.0.1:43123');
@@ -82,26 +89,26 @@ try {
     await page.screenshot({ path: path.join(output, `${language}-${theme}.png`) });
     await dialog.getByRole('button', { name: language === 'en' ? 'Stop forwarding port 43123' : '停止转发端口 43123' }).click();
     await expect(dialog.getByRole('link')).toHaveCount(0);
-    const label = language === 'en' ? 'Remote background tasks' : '远程后台任务';
-    await page.getByRole('button', { name: label, exact: true }).click();
+    await dialog.getByRole('button', { name: language === 'en' ? 'Back to connection' : '返回连接菜单' }).click();
     await expect(dialog).toHaveCount(0);
-    const tasks = page.getByRole('dialog', { name: label });
-    await expect(tasks.getByText('PID 113')).toBeVisible();
-    await expect(tasks.getByText(language === 'en' ? 'Failed (17)' : '失败 (17)')).toBeVisible();
-    await page.keyboard.press('Escape');
+    await expect(page.getByRole('button', { name: language === 'en' ? 'Remote background tasks' : '远程后台任务' })).toHaveCount(0);
+    await page.getByRole('button', { name: language === 'en' ? 'Reconnect' : '重新连接', exact: true }).click();
+    await expect(page.getByText(language === 'en' ? 'Reconnected · 12 ms' : '已重新连接 · 12 毫秒')).toBeVisible();
     const paused = page.getByText(language === 'en' ? 'Auto-refresh paused' : '自动刷新已暂停', { exact: true });
     await page.evaluate(() => window.remoteEvents({ type: 'status', state: 'connected', manual: true }));
     await expect(paused).toBeVisible();
-    await expect(page.getByRole('button', { name: language === 'en' ? 'Retry connection' : '重试连接' })).toHaveCount(0);
-    await page.evaluate(() => window.remoteEvents({ type: 'status', state: 'slow' }));
+    await page.keyboard.press('Escape');
     await expect(paused).toHaveCount(0);
+    await page.evaluate(() => window.remoteEvents({ type: 'status', state: 'slow' }));
     await expect(page.getByText(language === 'en' ? 'Slow response' : '响应缓慢', { exact: true })).toBeVisible();
     await page.evaluate(() => window.remoteEvents({ type: 'status', state: 'reconnecting', error: 'Synthetic connection loss' }));
-    await expect(page.getByRole('button', { name: language === 'en' ? 'Retry connection' : '重试连接' })).toBeVisible();
+    await page.getByRole('button', { name: language === 'en' ? 'Reconnecting' : '正在重连', exact: true }).click();
+    await expect(page.getByText('Synthetic connection loss')).toBeVisible();
+    await page.keyboard.press('Escape');
     await page.evaluate(() => window.remoteEvents({ type: 'status', state: 'connected' }));
-    await expect(page.getByRole('button', { name: language === 'en' ? 'Retry connection' : '重试连接' })).toHaveCount(0);
+    await expect(connected).toBeVisible();
     expect(errors).toEqual([]);
     await context.close();
-    console.log(`PASS: ${language} ${theme}, remote context navigation, live file tree, ports, remote tasks and connection status`);
+    console.log(`PASS: ${language} ${theme}, remote context navigation, live file tree, ports and connection actions`);
   }
 } finally { await browser.close(); }

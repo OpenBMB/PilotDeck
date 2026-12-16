@@ -1,13 +1,18 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nextProvider } from 'react-i18next';
 import { createTestI18n } from '../../i18n/testInstance';
 import { api } from '../../utils/api';
 import RemoteWorkspaceControls from './RemoteWorkspaceControls';
-vi.mock('./useRemoteWorkspace', () => ({ useRemoteWorkspace: () => ({ state: 'connected' }) }));
+const status = vi.hoisted(() => ({ state: 'connected', manual: false, retry: vi.fn() }));
+vi.mock('./useRemoteWorkspace', () => ({ useRemoteWorkspace: () => status }));
 vi.mock('../../utils/api', () => ({ api: { get: vi.fn(), post: vi.fn(), delete: vi.fn() } }));
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  status.state = 'connected'; status.manual = false;
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.resetAllMocks(); });
 it('adds an explicit forward, opens its local URL and stops only that forward', async () => {
   let ports: any[] = [];
   const response = (data: unknown) => ({ ok: true, json: async () => data }) as Response;
@@ -16,7 +21,8 @@ it('adds an explicit forward, opens its local URL and stops only that forward', 
   vi.mocked(api.delete).mockImplementation(async () => { ports = []; return response({ deleted: true }); });
   const i18n = await createTestI18n();
   render(<I18nextProvider i18n={i18n}><RemoteWorkspaceControls project={{ name: 'fixture', displayName: 'Fixture', fullPath: '/local/metadata', location: { kind: 'ssh', connectionId: 'host-id', rootPath: '/srv/app' } }} /></I18nextProvider>);
-  fireEvent.click(screen.getByRole('button', { name: 'Ports' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Connected' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Port forwarding' }));
   fireEvent.change(screen.getByLabelText('Server port'), { target: { value: '3000' } });
   fireEvent.click(screen.getByRole('button', { name: 'Forward port' }));
   await waitFor(() => expect(screen.getByRole('link', { name: 'Open in browser' }).getAttribute('href')).toBe('http://127.0.0.1:43123'));
@@ -26,32 +32,58 @@ it('adds an explicit forward, opens its local URL and stops only that forward', 
   expect(api.delete).toHaveBeenCalledWith('/remote/connections/host-id/ports/port-id');
 });
 
-it('shows retained remote jobs and exit status without issuing another command', async () => {
-  vi.mocked(api.get).mockResolvedValue({ ok: true, json: async () => ({ tasks: [
-    { id: 'job-one', pid: 304, startedAt: 123456, exitCode: null },
-    { id: 'job-two', pid: 305, startedAt: 123457, exitCode: 7 },
-    { id: 'job-end', pid: 306, startedAt: 123458, exitCode: 0 },
-  ] }) } as Response);
+async function showMenu() {
   const i18n = await createTestI18n();
-  render(<I18nextProvider i18n={i18n}><RemoteWorkspaceControls project={{ name: 'fixture', displayName: 'Fixture', fullPath: '/local/metadata', location: { kind: 'ssh', connectionId: 'host-id', rootPath: '/srv/app' } }} /></I18nextProvider>);
+  render(<I18nextProvider i18n={i18n}><RemoteWorkspaceControls project={{
+    name: 'remote one', displayName: 'Demo', fullPath: '/private/metadata', executionHost: 'Development',
+    location: { kind: 'ssh', connectionId: 'host-id', rootPath: '/srv/app' },
+  }} /></I18nextProvider>);
+  const trigger = screen.getByRole('button');
+  fireEvent.click(trigger);
+  expect(screen.getByText('Development')).toBeTruthy();
+  expect(screen.getByText('/srv/app')).toBeTruthy();
+  expect(screen.queryByText('/private/metadata')).toBeNull();
+  return trigger;
+}
+
+it('checks the selected root on demand and reconnects separately without polling tasks', async () => {
+  vi.mocked(api.post).mockImplementation(async () => Response.json({ elapsedMs: 17 }));
+  const trigger = await showMenu();
+  expect(screen.queryByRole('button', { name: 'Remote background tasks' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh connection status' }));
+  expect((screen.getByRole('button', { name: 'Reconnect' }) as HTMLButtonElement).disabled).toBe(true);
+  await screen.findByText('Project reachable · 17 ms');
+  expect(api.post).toHaveBeenCalledWith('/remote/projects/remote%20one/check', {});
+  expect(status.retry).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+  await screen.findByText('Reconnected · 17 ms');
+  expect(api.post).toHaveBeenCalledWith('/remote/projects/remote%20one/reconnect', {});
+  expect(status.retry).toHaveBeenCalledOnce();
   expect(api.get).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'Remote background tasks' }));
-  await screen.findByText('Failed (7)');
-  expect(screen.getByText('PID 304')).toBeTruthy();
-  expect(screen.getByText('Completed')).toBeTruthy();
-  expect(api.get).toHaveBeenCalledWith('/remote/projects/fixture/tasks');
-  expect(api.post).not.toHaveBeenCalled();
   fireEvent.keyDown(document, { key: 'Escape' });
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(document.activeElement).toBe(trigger);
+});
+
+it('keeps manual refresh details in the menu and returns from ports to the same panel', async () => {
+  status.manual = true;
+  vi.mocked(api.get).mockResolvedValue(Response.json({ ports: [] }));
+  await showMenu();
+  expect(screen.getByText('Auto-refresh paused')).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: 'Port forwarding' }));
+  expect(screen.getAllByRole('dialog')).toHaveLength(1);
+  fireEvent.click(screen.getByRole('button', { name: 'Back to connection' }));
+  expect(screen.getByRole('dialog', { name: 'SSH connection' })).toBeTruthy();
+  fireEvent.pointerDown(document.body);
   expect(screen.queryByRole('dialog')).toBeNull();
 });
 
-it('switches directly between ports and tasks without overlapping panels', async () => {
-  vi.mocked(api.get).mockResolvedValue({ ok: true, json: async () => ({ tasks: [], ports: [] }) } as Response);
-  const i18n = await createTestI18n();
-  render(<I18nextProvider i18n={i18n}><RemoteWorkspaceControls project={{ name: 'fixture', displayName: 'Fixture', fullPath: '/local/metadata', location: { kind: 'ssh', connectionId: 'host-id', rootPath: '/srv/app' } }} /></I18nextProvider>);
-  for (const name of ['Ports', 'Remote background tasks', 'Ports']) {
-    fireEvent.click(screen.getByRole('button', { name }));
-    expect(screen.getAllByRole('dialog')).toHaveLength(1);
-    expect(screen.getByRole('dialog', { name })).toBeTruthy();
-  }
+it('keeps reconnect available after failure and shows the error', async () => {
+  status.state = 'disconnected';
+  vi.mocked(api.post).mockRejectedValueOnce(new Error('Server unavailable'));
+  await showMenu();
+  fireEvent.click(screen.getByRole('button', { name: 'Reconnect' }));
+  expect((await screen.findByRole('alert')).textContent).toBe('Server unavailable');
+  expect(status.retry).not.toHaveBeenCalled();
+  expect((screen.getByRole('button', { name: 'Reconnect' }) as HTMLButtonElement).disabled).toBe(false);
 });

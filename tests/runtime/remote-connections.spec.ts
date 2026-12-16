@@ -8,8 +8,8 @@ import { PassThrough } from 'node:stream';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { ConnectionInUseError, connectionProjects, deleteConnection, readConnection, registerRemoteProject, saveConnection, unregisterRemoteProject, validateConnection, withConnectionMutation } from '../../src/runtime/workspace/registry.js';
-import { changedRemoteProjects, connectionFor, remoteWorkspaceFor, SshConnection, SshWorkspace } from '../../src/runtime/workspace/SshWorkspace.js';
+import { ConnectionInUseError, connectionProjects, connectionTransportKey, deleteConnection, readConnection, registerRemoteProject, saveConnection, unregisterRemoteProject, validateConnection, withConnectionMutation } from '../../src/runtime/workspace/registry.js';
+import { changedRemoteProjects, connectionFor, disposeConnections, reconnectProject, remoteWorkspaceFor, SshConnection, SshWorkspace } from '../../src/runtime/workspace/SshWorkspace.js';
 
 test('connection identity survives rename, edits apply to future owners, and references prevent deletion', async t => {
   const home = await mkdtemp(join(tmpdir(), 'pilotdeck-connections-'));
@@ -42,6 +42,47 @@ test('connection identity survives rename, edits apply to future owners, and ref
   await deleteConnection(home, original.id);
   assert.throws(() => readConnection(home, original.id));
   assert.throws(() => remoteWorkspaceFor(projectKey, home), /refusing local fallback/);
+});
+
+test('reconnect validates a replacement before handing off future sessions and keeps existing owners alive', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'pilotdeck-reconnect-'));
+  const profile = await saveConnection(home, { name: 'Fixture', host: 'fixture.example.test' });
+  t.after(async () => { disposeConnections(home, profile.id); await rm(home, { recursive: true, force: true }); });
+  const { projectKey } = await registerRemoteProject(home, profile.id, '/srv/one');
+  const sibling = await registerRemoteProject(home, profile.id, '/srv/two');
+  const first = remoteWorkspaceFor(projectKey, home)!.connection;
+  assert.equal(remoteWorkspaceFor(sibling.projectKey, home)!.connection, first);
+  const release = first.retain();
+  const closed = t.mock.method(first, 'disconnect');
+  let valid = false;
+  let candidate: SshConnection | undefined;
+  t.mock.method(SshWorkspace.prototype, 'stat', async function(this: SshWorkspace, path: string, signal?: AbortSignal) {
+    assert.equal(path, '.');
+    assert.equal(this.location.rootPath, '/srv/one');
+    assert.ok(signal);
+    candidate = this.connection;
+    assert.notEqual(candidate, first);
+    assert.equal(connectionFor(home, profile.id), first);
+    if (!valid) throw new Error('SSH unreachable');
+    return { type: 'directory' };
+  });
+  await assert.rejects(reconnectProject(home, profile.id, '/srv/one'), /SSH unreachable/);
+  assert.throws(() => candidate!.retain(), /disposed/);
+  assert.equal(connectionFor(home, profile.id), first);
+  assert.deepEqual(readConnection(home, profile.id), profile);
+  assert.deepEqual(changedRemoteProjects(home), []);
+  valid = true;
+  await reconnectProject(home, profile.id, '/srv/one');
+  assert.equal(connectionFor(home, profile.id), candidate);
+  const saved = readConnection(home, profile.id);
+  assert.ok(saved.sessionRevision);
+  assert.equal(connectionTransportKey(saved), connectionTransportKey(profile), 'port forwards keep their identity');
+  assert.deepEqual(changedRemoteProjects(home, key => key !== sibling.projectKey), [projectKey]);
+  assert.deepEqual(changedRemoteProjects(home), [sibling.projectKey]);
+  assert.deepEqual(changedRemoteProjects(home), []);
+  assert.equal(closed.mock.callCount(), 0);
+  release();
+  assert.equal(closed.mock.callCount(), 1);
 });
 
 test('deletion and project registration serialize on the connection identity', async t => {
