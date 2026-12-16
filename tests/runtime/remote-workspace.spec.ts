@@ -196,6 +196,11 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   const disconnectedSummary = (await history.finishTurn('complete'))!;
   assert.equal((await store.diff('session', disconnectedSummary.id, 'disconnected.txt')).newContent, 'delayed');
 
+  await history.beginTurn('session', 'cache-named-file', []);
+  await invoke('bash', { command: 'mkdir -p .cache; echo ignored > .cache/temp; echo report > coverage' });
+  const report = (await history.finishTurn('complete'))!;
+  assert.deepEqual((await store.readCheckpoint(report.id, 'session')).changes!.map(c => c.path), ['coverage']);
+
   // Move the preview boundary without changing any existing file.
   await mkdir(join(root, 'budget'));
   for (const file of ['a', 'b', 'c']) await writeFile(join(root, 'budget', file), Buffer.alloc(300000, 65));

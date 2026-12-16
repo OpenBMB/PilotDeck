@@ -211,8 +211,16 @@ export class SshConnection {
       };
       const timer = setTimeout(() => {
         if (this.child !== child) return;
-        // A late frame would keep every later response queued behind it.
-        this.lost(child, "Remote response timed out. The operation may have completed.");
+        // A slow recursive watch may time out while the Worker still serves
+        // unrelated calls. Discard its late reply without tearing down their SSH streams.
+        if (method === "fs.watch" && (this.bulk?.pending.size || this.bulk?.connecting ||
+          [...this.pending.values()].some(request => request.method !== "fs.watch"))) {
+          const watch = this.pending.get(id);
+          this.pending.delete(id);
+          watch?.reject(new RemoteOperationError("Remote watch timed out.", id));
+          return;
+        }
+        this.lost(child, "Remote response timed out. The operation may have completed");
         child.kill();
       }, timeoutMs);
       const cleanup = () => signal?.removeEventListener("abort", cancel);

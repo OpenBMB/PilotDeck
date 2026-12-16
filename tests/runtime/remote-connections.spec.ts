@@ -318,3 +318,21 @@ test('cancelling instruction discovery releases the observation without dropping
   assert.equal(connection.getStatus().state, 'connected');
   assert.equal(streams.length, 1);
 });
+
+for (const method of ['process.read', 'fs.write']) {
+  test(`a watch deadline cannot interrupt a concurrent ${method}`, async t => {
+    const { connection, streams } = mockStreams(t);
+    await connection.connectProject();
+    const [control, files] = streams;
+    const watch = assert.rejects(connection.call('fs.watch', {}, { timeoutMs: 50 }), /timed out/);
+    const result = Promise.allSettled([connection.call(method, {})]);
+    await watch;
+    for (const stream of [control, files]) {
+      for (const request of stream.requests) {
+        stream.stdout.write(JSON.stringify({ id: request.id, result: request.method }) + '\n');
+      }
+    }
+    assert.deepEqual(await result, [{ status: 'fulfilled', value: method }]);
+    assert.equal(connection.getStatus().state, 'connected');
+  });
+}

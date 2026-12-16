@@ -320,10 +320,7 @@ fn walk(
         let entry = entry.map_err(err)?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if snapshot && ["venv", ".cache", "coverage", ".next"].contains(&name.as_ref()) {
-            continue;
-        }
-        if [
+        let excluded = [
             ".tmp",
             ".git",
             ".pilotdeck",
@@ -333,8 +330,8 @@ fn walk(
             "build",
             "__pycache__",
         ]
-        .contains(&name.as_ref())
-        {
+        .contains(&name.as_ref());
+        if name == ".git" || (!snapshot && excluded) {
             continue;
         }
         let child = path.join(name.as_ref());
@@ -349,6 +346,13 @@ fn walk(
             .to_string_lossy()
             .to_string();
         if meta.is_dir() {
+            // Checkpoint exclusions are directory names. A regular file such
+            // as a build script named "build" still needs change tracking.
+            if snapshot
+                && (excluded || ["venv", ".cache", "coverage", ".next"].contains(&name.as_ref()))
+            {
+                continue;
+            }
             if include_dirs && regex.is_none() {
                 let mut value = metadata(meta);
                 value["path"] = json!(display);

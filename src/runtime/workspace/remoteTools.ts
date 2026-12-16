@@ -36,7 +36,11 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
   const owners = new Set<string>();
   const releases = new Map<string, () => Promise<void>>();
   const processOwners = new Map<string, string>();
-  const active = new Set<string>();
+  const remember = (owner: string, id: string, release?: () => Promise<void>) => {
+    owners.add(owner);
+    processOwners.set(id, owner);
+    if (release) releases.set(id, release);
+  };
   const unresolved = new Map<string, { owner: string; release?: () => Promise<void>; signal?: AbortSignal }>();
   const failedStart = async (error: unknown, owner: string, release?: () => Promise<void>, signal?: AbortSignal) => {
     if (error instanceof RemoteOperationError && error.uncertainMethod === "process.spawn" && error.operationId) {
@@ -45,7 +49,7 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
   };
   const releaseConnection = workspace.connection.retain();
   let disposed = false, starting = 0;
-  const settle = async (id: string) => { active.delete(id); processOwners.delete(id); const release = releases.get(id); if (release) { releases.delete(id); await release(); } };
+  const settle = async (id: string) => { processOwners.delete(id); const release = releases.get(id); if (release) { releases.delete(id); await release(); } };
   const ownerFor = (context: PilotDeckToolRuntimeContext) => `${projectKey}:${context.sessionId}`;
   function isLocalRead(value: unknown, context: PilotDeckToolRuntimeContext): boolean {
     if (typeof value !== "string" || !isAbsolute(value)) return false;
@@ -205,7 +209,7 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
               checkRemoteCancellation(context.abortSignal);
               if (disposed) throw new Error("Remote session resources were disposed.");
               const result = await workspace.run(owner, input.command, { timeoutMs: input.timeout, signal: context.abortSignal, onSpawn: id => {
-                processId = id; active.add(id); processOwners.set(id, owner); owners.add(owner); if (release) releases.set(id, release);
+                processId = id; remember(owner, id, release);
               } });
               await settle(result.processId);
               if (context.abortSignal?.aborted) throw new PilotDeckToolRuntimeError("tool_aborted", "Remote command cancelled.", result);
@@ -220,7 +224,7 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
           }
           case "task_list": {
             const result = await workspace.call("process.list", { owner }, { signal: context.abortSignal });
-            if (result.processes.some((p: any) => p.status === "running")) owners.add(owner);
+            for (const p of result.processes) if (p.status === "running") remember(owner, p.id);
             const tasks = result.processes.map((p: any) => ({ taskId: p.id, pid: p.pid, startedAt: p.startedAt, kind: p.kind, status: p.status === "running" ? "running" : p.exitCode === 0 ? "completed" : "failed", exitCode: p.exitCode }));
             return output(JSON.stringify({ tasks }), { tasks });
           }
@@ -240,8 +244,16 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
             const maxBytes = Math.max(1, Math.min(200_000, input.maxBytes ?? 200_000));
             const read = async (nextOffset: number, budget: number, waitMs = 0) => {
               if (context.abortSignal?.aborted) throw new PilotDeckToolRuntimeError("tool_aborted", "Remote task wait cancelled.");
-              try { return await workspace.observeOutput(owner, input.taskId, nextOffset, budget, waitMs, waiting, context.abortSignal); }
-              catch (error) { if (String(error).includes("PROCESS_GONE:")) await settle(input.taskId); throw error; }
+              try {
+                const page = await workspace.observeOutput(owner, input.taskId, nextOffset, budget, waitMs, waiting, context.abortSignal);
+                // A restored conversation can resume a task by ID without listing it first.
+                if (page.status === "running") remember(owner, input.taskId);
+                return page;
+              } catch (error) {
+                if (String(error).includes("PROCESS_GONE:")) await settle(input.taskId);
+                checkRemoteCancellation(context.abortSignal);
+                throw error;
+              }
             };
             // Waiting observes status without consuming output. Read the requested
             // slice afterwards, just like the local task runtime, so a small page
@@ -282,7 +294,7 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
                 checkRemoteCancellation(context.abortSignal);
                 if (disposed) throw new Error("Remote session resources were disposed.");
                 id = (await workspace.spawn(owner, input.command, terminal, undefined, context.abortSignal, terminal ? undefined : basename(projectKey))).processId;
-                active.add(id); processOwners.set(id, owner); owners.add(owner); if (release) releases.set(id, release);
+                remember(owner, id, release);
               } catch (e) { await failedStart(e, owner, release, context.abortSignal); throw e; }
               finally { starting--; }
             } else if (input.close) await workspace.close(owner, id);
@@ -318,10 +330,7 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
         if (processId && signal?.aborted) await workspace.close(owner, processId);
         unresolved.delete(operationId);
         if (!processId) { await release?.(); continue; }
-        owners.add(owner);
-        active.add(processId);
-        processOwners.set(processId, owner);
-        if (release) releases.set(processId, release);
+        remember(owner, processId, release);
       }
       if (disposed) {
         // Retiring a session must not strand a checkpoint writer lease. Stop only
@@ -343,7 +352,7 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
         // A failed request must never be mistaken for an empty process table.
         const present = new Set(result.processes.map((p: { id: string }) => p.id));
         for (const [id] of observed) if (!present.has(id)) await settle(id);
-        for (const p of result.processes) { if (p.status === "exited") await settle(p.id); else { active.add(p.id); processOwners.set(p.id, owner); } }
+        for (const p of result.processes) { if (p.status === "exited") await settle(p.id); else remember(owner, p.id); }
         if (![...processOwners.values()].includes(owner)) owners.delete(owner);
       }
     } catch { /* A disconnect leaves leases unresolved; a reconnect reconciles by process ID. */ }
@@ -352,5 +361,5 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
   const keepAlive = setInterval(poll, 2000);
   keepAlive.unref();
   const dispose = () => { if (disposed) return; disposed = true; void poll(); };
-  return Object.assign(dispose, { activeCount: () => disposed ? 0 : active.size + unresolved.size });
+  return Object.assign(dispose, { activeCount: () => disposed ? 0 : processOwners.size + unresolved.size });
 }

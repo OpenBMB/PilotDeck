@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createTaskCreateTool, createTaskWaitTool } from '../../src/tool/builtin/taskTools.js';
+import { createTaskCreateTool, createTaskOutputTool, createTaskWaitTool } from '../../src/tool/builtin/taskTools.js';
 import { bindRemoteTools } from '../../src/runtime/workspace/remoteTools.js';
 import { RemoteOperationError, SshConnection, SshWorkspace } from '../../src/runtime/workspace/SshWorkspace.js';
 import { createBuiltinRegistry } from '../../src/tool/registry/createBuiltinRegistry.js';
@@ -168,10 +168,19 @@ test('task_wait waits through output and bounded RPC windows, and supports deadl
   calls = 10; status = 'running';
   const timeout = (await invoke({ taskId: 'job', timeoutMs: 30 })).data as any;
   assert.equal(timeout.status, 'running'); assert.equal(timeout.timedOut, true);
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 20);
-  await assert.rejects(invoke({ taskId: 'job', timeoutMs: 5000 }, controller.signal), (error: any) => error.code === 'tool_aborted');
-  clearTimeout(timer);
+  const cancelledWait = async () => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 20);
+    try {
+      await assert.rejects(invoke({ taskId: 'job', timeoutMs: 5000 }, controller.signal), (error: any) => error.code === 'tool_aborted');
+    } finally { clearTimeout(timer); }
+  };
+  await cancelledWait();
+  workspace.observeOutput = async (_owner, _id, _offset, _limit, _wait, _exit, signal) => {
+    await delay(5000, undefined, { signal });
+    throw new Error('the observation was not cancelled');
+  };
+  await cancelledWait();
 });
 
 test('remote terminal reads preserve split UTF-8 across polls and discard fragments across an output gap', async t => {
@@ -235,4 +244,25 @@ test('lost spawn acknowledgement keeps the writer lease until the original proce
   await delay(2200);
   assert.equal(released, 1);
   assert.equal(starts, 1);
+});
+
+test('reading a retained task after reattachment resumes owner polling until exit', async t => {
+  const connection = new SshConnection({ id: 'fixture', host: 'example.test', name: 'Fixture' });
+  const workspace = new SshWorkspace(connection, '/srv/synthetic');
+  const registry = createBuiltinRegistry({ agent: false });
+  registry.register(createTaskOutputTool());
+  const polls: unknown[] = [];
+  workspace.observeOutput = async () => ({ processId: 'existing', status: 'running', exitCode: null,
+    output: { data: '', nextOffset: 0, totalBytes: 0, truncated: false, hasMore: false } });
+  workspace.call = async (method, params) => {
+    polls.push([method, params?.owner]);
+    return { processes: [{ id: 'existing', status: 'exited' }] } as any;
+  };
+  const dispose = bindRemoteTools(registry, workspace, '/synthetic');
+  t.after(() => { dispose(); connection.dispose(); });
+  await registry.get('task_output')!.execute({ taskId: 'existing' }, { sessionId: 'session' } as any);
+  assert.equal(dispose.activeCount(), 1);
+  await delay(2200);
+  assert.deepEqual(polls, [['process.list', '/synthetic:session']]);
+  assert.equal(dispose.activeCount(), 0);
 });
