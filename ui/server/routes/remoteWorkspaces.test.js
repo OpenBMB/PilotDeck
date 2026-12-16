@@ -1,9 +1,9 @@
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ reconnect: vi.fn(), project: vi.fn(), list: vi.fn(), read: vi.fn(), stat: vi.fn(), mkdir: vi.fn(), call: vi.fn() }));
+const mocks = vi.hoisted(() => ({ release: vi.fn(), reconnect: vi.fn(), project: vi.fn(), list: vi.fn(), read: vi.fn(), stat: vi.fn(), mkdir: vi.fn(), call: vi.fn() }));
 vi.mock('../../../src/runtime/workspace/SshWorkspace.js', () => ({
   reconnectProject: mocks.reconnect,
-  connectionFor: () => ({ connect: async () => ({ home: '/home/test' }) }),
+  connectionFor: () => ({ retain: () => mocks.release, connect: async () => ({ home: '/home/test' }) }),
   SshWorkspace: class { constructor() { Object.assign(this, mocks); } },
 }));
 vi.mock('../services/projectRegistration.js', () => ({ resolveRegisteredProject: async () => '/registered' }));
@@ -58,6 +58,8 @@ describe('remote folder picker API', () => {
       entries: [{ name: 'a.md', type: 'file' }, { name: 'z-dir', type: 'directory' }], nextOffset: 500,
     });
     const result = await (await fetch(url + '/browse?path=~/project')).json();
+    expect(mocks.release).toHaveBeenCalledOnce();
+    expect(mocks.release.mock.invocationCallOrder[0]).toBeGreaterThan(mocks.call.mock.invocationCallOrder[1]);
     expect(mocks.call).toHaveBeenCalledWith('fs.realpath', { path: '/home/test/project' });
     expect(mocks.call).toHaveBeenCalledWith('fs.list', { path: '/srv/canonical', offset: 0, limit: 500 });
     expect(result).toEqual({ path: '/srv/canonical', nextOffset: 500, entries: [{ name: 'z-dir', type: 'directory', path: '/srv/canonical/z-dir' }, { name: 'a.md', type: 'file', path: '/srv/canonical/a.md' }] });
@@ -86,6 +88,7 @@ describe('remote folder picker API', () => {
     const url = await fixture(); mocks.stat.mockResolvedValue({ type: 'directory' });
     const create = name => fetch(url + '/folders', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ parentPath: '/srv', name }) });
     expect((await create('../escape')).status).toBe(400); expect(mocks.mkdir).not.toHaveBeenCalled();
+    expect(mocks.release).toHaveBeenCalledOnce();
     expect((await create('new folder')).status).toBe(200); expect(mocks.mkdir).toHaveBeenCalledWith('/srv/new folder');
   });
 });

@@ -3265,9 +3265,12 @@ app.post('/api/projects/:projectName/upload-attachments', authenticateToken, asy
         }
 
         let attachmentDir = null;
+        let releaseRemote;
         try {
             const projectRoot = await extractProjectDirectory(req.params.projectName);
             const remote = remoteWorkspaceFor(projectRoot, resolvePilotHome(process.env));
+            // Retain one stream across local staging and every file in this batch.
+            releaseRemote = remote?.connection.retain();
             const targetDir = path.join(projectRoot, '.tmp', 'chat-attachments', `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`);
             const validation = validatePathInProject(projectRoot, targetDir);
             if (!validation.valid) {
@@ -3317,6 +3320,8 @@ app.post('/api/projects/:projectName/upload-attachments', authenticateToken, asy
                 await fsPromises.rm(attachmentDir, { recursive: true, force: true }).catch(() => { });
             }
             res.status(500).json({ error: 'Failed to process attachments' });
+        } finally {
+            releaseRemote?.();
         }
     });
 });
