@@ -10,7 +10,7 @@ export type RepositoryOperation = {
 };
 
 export type FileVersion =
-  | { kind: "file"; hash: string; size: number; mode: number; binary: boolean; fingerprint?: string }
+  | { kind: "file"; hash: string; size: number; mode: number; binary: boolean; stamp?: string; fingerprint?: string }
   | { kind: "absent" }
   | { kind: "unprotected"; reason: string; fingerprint?: string };
 export type FileChange = {

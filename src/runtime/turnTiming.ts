@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 type Stage = "pluginRefreshMs" | "pythonWaitMs" | "sshWaitMs" | "mcpWaitMs" | "checkpointMs"
-  | "memoryWaitMs" | "promptMs" | "tokenBudgetMs" | "routingMs";
+  | "instructionMs" | "memoryWaitMs" | "promptMs" | "tokenBudgetMs" | "routingMs";
 
 export type TurnTiming = {
   start: number;

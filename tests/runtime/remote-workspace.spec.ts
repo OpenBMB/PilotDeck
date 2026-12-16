@@ -4,7 +4,7 @@ import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, realpath, readFile, writeFile, rm } from 'node:fs/promises';
 import { createConnection } from 'node:net';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { connectionFor, SshWorkspace } from '../../src/runtime/workspace/SshWorkspace.js';
@@ -104,7 +104,34 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   await runWorkspaceFileOperation(projectKey, home, { operation: 'save', path: 'a.txt', content: 'user\n', expectedHash: file.version });
   await assert.rejects(runWorkspaceFileOperation(projectKey, home, { operation: 'save', path: 'a.txt', content: 'stale', expectedHash: file.version }), /CONFLICT/);
   assert.equal(await readFile(join(root, 'a.txt'), 'utf8'), 'user\n');
+  const empty = await workspace.call('fs.instructions');
+  assert.deepEqual(empty.entries, []);
+  assert.deepEqual(await workspace.call('fs.instructions', { known: empty.version }), { version: empty.version });
+  const rules = join(root, '.pilotdeck', 'rules');
+  await mkdir(rules, { recursive: true });
   await writeFile(join(root, 'PILOTDECK.md'), 'Synthetic remote instruction');
+  await writeFile(join(root, '.pilotdeck', 'PILOTDECK.md'), 'nested');
+  await writeFile(join(root, 'PILOTDECK.local.md'), 'last');
+  await writeFile(join(rules, 'b.md'), 'second');
+  await writeFile(join(rules, 'a.md'), 'first');
+  const populated = await workspace.call('fs.instructions', { known: empty.version });
+  assert.deepEqual(populated.entries.map((e: { content: string }) => e.content),
+    ['Synthetic remote instruction', 'nested', 'first', 'second', 'last']);
+  await writeFile(join(rules, 'ignore.txt'), 'ignored');
+  assert.deepEqual(await workspace.call('fs.instructions', { known: populated.version }), { version: populated.version });
+  await writeFile(join(rules, 'a.md'), 'other');
+  const changedRules = await workspace.call('fs.instructions', { known: populated.version });
+  assert.equal(changedRules.entries[2].content, 'other');
+  await writeFile(join(rules, 'huge.md'), 'x'.repeat(128_001));
+  await assert.rejects(workspace.call('fs.instructions'), /instruction limit/);
+  await rm(join(rules, 'huge.md'));
+  for (let n = 0; n < 100; n++) await writeFile(join(rules, 'z' + n + '.md'), 'rule');
+  const capped = await workspace.call('fs.instructions');
+  assert.equal(capped.entries.length, 103);
+  assert.equal(capped.entries.at(-1).content, 'last');
+  await rm(join(root, '.pilotdeck'), { recursive: true });
+  await rm(join(root, 'PILOTDECK.local.md'));
+  assert.equal((await workspace.call('fs.instructions', { known: changedRules.version })).entries.length, 1);
   assert.ok((await new RemoteInstructionDiscovery(projectKey, home, workspace).discover()).some(layer => layer.content.includes('Synthetic remote instruction')));
   await runRepositoryOperation(projectKey, { operation: 'init' }, workspace);
   await runRepositoryOperation(projectKey, { operation: 'stage', files: ['a.txt'], expectedFiles: { 'a.txt': await remoteFileFingerprint(workspace, 'a.txt') } }, workspace);
@@ -125,6 +152,39 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   assert.notEqual(await remoteFileFingerprint(workspace, 'module'), moduleBefore);
   await rm(join(root, largePath));
 
+  // The observation cost must not grow by one round trip per shard.
+  const calls: string[] = [];
+  const snapshots: any[] = [];
+  connection.call = async (method, params) => {
+    calls.push(method);
+    const result = await call(method, params);
+    if (method === 'fs.checkpoint') snapshots.push(result.entries);
+    return result;
+  };
+  await mkdir(join(root, 'shards'));
+  await Promise.all(Array.from({ length: 48 }, (_, index) =>
+    writeFile(join(root, 'shards', String(index)), Buffer.alloc(1024))));
+  await writeFile(join(root, 'download.log'), Buffer.alloc(8 * 1024 * 1024, 65));
+  await history.beginTurn('session', 'model-check', []);
+  await invoke('bash', { command: 'ls -la' });
+  assert.equal(calls.filter(m => m.startsWith('fs.')).length, 0);
+  await invoke('bash', { command: 'printf new > shards/5; printf changed >> download.log' });
+  assert.deepEqual(calls.filter(m => m.startsWith('fs.')), ['fs.checkpoint', 'fs.checkpoint']);
+  const entry = (i: number, path: string) => snapshots[i].find((item: any) => item.path === path);
+  assert.ok(entry(0, 'shards/4').data);
+  assert.equal(entry(1, 'shards/4').data, undefined, 'known content is not retransmitted');
+  assert.ok(entry(1, 'shards/5').data);
+  assert.equal(entry(0, 'download.log').data, undefined);
+  assert.notEqual(entry(0, 'download.log').stamp, entry(1, 'download.log').stamp);
+  const observed = (await history.finishTurn('complete'))!;
+  assert.equal((await store.diff('session', observed.id, 'shards/5')).newContent, 'new');
+  const changes = (await store.readCheckpoint(observed.id, 'session')).changes!;
+  assert.deepEqual(changes.map(change => change.path), ['download.log', 'shards/5']);
+  assert.equal(changes[0].after.kind, 'unprotected');
+  await rm(join(root, 'shards'), { recursive: true });
+  await rm(join(root, 'download.log'));
+  connection.call = call;
+
   await history.beginTurn('session', 'disconnected-command', []);
   const observe = workspace.observe.bind(workspace);
   workspace.observe = async () => { throw new Error('synthetic SSH disconnect after dispatch'); };
@@ -136,9 +196,38 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   const disconnectedSummary = (await history.finishTurn('complete'))!;
   assert.equal((await store.diff('session', disconnectedSummary.id, 'disconnected.txt')).newContent, 'delayed');
 
+  await history.beginTurn('session', 'cache-named-file', []);
+  await invoke('bash', { command: 'mkdir -p .cache; echo ignored > .cache/temp; echo report > coverage' });
+  const report = (await history.finishTurn('complete'))!;
+  assert.deepEqual((await store.readCheckpoint(report.id, 'session')).changes!.map(c => c.path), ['coverage']);
+
+  // Move the preview boundary without changing any existing file.
+  await mkdir(join(root, 'budget'));
+  for (const file of ['a', 'b', 'c']) await writeFile(join(root, 'budget', file), Buffer.alloc(300000, 65));
+  await history.beginTurn('session', 'budget-shift', []);
+  await invoke('bash', { command: 'head -c 300000 /dev/zero > budget/0' });
+  const shifted = (await history.finishTurn('complete'))!;
+  assert.deepEqual((await store.readCheckpoint(shifted.id, 'session')).changes!.map(c => c.path), ['budget/0']);
+  await rm(join(root, 'budget'), { recursive: true });
+
+  const controller = new AbortController();
+  await history.beginTurn('session', 'cancel-observation', []);
+  const finish = await history.trackCommand({ signal: controller.signal });
+  controller.abort();
+  await finish();
+  assert.equal(store.busy, false);
+  assert.equal((await history.finishTurn('complete'))!.status, 'incomplete');
+
   const task = (await invoke('task_create', { command: 'printf start; sleep 0.2; printf finished' })).data as any;
   const waited = (await invoke('task_wait', { taskId: task.taskId, timeoutMs: 5000 })).data as any;
   assert.equal(waited.status, 'completed'); assert.equal(waited.content, 'startfinished');
+  const summaryRows = (await workspace.call('process.tasks', { project: basename(projectKey) })).tasks;
+  assert.equal(summaryRows.length, 1);
+  assert.equal(summaryRows[0].id, task.taskId);
+  assert.equal(summaryRows[0].exitCode, 0);
+  assert.ok(summaryRows[0].pid > 0 && summaryRows[0].startedAt > 0);
+  assert.deepEqual(Object.keys(summaryRows[0]).sort(), ['exitCode', 'id', 'pid', 'startedAt']);
+  assert.deepEqual((await workspace.call('process.tasks', { project: 'unrelated' })).tasks, []);
   const pagedTask = (await invoke('task_create', { command: 'printf ABCD; sleep 0.2; printf EFGHIJ' })).data as any;
   const firstResult = await invoke('task_wait', { taskId: pagedTask.taskId, timeoutMs: 5000, maxBytes: 4 });
   const firstPage = firstResult.data as any;

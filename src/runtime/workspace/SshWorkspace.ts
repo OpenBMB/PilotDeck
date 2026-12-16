@@ -7,9 +7,25 @@ import { connectionTransportKey, readConnection, readRemoteProject, validateConn
 import type { ProcessObservation, ProcessOutputObservation, RemoteConnectionProfile, WorkspaceEntry, WorkspaceFile, WorkspaceProvider } from "./types.js";
 
 type Hello = { protocol: number; epoch: string; platform: string; arch: string; home: string; capabilities: string[] };
-type Pending = { resolve(value: any): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> };
+type RequestOptions = { operationId?: string; timeoutMs?: number; signal?: AbortSignal };
+const bulkMethods = new Set(["fs.read", "fs.write", "fs.list", "fs.checkpoint", "fs.scan", "fs.search", "fs.fingerprint"]);
+// Instruction replies have a small independent budget. Do not queue them behind bulk files.
+const abortable = new Set(["fs.instructions", "fs.read", "fs.list", "fs.checkpoint", "fs.scan", "fs.search", "fs.fingerprint",
+  "fs.watch", "fs.stat", "fs.lstat", "process.read", "process.output", "process.list", "process.tasks"]);
+
+// Do not cancel a shared handshake or a mutation already sent to the worker.
+function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  return new Promise((resolve, reject) => {
+    const cancel = () => reject(signal.reason);
+    signal.addEventListener("abort", cancel, { once: true });
+    if (signal.aborted) cancel();
+    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", cancel));
+  });
+}
+type Pending = { method: string; resolve(value: any): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> };
 export class RemoteOperationError extends Error {
-  constructor(message: string, public readonly operationId?: string) { super(message); this.name = "RemoteOperationError"; }
+  constructor(message: string, public readonly operationId?: string, public readonly uncertainMethod?: string) { super(message); this.name = "RemoteOperationError"; }
 }
 export function sshArguments(profile: RemoteConnectionProfile): string[] {
   return ["-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3",
@@ -17,13 +33,18 @@ export function sshArguments(profile: RemoteConnectionProfile): string[] {
 }
 export type ConnectionStatus = { state: "disconnected" | "connecting" | "connected"; error?: string; epoch?: string };
 
-/** One authenticated, multiplexed stream; losing it never kills the remote PTYs. */
+/** An authenticated control stream with an independent bulk peer. Losing either leaves remote PTYs intact. */
 export class SshConnection {
   private child?: ChildProcessWithoutNullStreams;
   private connecting?: Promise<Hello>;
   private hello?: Hello;
   private pending = new Map<string, Pending>();
-  private buffer = Buffer.alloc(0);
+  private chunks: Buffer[] = [];
+  private buffered = 0;
+  private bulk?: SshConnection;
+  private command?: string;
+  private generation = 0;
+  private setup?: ChildProcessWithoutNullStreams;
   private stderr = "";
   private disposed = false;
   private users = 0;
@@ -49,11 +70,13 @@ export class SshConnection {
     if (serverDirectory && (!serverDirectory.startsWith("/") || /[\0\r\n]/.test(serverDirectory))) throw new Error("Worker server directory must be absolute.");
   }
   private sshArgs(command: string) {
-    return [...sshArguments(this.profile), this.profile.host, command];
+    return [...sshArguments(this.profile), "-o", "ClearAllForwardings=yes", this.profile.host, command];
   }
   private async short(command: string, input?: Buffer): Promise<string> {
     return new Promise((resolve, reject) => {
       const child = spawn("ssh", this.sshArgs(command), { stdio: "pipe", windowsHide: true });
+      this.setup = child;
+      child.once("close", () => { if (this.setup === child) this.setup = undefined; });
       let out = "", error = ""; const timer = setTimeout(() => { child.kill(); reject(new Error("SSH setup timed out.")); }, 60_000);
       child.stdout.setEncoding("utf8").on("data", text => { out = (out + text).slice(-64_000); });
       child.stderr.setEncoding("utf8").on("data", text => { error = (error + text).slice(-8_000); });
@@ -98,18 +121,32 @@ export class SshConnection {
   }
   preconnect(): void {
     // Never consume a worker epoch change on behalf of an established session.
-    if (!this.hello && !this.connecting && !this.disposed) void this.connect().catch(() => {});
+    if (this.disposed || this.retireCallback || (this.hello && !this.child)) return;
+    void this.connectProject().catch(() => {});
+  }
+  /** Only selected projects and Gateway sessions need a speculative file stream.
+   * The first file RPC joins the handshake and still checks the Worker epoch.
+   * Never reconnect an established stream or hold up control RPCs here. */
+  async connectProject(): Promise<Hello> {
+    const hello = await this.connect();
+    const files = this.bulk;
+    if (files && !files.hello && !files.connecting && !this.retireCallback) {
+      void files.connect().catch(() => {});
+    }
+    return hello;
   }
   async connect(): Promise<Hello> {
     if (this.disposed) throw new Error("SSH connection was disposed.");
     if (this.connecting) return this.connecting;
     if (this.child && this.hello) return this.hello;
     this.status = { state: "connecting" };
+    const generation = this.generation;
     this.connecting = (async () => {
-      const command = await this.install();
+      const command = this.command ?? await this.install();
+      if (generation !== this.generation) throw new Error("SSH disconnected during setup.");
       if (this.disposed) throw new Error("SSH connection was disposed.");
       const child = spawn("ssh", this.sshArgs(command), { stdio: "pipe", windowsHide: true });
-      this.child = child; this.buffer = Buffer.alloc(0); this.stderr = "";
+      this.child = child; this.chunks = []; this.buffered = 0; this.stderr = "";
       child.stdout.on("data", b => { if (this.child === child) this.receive(b); });
       child.stderr.setEncoding("utf8").on("data", text => {
         if (this.child === child) this.stderr = (this.stderr + text).slice(-8000);
@@ -120,8 +157,15 @@ export class SshConnection {
       let hello: Hello;
       try { hello = await this.send<Hello>("hello", {}, randomUUID(), undefined); }
       catch (error) { if (this.child === child) this.disconnect(); throw error; }
+      if (this.child !== child || this.generation !== generation) throw new Error("SSH disconnected during handshake.");
       if (hello.protocol !== 1 || hello.platform !== "linux") { this.disconnect(); throw new Error("Unsupported remote worker protocol or platform."); }
       this.hello = hello;
+      if (!this.command) {
+        // The second OpenSSH process uses the same verified binary. Keep large
+        // filesystem frames out of the command, cancellation and watch stream.
+        this.bulk = new SshConnection(this.profile, this.workerDirectory, this.serverDirectory);
+        this.bulk.command = command;
+      }
       this.status = { state: "connected", epoch: hello.epoch };
       if (previous && previous !== hello.epoch) throw new RemoteOperationError("WORKER_RESTARTED: Previous process IDs are no longer valid; unfinished operations must be reconciled.");
       return hello;
@@ -131,29 +175,75 @@ export class SshConnection {
     }).finally(() => { this.connecting = undefined; this.finishRetirement(); });
     return this.connecting;
   }
-  async call<T = any>(method: string, params: Record<string, unknown>, options: { operationId?: string; timeoutMs?: number } = {}): Promise<T> {
+  async call<T = any>(method: string, params: Record<string, unknown>, options: RequestOptions = {}): Promise<T> {
     const release = this.retain();
     try {
-      const hello = await this.connect();
-      return await this.send<T>(method, params, options.operationId ?? randomUUID(), hello.epoch, options.timeoutMs);
+      const { signal } = options;
+      signal?.throwIfAborted();
+      const hello = await untilAborted(this.connect(), signal);
+      const lane = bulkMethods.has(method) && this.bulk ? this.bulk : this;
+      if (lane !== this) {
+        const dataHello = await untilAborted(lane.connect(), signal);
+        if (dataHello.epoch !== hello.epoch) {
+          if (this.bulk === lane) this.disconnect();
+          throw new RemoteOperationError("WORKER_RESTARTED: SSH streams refer to different workers. Reconcile before continuing.");
+        }
+      }
+      signal?.throwIfAborted();
+      return await lane.send<T>(method, params, options.operationId ?? randomUUID(), hello.epoch, options.timeoutMs,
+        abortable.has(method) ? signal : undefined);
     } finally { release(); }
   }
-  private send<T>(method: string, params: unknown, id: string, epoch?: string, timeoutMs = 45_000): Promise<T> {
+  private send<T>(method: string, params: unknown, id: string, epoch?: string, timeoutMs = 45_000, signal?: AbortSignal): Promise<T> {
     const child = this.child;
     if (!child) return Promise.reject(new Error("SSH disconnected."));
     if (this.pending.has(id)) return Promise.reject(new Error("Operation already in flight."));
+    const frame = JSON.stringify({ id, method, params, epoch }) + "\n";
+    if (this.pending.size >= 64 || Buffer.byteLength(frame) > 15 * 1024 * 1024 || child.stdin.writableLength > 16 * 1024 * 1024) {
+      return Promise.reject(new RemoteOperationError("SSH request or queue limit exceeded before dispatch.", id));
+    }
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.pending.delete(id); reject(new RemoteOperationError("Remote response timed out. The operation may have completed; do not repeat a write or command without checking its status.", id)); }, timeoutMs);
-      this.pending.set(id, { resolve, reject, timer });
-      child.stdin.write(JSON.stringify({ id, method, params, epoch }) + "\n", error => { if (error) this.lost(child, error.message); });
+      const cancel = () => {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        reject(signal?.reason);
+        if (this.command && !this.pending.size && this.child === child) this.disconnect();
+      };
+      const timer = setTimeout(() => {
+        if (this.child !== child) return;
+        // A slow recursive watch may time out while the Worker still serves
+        // unrelated calls. Discard its late reply without tearing down their SSH streams.
+        if (method === "fs.watch" && (this.bulk?.pending.size || this.bulk?.connecting ||
+          [...this.pending.values()].some(request => request.method !== "fs.watch"))) {
+          const watch = this.pending.get(id);
+          this.pending.delete(id);
+          watch?.reject(new RemoteOperationError("Remote watch timed out.", id));
+          return;
+        }
+        this.lost(child, "Remote response timed out. The operation may have completed");
+        child.kill();
+      }, timeoutMs);
+      const cleanup = () => signal?.removeEventListener("abort", cancel);
+      this.pending.set(id, { method, timer, resolve: value => { cleanup(); resolve(value); }, reject: error => { cleanup(); reject(error); } });
+      signal?.addEventListener("abort", cancel, { once: true });
+      child.stdin.write(frame, error => {
+        if (error && this.child === child) { this.lost(child, error.message); child.kill(); }
+      });
     });
   }
   private receive(chunk: Buffer) {
-    this.buffer = Buffer.concat([this.buffer, chunk]);
-    if (this.buffer.length > 16 * 1024 * 1024) { this.disconnect(); return; }
-    for (;;) {
-      const end = this.buffer.indexOf(10); if (end < 0) break;
-      const line = this.buffer.subarray(0, end); this.buffer = this.buffer.subarray(end + 1);
+    // Scan each byte once, concatenate only a completed line. A multi-MiB
+    // response can arrive as thousands of small fragments on a slow link.
+    while (chunk.length) {
+      const end = chunk.indexOf(10);
+      const part = end < 0 ? chunk : chunk.subarray(0, end);
+      this.buffered += part.length;
+      if (this.buffered > 16 * 1024 * 1024) { this.disconnect(); return; }
+      this.chunks.push(part);
+      if (end < 0) return;
+      const line = Buffer.concat(this.chunks, this.buffered);
+      this.chunks = []; this.buffered = 0;
+      chunk = chunk.subarray(end + 1);
       try {
         const response = JSON.parse(line.toString("utf8")); const pending = this.pending.get(response.id);
         if (!pending) continue;
@@ -165,40 +255,45 @@ export class SshConnection {
   private lost(child: ChildProcessWithoutNullStreams, reason: string) {
     if (this.child !== child) return;
     this.child = undefined;
+    this.chunks = []; this.buffered = 0;
+    this.bulk?.dispose(); this.bulk = undefined;
     this.status = { state: "disconnected", error: reason };
-    for (const [id, pending] of this.pending) { clearTimeout(pending.timer); pending.reject(new RemoteOperationError(`${reason}. Operation status may be unknown; do not blindly repeat it.`, id)); }
+    for (const [id, pending] of this.pending) { clearTimeout(pending.timer); pending.reject(new RemoteOperationError(`${reason}. Operation status may be unknown; do not blindly repeat it.`, id, pending.method)); }
     this.pending.clear();
     this.finishRetirement();
   }
-  disconnect() { const child = this.child; if (child) { this.lost(child, "SSH disconnected"); child.kill(); } }
+  disconnect() { this.generation++; this.setup?.kill(); const child = this.child; if (child) { this.lost(child, "SSH disconnected"); child.kill(); } }
   dispose() { this.disposed = true; this.disconnect(); }
 }
 
 export class SshWorkspace implements WorkspaceProvider {
   readonly location: { kind: "ssh"; connectionId: string; rootPath: string };
   constructor(readonly connection: SshConnection, rootPath: string) { this.location = { kind: "ssh", connectionId: connection.profile.id, rootPath }; }
-  call<T = any>(method: string, params: Record<string, unknown> = {}) { return this.connection.call<T>(method, { ...params, root: this.location.rootPath }); }
-  async list(path = "."): Promise<WorkspaceEntry[]> { return (await this.call("fs.list", { path })).entries; }
-  async read(path: string): Promise<WorkspaceFile> { const r = await this.call("fs.read", { path }); return { bytes: Buffer.from(r.data, "base64"), version: r.version }; }
+  call<T = any>(method: string, params: Record<string, unknown> = {}, options?: RequestOptions) { return this.connection.call<T>(method, { ...params, root: this.location.rootPath }, options); }
+  async list(path = ".", signal?: AbortSignal): Promise<WorkspaceEntry[]> { return (await this.call("fs.list", { path }, { signal })).entries; }
+  async read(path: string, signal?: AbortSignal): Promise<WorkspaceFile> { const r = await this.call("fs.read", { path }, { signal }); return { bytes: Buffer.from(r.data, "base64"), version: r.version }; }
   async write(path: string, bytes: Buffer, expectedVersion: string | null): Promise<{ version: string }> { return this.call("fs.write", { path, data: bytes.toString("base64"), expectedVersion }); }
   async mkdir(path: string): Promise<string> { return (await this.call("fs.mkdir", { path })).path; }
-  stat(path: string): Promise<Omit<WorkspaceEntry, "name">> { return this.call("fs.stat", { path }); }
-  async spawn(owner: string, command: string, pty = false, timeoutMs?: number) { return this.call<{ processId: string }>("process.spawn", { owner, command, pty, timeoutMs }); }
-  observe(owner: string, processId: string, stdoutOffset = 0, stderrOffset = 0, waitMs = 1000) { return this.call<ProcessObservation>("process.read", { owner, processId, stdoutOffset, stderrOffset, waitMs }); }
-  observeOutput(owner: string, processId: string, offset: number, maxBytes: number, waitMs = 0, waitForExit = false) {
-    return this.call<ProcessOutputObservation>("process.output", { owner, processId, offset, maxBytes, waitMs, waitForExit });
+  stat(path: string, signal?: AbortSignal): Promise<Omit<WorkspaceEntry, "name">> { return this.call("fs.stat", { path }, { signal }); }
+  async spawn(owner: string, command: string, pty = false, timeoutMs?: number, signal?: AbortSignal, taskProject?: string) {
+    return this.call<{ processId: string }>("process.spawn", { owner, command, pty, timeoutMs,
+      ...(taskProject ? { task: true, project: taskProject } : {}) }, { signal });
+  }
+  observe(owner: string, processId: string, stdoutOffset = 0, stderrOffset = 0, waitMs = 1000, signal?: AbortSignal) { return this.call<ProcessObservation>("process.read", { owner, processId, stdoutOffset, stderrOffset, waitMs }, { signal }); }
+  observeOutput(owner: string, processId: string, offset: number, maxBytes: number, waitMs = 0, waitForExit = false, signal?: AbortSignal) {
+    return this.call<ProcessOutputObservation>("process.output", { owner, processId, offset, maxBytes, waitMs, waitForExit }, { signal });
   }
   close(owner: string, processId: string) { return this.call("process.close", { owner, processId }); }
   async run(owner: string, command: string, options: { timeoutMs?: number; signal?: AbortSignal; onSpawn?: (processId: string) => void } = {}) {
     if (options.signal?.aborted) throw new Error("Command cancelled before dispatch.");
-    const { processId } = await this.spawn(owner, command, false, options.timeoutMs ?? 30_000);
+    const { processId } = await this.spawn(owner, command, false, options.timeoutMs ?? 30_000, options.signal);
     options.onSpawn?.(processId);
     const cancel = () => { void this.close(owner, processId).catch(() => {}); }; options.signal?.addEventListener("abort", cancel, { once: true });
     if (options.signal?.aborted) cancel();
     let stdout = Buffer.alloc(0), stderr = Buffer.alloc(0), out = 0, error = 0, truncated = false;
     try {
       for (;;) {
-        const result = await this.observe(owner, processId, out, error, 1000); out = result.stdout.nextOffset; error = result.stderr.nextOffset;
+        const result = await this.observe(owner, processId, out, error, 1000, options.onSpawn ? options.signal : undefined); out = result.stdout.nextOffset; error = result.stderr.nextOffset;
         truncated ||= result.stdout.truncated || result.stderr.truncated || stdout.length + Buffer.from(result.stdout.data, "base64").length > 256_000 || stderr.length + Buffer.from(result.stderr.data, "base64").length > 256_000;
         stdout = Buffer.concat([stdout, Buffer.from(result.stdout.data, "base64")]).subarray(-256_000);
         stderr = Buffer.concat([stderr, Buffer.from(result.stderr.data, "base64")]).subarray(-256_000);

@@ -33,6 +33,9 @@ test("native worker scopes files, rejects stale writes, deduplicates mutations a
     await assert.rejects(first.call("fs.realpath", { root, path: "escape" }), /escape|permitted|outside/i);
     await assert.rejects(first.call("fs.read", { root, path: "escape" }), /escape|permitted|outside/i);
     await assert.rejects(first.call("fs.read", { root, path: "../outside" }), /outside/);
+    await symlink("escape", join(root, "PILOTDECK.md"));
+    await assert.rejects(first.call("fs.instructions", { root }), /escape|permitted|outside/i);
+    await rm(join(root, "PILOTDECK.md"));
     const operation = randomUUID(), params = { root, path: "hello.txt", data: Buffer.from("one").toString("base64"), expectedVersion: null };
     const written = await first.call("fs.write", params, operation);
     assert.deepEqual(await first.call("fs.write", params, operation), written);
@@ -40,7 +43,13 @@ test("native worker scopes files, rejects stale writes, deduplicates mutations a
     await writeFile(join(root, "hello.txt"), "external");
     await assert.rejects(first.call("fs.write", { ...params, expectedVersion: written.version }), /FILE_CONFLICT/);
     assert.equal(await readFile(join(root, "hello.txt"), "utf8"), "external");
-    const process = await first.call("process.spawn", { root, owner, command: "printf begin; sleep 0.2; printf end", timeoutMs: 3000 }); ids.push(process.processId);
+    const late = randomUUID();
+    assert.deepEqual(await first.call("process.reconcileSpawn", { owner, operationId: late }), { processId: null });
+    await assert.rejects(first.call("process.spawn", { owner, root, command: "echo unexpected" }, late), /OPERATION_EXPIRED/);
+    const spawnId = randomUUID();
+    const process = await first.call("process.spawn", { root, owner, command: "printf begin; sleep 0.2; printf end", timeoutMs: 3000 }, spawnId); ids.push(process.processId);
+    assert.deepEqual(await first.call("process.reconcileSpawn", { owner, operationId: spawnId }), process);
+    assert.deepEqual(await first.call("process.reconcileSpawn", { owner: "other", operationId: spawnId }), { processId: null });
     let text = "", offset = 0;
     for (;;) { const result = await first.call("process.read", { owner, processId: process.processId, stdoutOffset: offset, waitMs: 1000 }); text += Buffer.from(result.stdout.data, "base64").toString(); offset = result.stdout.nextOffset; if (result.status === "exited" && !result.stdout.hasMore) { assert.equal(result.exitCode, 0); break; } }
     assert.equal(text, "beginend");

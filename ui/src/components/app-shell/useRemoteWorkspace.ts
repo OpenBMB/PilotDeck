@@ -3,7 +3,7 @@ import { authenticatedFetch } from '../../utils/api';
 import type { Project } from '../../types/app';
 
 export const REMOTE_FILES_CHANGED = 'pilotdeck:remote-files-changed';
-export type RemoteStatus = { state: 'connecting' | 'connected' | 'reconnecting' | 'disconnected'; error?: string };
+export type RemoteStatus = { state: 'connecting' | 'slow' | 'connected' | 'reconnecting' | 'disconnected'; error?: string };
 export function useRemoteWorkspace(project: Project | null): RemoteStatus & { retry: () => void } {
   const [retryToken, setRetryToken] = useState(0);
   const retry = useCallback(() => setRetryToken(value => value + 1), []);

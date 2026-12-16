@@ -65,9 +65,11 @@ export async function getCheckpointStore(workspace: string, pilotHome: string): 
 
 /** Immutable objects and manifests. Directory leases protect mutations, never agent turns. */
 export class CheckpointStore {
+  private knownRemoteObjects: string[] = [];
   constructor(public readonly workspace: string, public readonly directory: string, private remote?: SshWorkspace) { this.workspace = canonicalPath(workspace); }
   refreshRemote(remote?: SshWorkspace) { this.remote = remote; }
 
+  get isRemote(): boolean { return !!this.remote; }
   get busy(): boolean { return workspaceOperationState(this.workspace).busy; }
   get busyReason(): string | undefined { return workspaceOperationState(this.workspace).reason; }
   async pin(): Promise<() => void> {
@@ -223,13 +225,13 @@ export class CheckpointStore {
     if (actualRoot !== this.workspace) throw new CheckpointError("UNSAFE_PATH", "The workspace directory has moved.");
     return target;
   }
-  async captureFile(relative: string, save = true): Promise<FileVersion> {
+  async captureFile(relative: string, save = true, signal?: AbortSignal): Promise<FileVersion> {
     const target = await this.resolveFile(relative);
     if (this.remote) {
       try {
-        const before = await this.remote.call("fs.lstat", { path: relative });
+        const before = await this.remote.call("fs.lstat", { path: relative }, { signal });
         if (before.type !== "file" || before.size > MAX_FILE_BYTES) return { kind: "unprotected", reason: "Remote file is not a regular file within the checkpoint size limit." };
-        const content = await this.remote.read(relative), after = await this.remote.stat(relative);
+        const content = await this.remote.read(relative, signal), after = await this.remote.stat(relative, signal);
         if (before.mtimeMs !== after.mtimeMs || before.size !== after.size || before.mode !== after.mode) return { kind: "unprotected", reason: "Remote file changed during capture." };
         return { kind: "file", hash: save ? await this.putObject(content.bytes) : content.version, size: content.bytes.length,
           mode: before.mode & 0o777, binary: content.bytes.includes(0), fingerprint: digest(Buffer.from(JSON.stringify([content.version, before.mtimeMs, before.mode]))) };
@@ -266,8 +268,8 @@ export class CheckpointStore {
     }
     return { kind: "unprotected", reason: "File changed while its checkpoint was being captured." };
   }
-  async capture(sessionId: string, turnId: string, phase: Checkpoint["phase"], context?: CanonicalMessage[]): Promise<Checkpoint> {
-    const files: Record<string, FileVersion> = {};
+  async capture(sessionId: string, turnId: string, phase: Checkpoint["phase"], context?: CanonicalMessage[], signal?: AbortSignal): Promise<Checkpoint> {
+    const files: Record<string, FileVersion> = Object.create(null);
     let bytes = 0;
     const walk = async (directory: string): Promise<void> => {
       const entries = await fs.readdir(directory, { withFileTypes: true });
@@ -292,12 +294,33 @@ export class CheckpointStore {
       }
     };
     if (this.remote) {
-      const result = await this.remote.call<{ entries: { path: string }[] }>("fs.scan");
+      // A single bounded observation, including on high-latency connections.
+      // Explicit file edits and restore validation still use captureFile.
+      type Entry = { path: string; size: number; mode: number; mtimeMs: number; stamp: string;
+        version?: string; data?: string; unstable?: boolean };
+      const result = await this.remote.call<{ entries: Entry[] }>("fs.checkpoint", {
+        known: this.knownRemoteObjects,
+      }, { signal });
+      const known = new Set<string>();
       for (const entry of result.entries) {
-        if (bytes >= MAX_WORKSPACE_BYTES) { files[entry.path] = { kind: "unprotected", reason: "Workspace exceeds the 256 MB checkpoint budget." }; continue; }
-        try { const version = await this.captureFile(entry.path); files[entry.path] = version; if (version.kind === "file") bytes += version.size; }
-        catch (error) { files[entry.path] = { kind: "unprotected", reason: String(error) }; }
+        signal?.throwIfAborted();
+        await this.resolveFile(entry.path);
+        if (!entry.version) {
+          files[entry.path] = { kind: "unprotected", reason: entry.unstable
+            ? "Remote file changed during capture." : "Remote shell observation has metadata only.",
+            fingerprint: entry.unstable ? undefined : entry.stamp };
+          continue;
+        }
+        const content = entry.data === undefined ? await this.readObject(entry.version) : Buffer.from(entry.data, "base64");
+        if (content.length !== entry.size || (entry.data !== undefined && await this.putObject(content) !== entry.version)) {
+          throw new CheckpointError("CORRUPT_BACKUP", "Remote checkpoint content does not match its version.");
+        }
+        if (known.size < 1024) known.add(entry.version);
+        files[entry.path] = { kind: "file", hash: entry.version, size: content.length, mode: entry.mode & 0o777,
+          binary: content.includes(0), stamp: entry.stamp,
+          fingerprint: digest(Buffer.from(JSON.stringify([entry.version, entry.mtimeMs, entry.mode]))) };
       }
+      this.knownRemoteObjects = [...known];
     } else await walk(this.workspace);
     return { version: 1, id: randomUUID(), sessionId, turnId, workspace: this.workspace, createdAt: new Date().toISOString(), phase, status: "complete", files,
       ...(context ? { contextHash: await this.putObject(Buffer.from(JSON.stringify(context))) } : {}) };
@@ -641,6 +664,7 @@ export class CheckpointStore {
         if (retained.has(record.id)) visit(record); else await fs.unlink(path.join(this.directory, kind, name));
       }
     }
+    this.knownRemoteObjects = this.knownRemoteObjects.filter(hash => referenced.has(hash));
     const objects = await fs.readdir(path.join(this.directory, "objects")).catch(error => { if (hasCode(error, "ENOENT")) return []; throw error; });
     for (const hash of objects) if (/^[a-f0-9]{64}$/.test(hash) && !referenced.has(hash)) await fs.unlink(this.objectPath(hash));
   }
@@ -653,6 +677,7 @@ type ActiveHistory = {
   publishing: Promise<unknown>; unpin: () => void;
 };
 type CommandFrame = {
+  signal?: AbortSignal;
   history: WorkspaceCheckpoints; active: ActiveHistory; owner: object; id: string;
   before: Checkpoint; revisions: Map<string, string>; baselines: Map<string, { before: FileVersion; revision: string }>;
   parent?: CommandFrame; release: () => void; finishing?: Promise<void>; background: boolean; unpin: () => void;
@@ -760,14 +785,20 @@ export class WorkspaceCheckpoints {
       label: options.background ? "等待后台写任务结束" : "等待项目命令执行完成" });
     const unpin = await active.store.pin();
     try {
-      const before = await active.store.capture(active.before.sessionId, active.before.turnId, "command");
+      const before = await active.store.capture(active.before.sessionId, active.before.turnId, "command", undefined, options.signal);
       before.beforeId = active.before.id;
       before.status = "incomplete";
-      for (const relative of active.tracked.keys()) if (!scannedPath(relative)) before.files[relative] = await active.store.captureFile(relative);
+      for (const relative of active.tracked.keys()) {
+        if (!scannedPath(relative) || (active.store.isRemote && active.tracked.get(relative)?.source === "file_tool" && before.files[relative]?.kind === "unprotected"))
+          before.files[relative] = await active.store.captureFile(relative, true, options.signal);
+      }
       const revisions = new Map<string, string>();
-      for (const relative of Object.keys(before.files)) revisions.set(relative, await active.store.revision(relative));
+      for (const relative of Object.keys(before.files)) {
+        if (active.store.isRemote) options.signal?.throwIfAborted();
+        revisions.set(relative, await active.store.revision(relative));
+      }
       await active.store.save(before);
-      const frame: CommandFrame = { history: this, active, owner, id: before.id, before, revisions, baselines: new Map(), tracked: new Map(), parent: this.frame(), release, unpin, background: !!options.background, workspaceRevision: await active.store.scopeRevision() };
+      const frame: CommandFrame = { signal: active.store.isRemote ? options.signal : undefined, history: this, active, owner, id: before.id, before, revisions, baselines: new Map(), tracked: new Map(), parent: this.frame(), release, unpin, background: !!options.background, workspaceRevision: await active.store.scopeRevision() };
       active.commands.add(frame);
       return frame;
     } catch (error) { unpin(); release(); throw error; }
@@ -776,18 +807,30 @@ export class WorkspaceCheckpoints {
     return frame.finishing ??= (async () => {
       const active = frame.active;
       try {
-        const after = await active.store.capture(active.before.sessionId, active.before.turnId, "after");
-        for (const relative of new Set([...active.tracked.keys(), ...frame.baselines.keys()])) if (!scannedPath(relative)) after.files[relative] = await active.store.captureFile(relative);
+        const after = await active.store.capture(active.before.sessionId, active.before.turnId, "after", undefined, frame.signal);
+        for (const relative of new Set([...active.tracked.keys(), ...frame.baselines.keys()])) {
+          if (!scannedPath(relative) || (active.store.isRemote && active.tracked.get(relative)?.source === "file_tool" && after.files[relative]?.kind === "unprotected"))
+            after.files[relative] = await active.store.captureFile(relative, true, frame.signal);
+        }
         const aliases = new Map<string, string>();
-        for (const relative of new Set([...Object.keys(frame.before.files), ...Object.keys(after.files), ...frame.baselines.keys()])) aliases.set(relative, await active.store.normalizeFilePath(relative));
+        for (const relative of new Set([...Object.keys(frame.before.files), ...Object.keys(after.files), ...frame.baselines.keys()])) {
+          frame.signal?.throwIfAborted();
+          aliases.set(relative, await active.store.normalizeFilePath(relative));
+        }
         const normalize = <T>(entries: Iterable<[string, T]>) => new Map([...entries].map(([relative, value]) => [aliases.get(relative) ?? relative, value]));
         const beforeFiles = normalize(Object.entries(frame.before.files)), afterFiles = normalize(Object.entries(after.files));
         const revisions = normalize(frame.revisions), baselines = normalize(frame.baselines), tracked = normalize(frame.tracked);
         for (const relative of new Set(aliases.values())) {
+          frame.signal?.throwIfAborted();
           const left = beforeFiles.get(relative) ?? baselines.get(relative)?.before ?? ABSENT, right = afterFiles.get(relative) ?? ABSENT;
           const beforeRevision = revisions.get(relative) ?? baselines.get(relative)?.revision ?? "";
           if (sameOnDisk(left, right) && !frame.baselines.has(relative) && beforeRevision === await active.store.revision(relative)) continue;
           const owned = tracked.get(relative);
+          // Content can fall on either side of the bounded preview budget
+          // between scans. A stable metadata stamp alone never grants undo.
+          const sameStamp = (left.kind === "file" && left.stamp && right.kind === "unprotected" && left.stamp === right.fingerprint)
+            || (right.kind === "file" && right.stamp && left.kind === "unprotected" && right.stamp === left.fingerprint);
+          if (sameStamp && !owned && !frame.baselines.has(relative) && beforeRevision === await active.store.revision(relative)) continue;
           const attributable = owned && !owned.uncertain && sameOnDisk(left, owned.before) && sameOnDisk(right, owned.after ?? ABSENT)
             && beforeRevision === owned.beforeRevision && owned.afterRevision === await active.store.revision(relative)
             && frame.workspaceRevision === owned.workspaceRevision;
@@ -806,6 +849,13 @@ export class WorkspaceCheckpoints {
         frame.before.status = "complete";
         await active.store.save(frame.before, true);
         if (active.closing) await this.publish(active);
+      } catch (error) {
+        // An interrupted observation cannot certify continuity for undo.
+        if (active.store.isRemote) {
+          active.status = "incomplete";
+          await active.store.invalidateWorkspace();
+        }
+        if (!frame.signal?.aborted) throw error;
       } finally { active.commands.delete(frame); frame.unpin(); frame.release(); }
     })();
   }
@@ -832,7 +882,7 @@ export class WorkspaceCheckpoints {
     const active = this.active;
     if (!active) return;
     await Promise.allSettled([...active.commands].flatMap(frame => frame.finishing ? [frame.finishing] : []));
-    active.closing = true; active.status = status;
+    active.closing = true; if (status === "incomplete") active.status = status;
     try { return await this.publish(active); }
     finally {
       if (this.active === active) this.active = undefined;

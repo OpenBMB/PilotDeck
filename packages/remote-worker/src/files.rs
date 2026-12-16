@@ -45,17 +45,30 @@ fn metadata(meta: cap_std::fs::Metadata) -> Value {
         "size": meta.len(), "mode": meta.mode(), "mtimeMs": meta.modified().ok().and_then(|t| t.into_std().duration_since(UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0)})
 }
 fn read(dir: &Dir, path: &Path) -> Result<Vec<u8>, String> {
-    let mut file = dir.open(path).map_err(err)?;
+    read_limited(dir, path, MAX_FILE)
+}
+
+fn read_limited(dir: &Dir, path: &Path, limit: usize) -> Result<Vec<u8>, String> {
+    // A concurrent rename can replace a scanned file with a FIFO.
+    use cap_std::fs::OpenOptionsExt;
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.read(true).custom_flags(libc::O_NONBLOCK);
+    let mut file = dir.open_with(path, &options).map_err(err)?;
     if !file.metadata().map_err(err)?.is_file() {
         return Err("not a regular file".into());
     }
     let mut data = Vec::new();
     Read::by_ref(&mut file)
-        .take((MAX_FILE + 1) as u64)
+        .take((limit + 1) as u64)
         .read_to_end(&mut data)
         .map_err(err)?;
-    if data.len() > MAX_FILE {
-        return Err("file exceeds 10 MiB limit".into());
+    if data.len() > limit {
+        return Err(if limit == MAX_FILE {
+            "file exceeds 10 MiB limit"
+        } else {
+            "remote instruction limit exceeded"
+        }
+        .into());
     }
     Ok(data)
 }
@@ -70,6 +83,7 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value, String> {
     let dir = Dir::open_ambient_dir(&root, ambient_authority()).map_err(err)?;
     let path = relative(&root, p.get("path").and_then(Value::as_str).unwrap_or("."))?;
     match method {
+        "fs.instructions" => instructions(&dir, p),
         "fs.lstat" => Ok(metadata(dir.symlink_metadata(&path).map_err(err)?)),
         "fs.stat" => Ok(metadata(dir.metadata(&path).map_err(err)?)),
         "fs.realpath" => {
@@ -234,7 +248,7 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value, String> {
             dir.rename(path, &dir, to).map_err(err)?;
             Ok(json!({}))
         }
-        "fs.scan" | "fs.search" => {
+        "fs.scan" | "fs.checkpoint" | "fs.search" => {
             let query = p.get("query").and_then(Value::as_str).unwrap_or("");
             let regex = if method == "fs.search" {
                 Some(regex::Regex::new(query).map_err(err)?)
@@ -245,6 +259,7 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value, String> {
             let mut count = 0;
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             walk(
+                method == "fs.checkpoint",
                 &dir,
                 &path,
                 &regex,
@@ -254,12 +269,16 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value, String> {
                 0,
                 p["includeDirs"].as_bool().unwrap_or(false),
             )?;
+            if method == "fs.checkpoint" {
+                checkpoint(&dir, &mut output, p, deadline)?;
+            }
             Ok(json!({"entries": output}))
         }
         _ => Err(format!("unknown file method: {method}")),
     }
 }
 fn walk(
+    snapshot: bool,
     dir: &Dir,
     path: &Path,
     regex: &Option<regex::Regex>,
@@ -301,7 +320,7 @@ fn walk(
         let entry = entry.map_err(err)?;
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if [
+        let excluded = [
             ".tmp",
             ".git",
             ".pilotdeck",
@@ -311,8 +330,8 @@ fn walk(
             "build",
             "__pycache__",
         ]
-        .contains(&name.as_ref())
-        {
+        .contains(&name.as_ref());
+        if name == ".git" || (!snapshot && excluded) {
             continue;
         }
         let child = path.join(name.as_ref());
@@ -327,12 +346,20 @@ fn walk(
             .to_string_lossy()
             .to_string();
         if meta.is_dir() {
+            // Checkpoint exclusions are directory names. A regular file such
+            // as a build script named "build" still needs change tracking.
+            if snapshot
+                && (excluded || ["venv", ".cache", "coverage", ".next"].contains(&name.as_ref()))
+            {
+                continue;
+            }
             if include_dirs && regex.is_none() {
                 let mut value = metadata(meta);
                 value["path"] = json!(display);
                 output.push(value);
             }
             walk(
+                snapshot,
                 dir,
                 &child,
                 regex,
@@ -357,11 +384,152 @@ fn walk(
                     }
                 }
             } else {
+                let stamp = snapshot.then(|| fingerprint(&meta));
                 let mut value = metadata(meta);
+                if let Some(stamp) = stamp {
+                    value["stamp"] = json!(stamp);
+                }
                 value["path"] = json!(display);
                 output.push(value);
             }
         }
+    }
+    Ok(())
+}
+
+// Shell changes are observations, never restore authority. Keep their previews
+// bounded independently of explicit, version-checked file tool backups.
+fn fingerprint(meta: &cap_std::fs::Metadata) -> String {
+    use cap_std::fs::MetadataExt;
+    hash(
+        format!(
+            "{}:{}:{}:{}:{}:{}:{}:{}",
+            meta.dev(),
+            meta.ino(),
+            meta.len(),
+            meta.mode(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.ctime(),
+            meta.ctime_nsec()
+        )
+        .as_bytes(),
+    )
+}
+// Check only known instruction paths. A negative result has a version too.
+// Use the directory capability for both enumeration and reads, including links.
+fn instructions(dir: &Dir, params: &Value) -> Result<Value, String> {
+    use std::io::ErrorKind::NotFound;
+    let rules = Path::new(".pilotdeck/rules");
+    let mut names = Vec::new();
+    match dir.read_dir(rules) {
+        Ok(entries) => {
+            for (index, entry) in entries.enumerate() {
+                if index >= 10_000 {
+                    return Err("directory entry limit exceeded".into());
+                }
+                let name = entry.map_err(err)?.file_name();
+                if name.to_str().is_some_and(|name| name.ends_with(".md")) {
+                    names.push(name);
+                }
+            }
+        }
+        Err(e) if e.kind() == NotFound => {}
+        Err(e) => return Err(err(e)),
+    }
+    names.sort_unstable();
+    let mut files = Vec::new();
+    let mut count = 0;
+    let paths = [
+        PathBuf::from("PILOTDECK.md"),
+        PathBuf::from(".pilotdeck/PILOTDECK.md"),
+    ]
+    .into_iter()
+    .chain(names.into_iter().map(|name| rules.join(name)))
+    .chain([PathBuf::from("PILOTDECK.local.md")]);
+    for path in paths {
+        let rule = path.starts_with(rules);
+        if rule && count >= 100 {
+            continue;
+        }
+        match dir.metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                if rule {
+                    count += 1;
+                }
+                files.push((path, fingerprint(&meta)));
+            }
+            Ok(_) if rule => {}
+            Ok(_) => return Err("not a regular instruction file".into()),
+            Err(e) if e.kind() == NotFound => {}
+            Err(e) => return Err(err(e)),
+        }
+    }
+    let version = hash(&serde_json::to_vec(&files).map_err(err)?);
+    if params["known"].as_str() == Some(&version) {
+        return Ok(json!({"version": version}));
+    }
+    // Match the original JS string length budget, bounding bytes even for UTF-8.
+    let mut remaining = 128_000usize;
+    let mut entries = Vec::new();
+    for (path, stamp) in files {
+        let data = read_limited(dir, &path, remaining * 3)?;
+        if fingerprint(&dir.metadata(&path).map_err(err)?) != stamp {
+            return Err("instruction file changed during read".into());
+        }
+        let content = String::from_utf8_lossy(&data);
+        remaining = remaining
+            .checked_sub(content.encode_utf16().count())
+            .ok_or("remote instruction limit exceeded")?;
+        entries.push(json!({"path": path, "content": content}));
+    }
+    Ok(json!({"version": version, "entries": entries}))
+}
+
+fn checkpoint(
+    dir: &Dir,
+    entries: &mut [Value],
+    params: &Value,
+    deadline: std::time::Instant,
+) -> Result<(), String> {
+    let known: std::collections::HashSet<_> = params["known"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(1024)
+        .filter_map(Value::as_str)
+        .collect();
+    let mut budget = 1024 * 1024;
+    let mut previews = 0;
+    // Stable order so a filesystem's enumeration order cannot create edits.
+    entries.sort_unstable_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+    for entry in entries {
+        let size = entry["size"].as_u64().unwrap_or(u64::MAX);
+        if size > 500_000 || size > budget || previews >= 1024 {
+            continue;
+        }
+        if std::time::Instant::now() > deadline {
+            return Err("checkpoint scan limit exceeded".into());
+        }
+        budget -= size;
+        previews += 1;
+        let path = Path::new(text(entry, "path")?);
+        let Ok(bytes) = read(dir, path) else {
+            entry["unstable"] = json!(true);
+            continue;
+        };
+        let Ok(meta) = dir.symlink_metadata(path) else {
+            continue;
+        };
+        if !meta.is_file() || bytes.len() as u64 != size || entry["stamp"] != fingerprint(&meta) {
+            entry["unstable"] = json!(true);
+            continue;
+        }
+        let version = hash(&bytes);
+        if !known.contains(version.as_str()) {
+            entry["data"] = json!(STANDARD.encode(&bytes));
+        }
+        entry["version"] = json!(version);
     }
     Ok(())
 }

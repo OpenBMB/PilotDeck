@@ -4,13 +4,16 @@ import { useTranslation } from 'react-i18next';
 import { api } from '../../utils/api';
 import { remoteJson } from '../project-creation-wizard/data/remoteWorkspaceApi';
 import type { Project } from '../../types/app';
+import RemoteTasks from './RemoteTasks';
 import { useRemoteWorkspace } from './useRemoteWorkspace';
 
 type Forward = { id: string; remotePort: number; localPort: number; state: 'connecting' | 'connected' | 'reconnecting'; error?: string };
 export default function RemoteWorkspaceControls({ project }: { project: Project }) {
   const { t } = useTranslation();
   const status = useRemoteWorkspace(project);
-  const [open, setOpen] = useState(false), [ports, setPorts] = useState<Forward[]>([]);
+  const [dialog, setDialog] = useState<'ports' | 'tasks'>();
+  const open = dialog === 'ports';
+  const [ports, setPorts] = useState<Forward[]>([]);
   const [remotePort, setRemotePort] = useState(''), [localPort, setLocalPort] = useState('');
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
@@ -26,11 +29,15 @@ export default function RemoteWorkspaceControls({ project }: { project: Project 
       if (!stopped) timer = setTimeout(refresh, 2000);
     };
     void refresh();
-    const outside = (event: PointerEvent) => { if (!panel.current?.contains(event.target as Node)) setOpen(false); };
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false); };
-    document.addEventListener('pointerdown', outside); document.addEventListener('keydown', escape);
-    return () => { stopped = true; clearTimeout(timer); document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
+    return () => { stopped = true; clearTimeout(timer); };
   }, [base, open]);
+  useEffect(() => {
+    if (!dialog) return;
+    const outside = (event: PointerEvent) => { if (!panel.current?.contains(event.target as Node)) setDialog(undefined); };
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setDialog(undefined); };
+    document.addEventListener('pointerdown', outside); document.addEventListener('keydown', escape);
+    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', escape); };
+  }, [dialog]);
   const change = async (operation: () => Promise<unknown>) => {
     setBusy(true); setError('');
     try { await operation(); setPorts((await remoteJson<{ ports: Forward[] }>(await api.get(`${base}/ports`))).ports); }
@@ -43,11 +50,13 @@ export default function RemoteWorkspaceControls({ project }: { project: Project 
       {t(`remoteWorkspace.${status.state}`)}
     </span>
     {status.state !== 'connected' && <button type="button" onClick={status.retry} title={status.error} aria-label={t('remoteWorkspace.retry')} className="rounded p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800"><RotateCw size={13} /></button>}
-    <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className="flex items-center gap-1.5 rounded-md px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800">
+    <RemoteTasks key={project.name} project={project.name} open={dialog === 'tasks'}
+      onToggle={() => setDialog(dialog === 'tasks' ? undefined : 'tasks')} />
+    <button type="button" aria-expanded={open} onClick={() => setDialog(open ? undefined : 'ports')} className="flex items-center gap-1.5 rounded-md px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800">
       <Cable size={15} />{t('remoteWorkspace.ports')}
     </button>
     {open && <div role="dialog" aria-label={t('remoteWorkspace.ports')} className="absolute right-0 top-full z-[100] mt-2 w-[380px] max-w-[90vw] rounded-xl border border-neutral-200 bg-white p-4 text-neutral-900 shadow-xl dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-100">
-      <div className="mb-2 flex items-center justify-between"><strong>{t('remoteWorkspace.ports')}</strong><button type="button" onClick={() => setOpen(false)} aria-label={t('remoteWorkspace.close')}><X size={16} /></button></div>
+      <div className="mb-2 flex items-center justify-between"><strong>{t('remoteWorkspace.ports')}</strong><button type="button" onClick={() => setDialog(undefined)} aria-label={t('remoteWorkspace.close')}><X size={16} /></button></div>
       <p className="mb-3 text-neutral-500">{t('remoteWorkspace.portHint')}</p>
       {ports.length === 0 && <p className="my-4 text-neutral-500">{t('remoteWorkspace.noPorts')}</p>}
       <ul className="max-h-56 overflow-y-auto">{ports.map(port => <li key={port.id} className="mb-2 rounded-lg bg-neutral-50 p-2 dark:bg-neutral-800">

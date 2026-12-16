@@ -39,6 +39,9 @@ try {
         { name: 'local-demo', displayName: 'Local demo', fullPath: '/fixture/local', executionHost: 'This computer', sessions: [] },
         { name: 'remote-demo', displayName: 'Remote demo', fullPath: '/fixture/metadata', location: { kind: 'ssh', connectionId: 'fixture-host', rootPath: '/srv/demo' }, executionHost: 'Development', remoteLabel: 'Development:/srv/demo', sessions: [] },
       ];
+      else if (p === '/api/remote/projects/remote-demo/tasks') {
+        body = { tasks: [{ id: 'test-job', pid: 113, startedAt: 1700000000000, exitCode: 17 }] };
+      }
       else if (p.includes('/remote/connections/fixture-host/ports')) {
         if (request.method() === 'POST') { calls.push(request.postDataJSON()); ports = [{ id: 'forward', remotePort: 3000, localPort: 43123, state: 'connected' }]; body = ports[0]; }
         else if (request.method() === 'DELETE') { ports = []; body = { deleted: true }; }
@@ -79,13 +82,21 @@ try {
     await page.screenshot({ path: path.join(output, `${language}-${theme}.png`) });
     await dialog.getByRole('button', { name: language === 'en' ? 'Stop forwarding port 43123' : '停止转发端口 43123' }).click();
     await expect(dialog.getByRole('link')).toHaveCount(0);
+    const label = language === 'en' ? 'Remote background tasks' : '远程后台任务';
+    await page.getByRole('button', { name: label, exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    const tasks = page.getByRole('dialog', { name: label });
+    await expect(tasks.getByText('PID 113')).toBeVisible();
+    await expect(tasks.getByText(language === 'en' ? 'Failed (17)' : '失败 (17)')).toBeVisible();
     await page.keyboard.press('Escape');
+    await page.evaluate(() => window.remoteEvents({ type: 'status', state: 'slow' }));
+    await expect(page.getByText(language === 'en' ? 'Slow response' : '响应缓慢', { exact: true })).toBeVisible();
     await page.evaluate(() => window.remoteEvents({ type: 'status', state: 'reconnecting', error: 'Synthetic connection loss' }));
     await expect(page.getByRole('button', { name: language === 'en' ? 'Retry connection' : '重试连接' })).toBeVisible();
     await page.evaluate(() => window.remoteEvents({ type: 'status', state: 'connected' }));
     await expect(page.getByRole('button', { name: language === 'en' ? 'Retry connection' : '重试连接' })).toHaveCount(0);
     expect(errors).toEqual([]);
     await context.close();
-    console.log(`PASS: ${language} ${theme}, remote context navigation, live file tree, port management and connection status`);
+    console.log(`PASS: ${language} ${theme}, remote context navigation, live file tree, ports, remote tasks and connection status`);
   }
 } finally { await browser.close(); }

@@ -46,6 +46,11 @@ struct State {
     touched: Instant,
 }
 pub struct Process {
+    operation_id: String,
+    pid: Option<i32>,
+    started_at: u64,
+    task: bool,
+    project: Option<String>,
     owner: String,
     root: String,
     state: Mutex<State>,
@@ -87,16 +92,40 @@ impl Processes {
         });
     }
     pub fn dispatch(&self, method: &str, p: &Value) -> Result<Value, String> {
+        if method == "process.tasks" {
+            // Read-only project summary. No commands, output, session IDs or
+            // lease renewal. Control and output still require the owning session.
+            let project = text(p, "project")?;
+            let root = std::fs::canonicalize(text(p, "root")?).map_err(err)?;
+            let records = self.records.lock().unwrap();
+            let tasks: Vec<_> = records.iter().filter(|(_, record)| record.task
+                && record.project.as_deref() == Some(project) && std::path::Path::new(&record.root) == root)
+                .map(|(id, record)| {
+                    let state = record.state.lock().unwrap();
+                    json!({"id": id, "pid": record.pid, "startedAt": record.started_at, "exitCode": state.exit})
+                }).collect();
+            return Ok(json!({"tasks":tasks}));
+        }
         let owner = text(p, "owner")?;
         if owner.is_empty() || owner.len() > 512 {
             return Err("invalid process owner".into());
+        }
+        if method == "process.reconcileSpawn" {
+            let operation_id = text(p, "operationId")?;
+            let records = self.records.lock().unwrap();
+            let id = records
+                .iter()
+                .find(|(_, record)| record.owner == owner && record.operation_id == operation_id)
+                .map(|(id, _)| id);
+            return Ok(json!({"processId": id}));
         }
         if method == "process.list" || method == "process.touch" {
             let records = self.records.lock().unwrap();
             return Ok(
                 json!({"processes": records.iter().filter(|(_, p)| p.owner == owner).map(|(id, p)| {
                 let mut s = p.state.lock().unwrap(); s.touched = Instant::now();
-                json!({"id": id, "root": p.root, "exitCode": s.exit, "status": if s.exit.is_some() {"exited"} else {"running"}})
+                json!({"id": id, "root": p.root, "pid": p.pid, "startedAt": p.started_at,
+                "kind": if p.task { "task" } else if s.combined.is_some() { "command" } else { "terminal" }, "exitCode": s.exit, "status": if s.exit.is_some() {"exited"} else {"running"}})
             }).collect::<Vec<_>>()}),
             );
         }
@@ -212,6 +241,25 @@ impl Processes {
         }
     }
     fn spawn(&self, p: &Value, owner: &str) -> Result<Value, String> {
+        let root = std::fs::canonicalize(text(p, "root")?).map_err(err)?;
+        let cwd =
+            std::fs::canonicalize(p["cwd"].as_str().unwrap_or(text(p, "root")?)).map_err(err)?;
+        if !cwd.starts_with(&root) || !cwd.is_dir() {
+            return Err("cwd is outside workspace".into());
+        }
+        let command = text(p, "command")?;
+        if command.is_empty() || command.len() > 128 * 1024 {
+            return Err("invalid command".into());
+        }
+        let operation_id = text(p, "operationId")?.to_owned();
+        let started_at = std::time::UNIX_EPOCH
+            .elapsed()
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let project = p["project"]
+            .as_str()
+            .filter(|id| !id.is_empty() && id.len() <= 128)
+            .map(String::from);
         let mut records = self.records.lock().unwrap();
         if records.len() >= 256 {
             let oldest = records
@@ -236,16 +284,6 @@ impl Processes {
                 >= 8
         {
             return Err("process limit reached".into());
-        }
-        let root = std::fs::canonicalize(text(p, "root")?).map_err(err)?;
-        let cwd =
-            std::fs::canonicalize(p["cwd"].as_str().unwrap_or(text(p, "root")?)).map_err(err)?;
-        if !cwd.starts_with(&root) || !cwd.is_dir() {
-            return Err("cwd is outside workspace".into());
-        }
-        let command = text(p, "command")?;
-        if command.is_empty() || command.len() > 128 * 1024 {
-            return Err("invalid command".into());
         }
         let id = crate::server::random_id();
         let shell = std::env::var("SHELL")
@@ -273,6 +311,11 @@ impl Processes {
             let mut killer = child.clone_killer();
             let pid = child.process_id().map(|id| id as i32);
             record = Arc::new(Process {
+                operation_id,
+                pid,
+                started_at,
+                task: false,
+                project,
                 owner: owner.into(),
                 root: root.to_string_lossy().into(),
                 state: Mutex::new(State {
@@ -320,6 +363,11 @@ impl Processes {
             let mut child = cmd.spawn().map_err(err)?;
             let pid = child.id() as i32;
             record = Arc::new(Process {
+                operation_id,
+                pid: Some(pid),
+                started_at,
+                task: p["task"].as_bool().unwrap_or(false),
+                project,
                 owner: owner.into(),
                 root: root.to_string_lossy().into(),
                 state: Mutex::new(State {

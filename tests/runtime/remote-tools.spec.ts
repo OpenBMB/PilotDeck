@@ -192,3 +192,24 @@ test('remote glob character classes, escapes, braces and recursive patterns matc
   assert.match(text(filtered), /src\/a\.ts/); assert.match(text(filtered), /src\/b\.ts/);
   assert.doesNotMatch(text(filtered), /file0|nested|docs|src\/Z/);
 });
+
+test('literal diagnostics avoid scans while compound commands and writes retain checkpoint leases', async t => {
+  const f = await fixture(t);
+  let captured = 0, released = 0;
+  const commands: string[] = [];
+  f.workspace.run = async (_owner, command, options) => {
+    commands.push(command);
+    options?.onSpawn?.('fixture');
+    return { processId: 'fixture', stdout: '', stderr: '', exitCode: 0, truncated: false };
+  };
+  f.context.fileHistory = { trackCommand: async () => {
+    captured++;
+    return async () => { released++; };
+  } } as any;
+  for (const command of ['pwd', 'screen -ls', 'ls -la', 'tail -c 2048 download.log']) await f.invoke('bash', { command });
+  assert.equal(captured, 0);
+  for (const command of ['ls > out', 'pwd; touch x', 'cat $(touch x)', 'screen -S x -X quit', 'ls\ntouch x']) await f.invoke('bash', { command });
+  assert.equal(commands.length, 9);
+  assert.equal(captured, 5);
+  assert.equal(released, captured);
+});
