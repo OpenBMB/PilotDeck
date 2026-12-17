@@ -109,9 +109,13 @@ function packageManifest(program: string, values: string[]) {
   for (let i = 0; i < values.length; i++) {
     const value = values[i];
     if (value === "--") break;
-    if (/^(?:-w|--workspace|--workspaces|--filter)(?:=|$)/.test(value ?? "")) {
+    // npm -w takes a package name. pnpm -w switches to the workspace root
+    // without consuming the next argument, and -r may run several packages.
+    if (program === "pnpm" && /^(?:-w|--workspace-root|-r|--recursive)$/.test(value ?? "")) {
       workspaceSelection = true;
-      if (value === "-w" || value === "--workspace" || value === "--filter") i++;
+    } else if (/^(?:-w|--workspace|--workspaces|-F|--filter)(?:=|$)/.test(value ?? "")) {
+      workspaceSelection = true;
+      if (value === "-w" || value === "--workspace" || value === "-F" || value === "--filter") i++;
     } else if (value === flag || (program === "pnpm" && value === "-C")) {
       directory = values[++i] ?? "";
     } else if (value?.startsWith(flag + "=")) {

@@ -101,6 +101,18 @@ test("required checks use the script, manifest and directory under the actual li
   }
 });
 
+test("workspace scripts cannot use the local package manifest as evidence", async t => {
+  const { scope, cwd } = await workspace(t);
+  await writeFile(join(cwd, "package.json"), '{"scripts":{"test":"echo local"}}');
+  for (const command of ["pnpm -w test", "pnpm --workspace-root run build", "pnpm -r test",
+    "pnpm --recursive run build", "pnpm -F ui test", "npm -w ui test"]) {
+    scope.request.input = { command };
+    assert.equal(inspectionTargets(scope.request).unresolved, true, command);
+    const result = await reviewer(async req => req.toolChoice ? call("read_file", "package.json") : reply(allow))(scope);
+    assert.equal(result.reason, "uncertain", command);
+  }
+});
+
 test("unresolved working directories never use a same-named root script as evidence", async t => {
   const { scope } = await workspace(t);
   for (const command of ['pnpm -C "$dir" test', 'pnpm --dir="$dir" test', 'npm run build --workspace ui',
