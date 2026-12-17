@@ -1166,6 +1166,7 @@ router.get('/provider', (_req, res) => {
       exists: true,
       environmentCredentialProviderIds,
       provider: {
+        id: providerId,
         type: provider.protocol || '',
         baseUrl: provider.url || '',
         apiKey: provider.apiKey || '',

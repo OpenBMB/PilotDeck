@@ -249,6 +249,48 @@ describe('LlmConfigurationStep', () => {
     });
   });
 
+  it.each(['regional-key', ''])('restores a saved regional M4 endpoint with key %j', async (apiKey) => {
+    const endpoint = 'https://api.minimaxi.com/v1';
+    const model = 'MiniMax-M4';
+    const onSaved = vi.fn();
+    const originalFetch = mocks.authenticatedFetch.getMockImplementation()!;
+    let savedRaw = '';
+    mocks.authenticatedFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url === '/api/config/provider') {
+        return { ok: true, json: async () => ({
+          exists: true, environmentCredentialProviderIds: ['minimax'],
+          provider: { id: 'minimax', type: 'openai', baseUrl: endpoint, model, apiKey },
+        }) };
+      }
+      if (url === '/api/config/test-connections') {
+        expect(JSON.parse(String(init?.body))).toMatchObject({ providerId: 'minimax', endpoint, apiKey, models: [model] });
+        return { ok: true, json: async () => connectionTestResult(model, 'supported') };
+      }
+      if (url === '/api/config' && init?.method === 'PUT') savedRaw = JSON.parse(String(init.body)).raw;
+      return originalFetch(url, init);
+    });
+
+    render(<LlmConfigurationStep onSaved={onSaved} />);
+    const test = await screen.findByRole('button', { name: `Test connection ${model}` });
+    expect(screen.getByRole('button', { name: 'MiniMax' }).getAttribute('aria-pressed')).toBe('true');
+    if (!apiKey) {
+      expect(test).toHaveProperty('disabled', true);
+      expect(mocks.fetchProviderModels).not.toHaveBeenCalled();
+      expect(mocks.fetchRemoteDefaultModels).not.toHaveBeenCalledWith('minimax');
+      return;
+    }
+    expect(mocks.fetchProviderModels).toHaveBeenCalledWith({ providerId: 'minimax', protocol: 'openai', baseUrl: endpoint, apiKey });
+    fireEvent.click(test);
+    await screen.findByRole('button', { name: `Retest ${model}` });
+    fireEvent.click(screen.getAllByRole('button', { name: 'Continue' }).at(-1)!);
+    await waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+    expect(parseYaml(savedRaw).model.providers.minimax).toMatchObject({ url: endpoint, apiKey, models: { [model]: {} } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'MiniMax' }));
+    await waitFor(() => expect(screen.getByLabelText(/API key/)).toHaveProperty('value', ''));
+    expect(mocks.fetchProviderModels.mock.calls.some(([request]) => request.apiKey === apiKey && request.baseUrl !== endpoint)).toBe(false);
+  });
+
   it('restores an existing environment-backed provider even when its saved key is blank', async () => {
     mocks.authenticatedFetch.mockImplementation(async (url: string) => {
       if (url === '/api/config/provider') {
