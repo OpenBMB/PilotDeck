@@ -325,6 +325,7 @@ test("output authorization can only narrow a verdict and never replays the shell
     const decision = await reviewer(async req => {
       if (!calls++) return reply(first);
       assert.equal(req.tools, undefined);
+      assert.match(JSON.stringify(req.messages), /Create or overwrite files on disk/);
       assert.match(JSON.stringify(req.messages), /report\.txt/);
       assert.doesNotMatch(JSON.stringify(req.messages), /echo sample/);
       return reply(second);

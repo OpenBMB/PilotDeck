@@ -170,7 +170,8 @@ export function createApprovalReviewer(options: Options): ApprovalReviewer {
             const authority = history.filter(entry => entry.source !== "fact");
             const scope = await complete({
               systemPrompt: writeScopePrompt,
-              messages: [text({ userIntent, authority, incompleteHistory, fileWriteTargets })],
+              messages: [text({ userIntent, authority, incompleteHistory,
+                action: "Create or overwrite files on disk", fileWriteTargets })],
               ...(capabilities.supportsJsonSchema ? { outputSchema: { name: "permission_review", schema: verdict, strict: true } } : {}),
             });
             const check = parse(scope, 1)?.[0];
