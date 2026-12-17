@@ -5,17 +5,21 @@ description: Partition selected session transcripts into capability-coherent mid
 
 # Extract Stages & Evidence
 
-Read the selected session transcripts from `<work>/candidates.md`. Extract recurring subtasks, partition them into capability-coherent stages anchored by observable entry states, diagnose failures, and package structured evidence.
+Read the selected raw session transcripts from `<work>/candidates.md` in lossless turn chunks via `node "$SESSIONS" read <sessionId> --source auto --chunk-size 25 --chunk <k> --tool-chars 1200` (or narrow slices via `--turns <start>-<end>`). **Never** write custom Python/Node transcript-parsing scripts. While scanning raw chunks, systematically track: (1) **verbatim user prompts & corrections**, (2) **exact skill read logs** (`read_skill` / `SKILL.md` opens strictly before $t^*$), (3) **tool errors, non-zero exits, and failed checks**, and (4) **recovery actions & accepted outcomes**. Extract recurring subtasks, partition them into capability-coherent stages anchored by observable entry states, diagnose failures, and package structured evidence.
 
 **Diagnosis Isolation Rule**: Do NOT read `student-profile.md` during this step so each round's diagnosis stays independent of prior profiles.
 
-## 1. Stage Segmentation (Stage-Level Anchoring)
+## 1. Stage Segmentation (Domain-Mechanism Stage Anchoring)
 
-Do not anchor skills only at the whole-task level (whole-task descriptions only match task start and miss mid-task issues). Organize around **recurring mid-task stages**:
+Do not anchor skills only at the whole-task level (whole-task descriptions only match task start and miss mid-task issues). Organize around **recurring domain-mechanism mid-task stages**:
 
-- **Observable Entry State**: Define each stage strictly by what the agent sees BEFORE the failing step $t^*$ (e.g., visible files, code/API shapes, CLI errors, or user request patterns). Never use time markers ("at task start"), task-specific project names, or post-hoc root causes.
-- **Goal**: General aim of this sub-procedure without task-specific literals.
-- **Coverage**: Partition each trajectory into at most $K=5$ contiguous segments.
+- **Abstraction Floor (Domain-Mechanism vs. Generic Hygiene)**:
+  - Every `stage` MUST anchor on a **concrete, recurring technical mechanism, data/state transformation, or operational workflow** (carrying standard domain terminology and observable structural cues).
+  - **NEVER** over-abstract a technical failure into generic coding hygiene or meta-discipline (e.g., "how to edit large files", "how to read interfaces", "how to debug layers") — those lack concrete entry cues, fail natural catalog recall, and belong in `student-profile.md` or `global-conventions.md` (`scope: general`), NOT as standalone skills.
+- **De-Pollution ≠ De-Domain**: Strip private/session literals (repo names, absolute paths, commit hashes, project IDs, ticket numbers), but **PRESERVE** standard technical domain terms, data shapes, and mechanism invariants so catalog triggers remain recognizable.
+- **Observable Entry State**: Define each stage strictly by what the agent sees BEFORE the failing step $t^*$ (e.g., visible code/data/API shapes, config surfaces, CLI errors, or concrete user request verbs). Never use time markers ("at task start"), private project names, or post-hoc root causes.
+- **Goal**: General technical aim of this sub-procedure without private literals.
+- **Coverage**: Partition the session pool into at most $K=5$ capability-coherent stages.
 
 ## 2. Failure Diagnosis & Failing Step ($t^*$)
 

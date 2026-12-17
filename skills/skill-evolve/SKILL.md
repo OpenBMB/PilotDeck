@@ -17,6 +17,7 @@ Extract durable, high-leverage skills from past conversations. Resolve both **co
 ```bash
 SKILL_ROOT={{SKILL_ROOT_SHELL}}
 SESSIONS="$SKILL_ROOT/scripts/sessions.mjs"
+VERIFY="$SKILL_ROOT/scripts/verify-install.mjs"
 ```
 
 Create `<project root>/.pilotdeck/skill-evolve/<YYYYMMDD-HHmmss>/` as `<work>` and initialize `<work>/run.md`:
@@ -42,13 +43,14 @@ Run the 7 decoupled subskills in sequence:
 
 ### Step 1: Select High-Value Sessions
 Run `subskills/select-sessions/SKILL.md`.
-- Inspect available sessions with `node "$SESSIONS" list --all --limit 50`.
+- List sessions with `node "$SESSIONS" list --all --source auto --limit 50` and read raw transcripts in turn chunks via `node "$SESSIONS" read <sessionId> --source auto --chunk-size 25 --chunk 1` (or `--turns <start>-<end>`). **Never** write ad-hoc Python/Node transcript-parsing scripts.
 - Score candidate sessions by user corrections (+3), task recurrence (+3), and input recoverability (+2).
 - Produce `<work>/candidates.md`. In interactive mode, ask for quick confirmation; in headless auto mode, proceed directly.
 
 ### Step 2: Extract Stages & Diagnostic Evidence
 Run `subskills/extract-stages-evidence/SKILL.md`.
-- Segment conversation trajectories into at most 5 capability-coherent mid-task stages anchored by **observable entry states**.
+- Read raw transcripts sequentially in turn chunks via `node "$SESSIONS" read <sessionId> --source auto --chunk-size 25 --chunk <k>` (or `--turns <start>-<end> --tool-chars 1200`).
+- Segment conversation trajectories into at most 5 capability-coherent **domain-mechanism mid-task stages** anchored by **observable entry states** (preserve technical domain terms; never over-abstract into generic coding hygiene).
 - Locate the decisive failing step $t^*$ and inspect read logs strictly before $t^*$.
 - **Diagnosis Isolation**: Do NOT read `student-profile.md` during Step 2.
 - Output `<work>/stages.md` and `<work>/evidence/<slug>.md`.
@@ -73,18 +75,20 @@ Run `subskills/attribute-decision/SKILL.md`.
 ### Step 5: Draft & Evolve Skills
 Run `subskills/draft-evolve/SKILL.md`.
 - Condition on `<work>/student-profile.md`.
-- Enforce prefix-grounded observable triggers (no hindsight root causes), the Four-Part Step Contract, de-pollution, and the **Action-First Anti-Paralysis** rule.
-- Write `<work>/<slug>/v{k}/SKILL.md` and `<work>/<slug>/cases.md` (containing BOTH Positive Recall / Negative Exclusion routing cases and Natural-First execution cases).
+- **Mandatory Single-Line Frontmatter**: Every `v{k}/SKILL.md` MUST begin with `---\nname: <slug>\ndescription: <single-line text>\n---` (PilotDeck ignores missing or multi-line YAML; **NEVER** use `>-`, `>`, `|-`, `|`, or indented continuation lines). Every core entry cue in `## When to use` must appear in `description`.
+- Enforce prefix-grounded observable triggers (no hindsight root causes), **De-Pollution ≠ De-Domain** (strip private session quotes/repo names/internal IDs, preserve technical domain terms), **Environment-First Grounding** (probe live workspace/interfaces before editing), the Four-Part Step Contract, the **Action-First Anti-Paralysis** rule, and **Evolving Issue Tracker (`issues.md`) + Bounded Patch Hunks (1–3 hunks)**.
+- Write `<work>/<slug>/v{k}/SKILL.md` and `<work>/<slug>/cases.md` (containing BOTH Positive Recall / Negative Exclusion routing cases and 1 minimal `exec-1` Natural-First execution case with frozen primary + boundary/regression checks and `failure_feedback`).
 
 ### Step 6: Two-Phase Mock Evaluation (Recall + Adherence)
 Run `subskills/mock-eval/SKILL.md`.
 - **Phase A (Catalog Routing Probe)**: Test Positive Recall and Negative Exclusion against the real catalog view (`name` + `description` only, no bodies, no path hints).
-- **Phase B (Natural-First Executable Sandbox)**: Run realistic prompts in an isolated sandbox with the skill installed in `.pilotdeck/skills/` (no forced path prompt); verify natural opening, local fail-before-fix executable tests, zero-edit paralysis check, and zero leakage.
-- Apply deterministic single-part revision (`REVISE_TRIGGER` on recall miss; `REVISE_BODY` on adherence failure; at most 2 revisions).
+- **Phase B (Natural-First Executable Sandbox)**: Run realistic prompts in an isolated sandbox with the skill installed in `.pilotdeck/skills/` (no forced path prompt) and a **frozen evaluation oracle**; verify natural opening, environment probing before edits, frozen oracle integrity (restored before scoring), paired same-case non-regression gate, zero-edit paralysis check, and zero leakage.
+- Apply deterministic single-part bounded revision (`REVISE_TRIGGER` on recall miss; `REVISE_BODY` on adherence/oracle failure; update `<work>/<slug>/issues.md`; pass immediately if `v1` succeeds, at most 1 revision `v1 -> v2` per failing candidate).
 - Output `<work>/<slug>/eval-report.md`.
 
 ### Step 7: Install & Report
 Run `subskills/install-skill/SKILL.md`.
 - Install only candidates that passed BOTH Phase A (Recall/Precision) and Phase B (Adherence).
 - Back up any overwritten skill to `<work>/backup/<slug>/SKILL.md`.
-- In headless auto / isolated experiments, install to `<project root>/.pilotdeck/skills/<slug>/SKILL.md`, verify byte-for-byte equality, write `<work>/install-report.md`, and stop (do not run redundant post-install reuse loops).
+- **Mandatory Verification CLI**: For **every** installed skill (both `NEW` and updated), run `node "$VERIFY" [--before <backup>] --after <installed> --evaluated <work>/<slug>/v{k}/SKILL.md` and confirm `"ok": true` (byte-for-byte equality + valid single-line YAML frontmatter). If `"ok": false`, fix and re-verify before finishing — never install an unverified skill.
+- In headless auto / isolated experiments, install to `<project root>/.pilotdeck/skills/<slug>/SKILL.md`, record the `node "$VERIFY"` results in `<work>/install-report.md`, and stop (do not run redundant post-install reuse loops).

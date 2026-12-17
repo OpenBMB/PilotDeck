@@ -49,15 +49,34 @@ test("mock-eval enforces two-phase catalog recall/precision and natural-first sa
   assert.match(mockEval, /Negative Exclusion/);
   assert.match(mockEval, /Phase B/);
   assert.match(mockEval, /Natural-First/);
+  assert.match(mockEval, /Frozen Oracle Integrity/);
+  assert.match(mockEval, /Environment Probe/i);
+  assert.match(mockEval, /Paired Same-Case Acceptance Gate/);
+  assert.match(mockEval, /issues\.md/);
+  assert.match(mockEval, /at most 1 targeted revision/i);
   assert.match(mockEval, /REVISE_TRIGGER/);
   assert.match(mockEval, /REVISE_BODY/);
   assert.match(mockEval, /Zero-Edit Paralysis/i);
 });
 
-test("draft-evolve enforces prefix-grounded triggers, action-first anti-paralysis, and routing cases", () => {
+test("extract-stages-evidence enforces domain-mechanism abstraction floor and de-pollution without de-domaining", () => {
+  const extract = readFileSync(join(root, "subskills", "extract-stages-evidence", "SKILL.md"), "utf8");
+  assert.match(extract, /Abstraction Floor/i);
+  assert.match(extract, /Domain-Mechanism/i);
+  assert.match(extract, /De-Pollution ≠ De-Domain/);
+});
+
+test("draft-evolve enforces prefix-grounded triggers, description completeness, environment-first grounding, EIT/bounded patches, and routing cases", () => {
   const draft = readFileSync(join(root, "subskills", "draft-evolve", "SKILL.md"), "utf8");
   assert.match(draft, /Prefix-Grounded/i);
+  assert.match(draft, /Description Completeness/i);
+  assert.match(draft, /De-Pollution ≠ De-Domain/);
+  assert.match(draft, /Environment-First Grounding/i);
   assert.match(draft, /Anti-Paralysis/i);
+  assert.match(draft, /Evolving Issue Tracker/i);
+  assert.match(draft, /Bounded Patch/i);
+  assert.match(draft, /Fixture Size Cap/i);
+  assert.match(draft, /failure_feedback/);
   assert.match(draft, /Positive Recall/);
   assert.match(draft, /Negative Exclusion/);
 });
@@ -84,35 +103,61 @@ test("sessions reader handles pilotdeck restore visibility, query, limit, and pr
   assert.match(result.stdout, /old mint request/);
 });
 
-test("sessions reader parses codex rollout messages and exposes source", () => {
+test("sessions reader parses codex rollout messages, forked filenames, and user-turn chunking", () => {
   const rootDir = mkdtempSync(join(tmpdir(), "skill-evolve-codex-"));
-  const file = join(rootDir, "rollout.jsonl");
+  const file = join(rootDir, "rollout-2026-11-23-codex-1.jsonl");
+  const forkFile = join(rootDir, "rollout-2026-11-24-codex-1_fork-2.jsonl");
   const rows = [
     { type: "session_meta", payload: { session_id: "codex-1", cwd: "/tmp/mint-packages" } },
     { type: "event_msg", payload: { type: "user_message", message: "Please inspect Mint instructions" } },
-    { type: "response_item", payload: { item: { type: "message", role: "assistant", content: [{ text: "I inspected the project." }] } } },
     { type: "response_item", payload: { item: { type: "function_call", name: "read_file", arguments: "{\"path\":\"README.md\"}" } } },
     { type: "response_item", payload: { item: { type: "function_call_output", output: "README contents" } } },
+    { type: "response_item", payload: { item: { type: "message", role: "assistant", content: [{ text: "I inspected the project." }] } } },
+    { type: "event_msg", payload: { type: "user_message", message: "Now check tests" } },
+    { type: "response_item", payload: { item: { type: "message", role: "assistant", content: [{ text: "Tests passed." }] } } },
   ];
   writeFileSync(file, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n{"partial":`);
+  writeFileSync(forkFile, `${rows.slice(0, 2).map((row) => JSON.stringify(row)).join("\n")}\n`);
   const script = join(root, "scripts", "sessions.mjs");
   const list = spawnSync(process.execPath, [script, "list", "--source", "codex", "--query", "Mint", "--limit", "30"], {
     env: { ...process.env, CODEX_SESSIONS_ROOT: rootDir },
     encoding: "utf8",
   });
   assert.equal(list.status, 0);
-  assert.match(list.stdout, /codex \| codex-1/);
+  assert.match(list.stdout, /codex \| codex-1 \|/);
+  assert.match(list.stdout, /codex \| codex-1_fork-2 \|/);
   const read = spawnSync(process.execPath, [script, "read", "codex-1", "--source", "codex", "--tool-chars", "20"], {
     env: { ...process.env, CODEX_SESSIONS_ROOT: rootDir },
     encoding: "utf8",
   });
   assert.equal(read.status, 0);
   assert.match(read.stdout, /source: codex/);
+  assert.match(read.stdout, /turns: 2/);
   assert.match(read.stdout, /Mint instructions/);
   assert.match(read.stdout, /\[tool_call\] read_file/);
+  assert.match(read.stdout, /\[tool_result\] README contents/);
+
+  const slice = spawnSync(process.execPath, [script, "read", "codex-1", "--source", "codex", "--turns", "1-1"], {
+    env: { ...process.env, CODEX_SESSIONS_ROOT: rootDir },
+    encoding: "utf8",
+  });
+  assert.equal(slice.status, 0);
+  assert.match(slice.stdout, /showing_turns: 1-1/);
+  assert.match(slice.stdout, /## Turn 1/);
+  assert.doesNotMatch(slice.stdout, /## Turn 2/);
+
+  const chunked = spawnSync(process.execPath, [script, "read", "codex-1", "--source", "codex", "--chunk-size", "1", "--chunk", "2"], {
+    env: { ...process.env, CODEX_SESSIONS_ROOT: rootDir },
+    encoding: "utf8",
+  });
+  assert.equal(chunked.status, 0);
+  assert.match(chunked.stdout, /chunk: 2\/2/);
+  assert.match(chunked.stdout, /## Turn 2/);
+  assert.match(chunked.stdout, /Now check tests/);
+  assert.doesNotMatch(chunked.stdout, /## Turn 1/);
 });
 
-test("verify-install enforces evaluated bytes and allowed heading scope", () => {
+test("verify-install enforces evaluated bytes, single-line frontmatter, and allowed heading scope", () => {
   const dir = mkdtempSync(join(tmpdir(), "skill-evolve-verify-"));
   const before = join(dir, "before.md");
   const after = join(dir, "after.md");
@@ -123,7 +168,16 @@ test("verify-install enforces evaluated bytes and allowed heading scope", () => 
   writeFileSync(after, changed);
   writeFileSync(evaluated, changed);
   assert.equal(verifyInstall({ before, after, evaluated, allowedScope: ["Rules"] }).ok, true);
+  assert.equal(verifyInstall({ after, evaluated }).ok, true);
+  writeFileSync(after, "## Rules\nno frontmatter\n");
+  writeFileSync(evaluated, "## Rules\nno frontmatter\n");
+  assert.equal(verifyInstall({ after, evaluated }).ok, false);
+  const multiline = "---\nname: demo\ndescription: >\n  wrapped\n---\n\n## Rules\nchanged\n";
+  writeFileSync(after, multiline);
+  writeFileSync(evaluated, multiline);
+  assert.equal(verifyInstall({ after, evaluated }).ok, false);
   writeFileSync(after, changed.replace("description: Demo", "description: Changed"));
+  writeFileSync(evaluated, changed);
   assert.equal(verifyInstall({ before, after, evaluated, allowedScope: ["Rules"] }).ok, false);
   writeFileSync(after, changed.replace("description: Demo", "description: Demo").replace("## Other\nsame", "## New\nnew"));
   writeFileSync(evaluated, readFileSync(after));

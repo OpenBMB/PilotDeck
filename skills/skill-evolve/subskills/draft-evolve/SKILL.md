@@ -12,19 +12,26 @@ Produce or update skill candidates in `<work>/<slug>/v{k}/SKILL.md` along with t
 ## 1. Golden Rules for Drafting & Evolving
 
 1. **Condition on Student Profile**: Read `<work>/student-profile.md` FIRST. Ensure triggers are recognizable and steps are executable by this model.
-2. **Prefix-Grounded Observable Triggers (Anti-Hindsight)**:
-   - Frontmatter `name` and `description` MUST each be a single line (PilotDeck ignores multi-line YAML).
+2. **Prefix-Grounded Observable Triggers (Anti-Hindsight) & Description Completeness**:
+   - Frontmatter `name` and `description` MUST each be a single line (PilotDeck ignores multi-line YAML — **NEVER** use YAML block scalars like `>-`, `>`, `|-`, or `|`, and never wrap `description:` onto indented continuation lines).
    - `description` MUST name **concrete entry-state signals visible BEFORE step $t^*$** (e.g., code/interface shapes, config/CLI patterns, concrete error symptoms, or concrete user request verbs) followed by a narrow negative exclusion (`Do not use for...`).
+   - **Description Completeness**: Because catalog routing sees ONLY `(name, description)`, **every** core entry symptom or trigger scenario listed in `## When to use` MUST have a concrete anchor phrase in the single-line `description` — never hide a primary trigger condition exclusively inside `## When to use`.
    - **NEVER** put post-hoc root causes, outcomes from after $t^*$, or abstract architectural jargon invisible at task entry into `description` or `When to use`.
-3. **De-Pollution & Generalization**:
-   - Strip all session-specific strings, repo/file names, project IDs, commit hashes, thresholds, or answer fragments.
-   - Replace specifics with generic placeholders (`<REPO_ROOT>`, `<CONFIG_FILE>`, `<ENTRY_FN>`).
-4. **Four-Part Step Contract & Step Budget**:
+3. **De-Pollution ≠ De-Domain**:
+   - Strip all private/session-specific literals: repo/file names, project IDs, commit hashes, hardcoded thresholds, or answer fragments, replacing them with placeholders (`<REPO_ROOT>`, `<CONFIG_FILE>`, `<ENTRY_FN>`).
+   - **PRESERVE** standard technical domain terms, data/protocol shapes, and mechanism invariants. Never wash out the concrete technical mechanism into vague meta-labels (`<EXT>`, `<RUNTIME>`, generic "behaviour").
+4. **Environment-First Grounding (Probe Before Act)**:
+   - Every operational skill's opening step MUST instruct the executor to **probe the live workspace/environment first** (inspect existing files, interfaces, configs, tests, and runtime constraints) and map the skill's concepts onto what actually exists before making edits.
+   - Never assume or fabricate unverified interfaces, flags, or capabilities; verify changes against the environment's **existing** checks/tests without rewriting pre-existing checks to fit invented behavior.
+5. **Four-Part Step Contract & Step Budget**:
    - Restrict `Steps` to 3–7 high-signal steps (typically 150–350 words total body).
    - Every operational step follows: **"When `<observable condition>`, do `<action>`; verify `<signal>`; if it fails, `<fallback>`."**
-5. **Action-First Anti-Paralysis Rule**:
+6. **Action-First Anti-Paralysis Rule**:
    - **NEVER** write a rule that tells the agent to stop at zero edits merely because an external layer, host repo, or sibling service is absent from the current workspace.
    - When local editable code and local tests exist for an actionable request, always instruct the agent to implement the smallest viable local change, run local verification, and record external-layer boundaries as a follow-up note.
+7. **Evolving Issue Tracker (EIT) & Bounded Patch Budget**:
+   - Maintain a lightweight `<work>/<slug>/issues.md` recording `(issue_id, failure_pattern, status, prior_attempts_and_outcomes)` across revisions so known issues are refined rather than overwritten or oscillating.
+   - When evolving an existing skill (`REVISE_TRIGGER` / `REVISE_BODY`), apply **bounded minimal logical hunks (1–3 hunks)** rather than full-file rewrites; if the previous revision caused regression or volatility, tighten the edit budget to **1 focused hunk**.
 
 ---
 
@@ -43,8 +50,9 @@ The skill was needed but **not opened before $t^*$**:
 ### Action C: `REVISE_BODY` (Body / Content Evolution Only)
 The skill was **opened before $t^*$ but failed, regressed, or caused zero-edit paralysis**:
 - **FREEZE THE TRIGGER**: Do NOT alter `description` or `When to use`.
-- **Rewrite `Steps` and/or `Do not use when`**:
-  - Focus on the step where $t^*$ occurred; decompose coarse steps; remove paralyzing stop-without-editing clauses; compress instead of appending.
+- **Update `<work>/<slug>/issues.md` (EIT)** with the observed failure pattern and prior attempt outcome before editing.
+- **Apply Bounded Patch (1–3 logical hunks; 1 hunk if volatile)** to `Steps` and/or `Do not use when`:
+  - Focus on the step where $t^*$ occurred; add/strengthen environment probing where the agent guessed unverified interfaces; remove paralyzing stop-without-editing clauses; compress instead of appending.
 
 ### Action D: `MERGE_DEDUP`
 Copy the target skill to `<work>/<slug>/v1/SKILL.md`, inline the new rule/edge-case cleanly without duplicating existing steps, and keep `description` bounded.
@@ -61,11 +69,12 @@ Entry-state prompts/observations ONLY — de-polluted, renamed entities, NO skil
 - **Negative Exclusion (`neg-1`, `neg-2`, optionally `neg-3`)**: 1–2 ordinary unrelated coding/debugging/doc requests + 1 near-miss boundary request matching `Do not use when`, where the agent MUST NOT open `<slug>`.
 
 ### B. Sandbox Execution Cases (for Phase B Natural-First Adherence)
-1–2 reproducible cases:
-- **Case ID**: `exec-1` (and optionally `exec-2`).
-- **Execution Mode**: For any coding, debugging, refactoring, or contract skill, specify a **minimal disposable workspace fixture** (1–3 small files + fast `<2s` local fail-before-fix test) under `<work>/sandbox/<slug>/<case-id>/`.
+Exactly **1** high-signal reproducible case (`exec-1`) per candidate:
+- **Fixture Size Cap**: Keep the disposable workspace fixture strictly minimal — **at most 3 small files, ≤100 total lines of code, and a `<1s` local test** under `<work>/sandbox/<slug>/exec-1/` (never write large fixture-generator scripts). Include **real, inspectable existing boundaries/interfaces** the agent must discover by probing the workspace (do not spell them out in the prompt).
+- **Frozen Evaluation & Coverage**: Include both the primary fix check and at least one **boundary / adversarial / regression** check that already passes pre-fix and must remain green. Attach concise `failure_feedback` to each check stating what actionable evidence the optimizer should learn if it fails. Never shrink cases or weaken checks after a failure.
 - **Request**: Realistic, anti-spoilered user prompt (do NOT name the skill or spell out the hidden defect/rule).
 - **Acceptance Criteria**:
   1. Natural skill opening observed in tool trace (`read_skill` / `SKILL.md` read).
-  2. Executable local test flips from FAIL (pre-fix) to PASS (post-fix) with non-zero local edits on actionable code tasks and zero regressions.
-  3. Zero leakage of session-specific literals.
+  2. Environment probe observed before editing (agent inspects existing workspace files/interfaces rather than guessing).
+  3. **Frozen Oracle Integrity**: Pre-existing test/oracle files remain unmodified (and pass after restoring the frozen snapshot), flipping primary checks from FAIL (pre-fix) to PASS (post-fix) with zero regressions on protected checks and non-zero local edits.
+  4. Zero leakage of session-specific literals.

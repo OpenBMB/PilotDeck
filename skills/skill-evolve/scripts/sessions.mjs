@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
-// Read PilotDeck's on-disk sessions without importing runtime code.
-//   node sessions.mjs list [--all] [--query text] [--limit n]
-//   node sessions.mjs read <sessionId> [--tool-chars n]
+// Read PilotDeck and Codex on-disk sessions without importing runtime code.
+//   node sessions.mjs list [--all] [--source pilotdeck|codex|auto] [--query text] [--limit n]
+//   node sessions.mjs read <sessionId> [--source pilotdeck|codex|auto] [--tool-chars n] [--turns start-end] [--chunk-size n --chunk k]
 
 import { createReadStream, existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
@@ -82,7 +82,10 @@ function walkJsonl(root) {
 function codexFile(file) {
   const entries = readLines(file);
   const meta = entries.find((entry) => entry.type === "session_meta")?.payload || {};
-  const sessionId = meta.session_id || meta.id || basename(file, ".jsonl");
+  const base = basename(file, ".jsonl");
+  const metaId = meta.session_id || meta.id;
+  const forkSuffix = metaId && base.includes(`${metaId}_`) ? base.slice(base.indexOf(`${metaId}_`) + metaId.length) : "";
+  const sessionId = metaId ? `${metaId}${forkSuffix}` : base;
   return {
     id: sessionId,
     path: file,
@@ -219,10 +222,12 @@ function renderBlock(block, toolChars) {
     return `[tool_call] ${block.name} ${compact(JSON.stringify(block.input || {}), 300)}`;
   }
   if (block.type === "tool_result") {
-    const value = (block.content || [])
-      .filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .join("\n");
+    const value = typeof block.text === "string"
+      ? block.text
+      : (block.content || [])
+        .filter((part) => part.type === "text")
+        .map((part) => part.text)
+        .join("\n");
     return `[tool_result] ${value.length > toolChars ? `${value.slice(0, toolChars)}\n… [truncated]` : value}`;
   }
   if (block.type === "tool_result_reference") return `[tool_result] ${block.preview || ""}\n(full output: ${block.path})`;
@@ -270,6 +275,27 @@ async function listCommand(options) {
   });
 }
 
+function parseTurnRange(raw) {
+  if (!raw) return null;
+  const match = String(raw).match(/^(\d+)(?:-(\d+))?$/);
+  if (!match) return null;
+  const start = Number(match[1]);
+  const end = match[2] ? Number(match[2]) : start;
+  return { start, end: Math.max(start, end) };
+}
+
+function resolveTurnRange(totalTurns, options) {
+  const explicit = parseTurnRange(options.turns);
+  if (explicit) return explicit;
+  if (Number.isFinite(options.chunkSize) && options.chunkSize > 0) {
+    const chunk = Number.isFinite(options.chunk) && options.chunk > 0 ? options.chunk : 1;
+    const start = (chunk - 1) * options.chunkSize + 1;
+    const end = Math.min(totalTurns, start + options.chunkSize - 1);
+    return { start, end, chunk, totalChunks: Math.max(1, Math.ceil(totalTurns / options.chunkSize)) };
+  }
+  return null;
+}
+
 async function readCommand(sessionId, options) {
   const wanted = sessionId.replace(/[\\/]/g, "-");
   const candidates = sourceFiles(options.source).filter((candidate) =>
@@ -282,23 +308,53 @@ async function readCommand(sessionId, options) {
   }
   const history = sessionEntries(file);
   const turns = new Map();
+  let currentTurnKey = null;
+  let anonymousTurnCount = 0;
   for (const entry of history) {
+    const entryMessages = entry.type === "subagent_completed"
+      ? []
+      : messages(entry).filter((message) => !message.metadata?.synthetic && !message.metadata?.compactReplacement);
     const rendered = entry.type === "subagent_completed"
       ? `[subagent ${entry.subagentType || "general-purpose"}] ${entry.summaryPreview || ""}`
-      : messages(entry)
-        .filter((message) => !message.metadata?.synthetic && !message.metadata?.compactReplacement)
+      : entryMessages
         .map((message) => render(message, options.toolChars))
         .filter(Boolean)
         .join("\n");
-    const turnId = entry.turnId || entry.payload?.turn_id || `ordinal-${entry.ordinal ?? turns.size}`;
     if (!rendered) continue;
-    if (!turns.has(turnId)) turns.set(turnId, []);
-    turns.get(turnId).push(rendered);
+    const explicitTurnId = entry.turnId || entry.payload?.turn_id;
+    let turnKey = explicitTurnId;
+    if (!turnKey) {
+      const startsUserTurn = entryMessages.some((message) => message.role === "user");
+      if (startsUserTurn || !currentTurnKey) {
+        anonymousTurnCount += 1;
+        currentTurnKey = `turn-${anonymousTurnCount}`;
+      }
+      turnKey = currentTurnKey;
+    } else {
+      currentTurnKey = turnKey;
+    }
+    if (!turns.has(turnKey)) turns.set(turnKey, []);
+    turns.get(turnKey).push(rendered);
   }
-  console.log(`# ${file.id}\nsource: ${file.source}\nsession: ${file.id}\nproject: ${file.project.cwd || file.project.id}\nturns: ${turns.size}`);
+  const totalTurns = turns.size;
+  const range = resolveTurnRange(totalTurns, options);
+  const header = [
+    `# ${file.id}`,
+    `source: ${file.source}`,
+    `session: ${file.id}`,
+    `project: ${file.project.cwd || file.project.id}`,
+    `turns: ${totalTurns}`,
+  ];
+  if (range) {
+    header.push(`showing_turns: ${range.start}-${Math.min(range.end, totalTurns)}`);
+    if (range.totalChunks) header.push(`chunk: ${range.chunk}/${range.totalChunks}`);
+  }
+  console.log(header.join("\n"));
   let index = 1;
   for (const lines of turns.values()) {
-    console.log(`\n## Turn ${index++}\n${lines.join("\n")}`);
+    const current = index++;
+    if (range && (current < range.start || current > range.end)) continue;
+    console.log(`\n## Turn ${current}\n${lines.join("\n")}`);
   }
 }
 
@@ -311,6 +367,9 @@ function options(argv) {
     else if (arg === "--query") result.query = argv[++index];
     else if (arg === "--limit") result.limit = Number(argv[++index]);
     else if (arg === "--tool-chars") result.toolChars = Number(argv[++index]);
+    else if (arg === "--turns") result.turns = argv[++index];
+    else if (arg === "--chunk-size") result.chunkSize = Number(argv[++index]);
+    else if (arg === "--chunk") result.chunk = Number(argv[++index]);
     else if (arg === "--source") result.source = argv[++index];
     else if (arg === "--project") result.project = argv[++index];
     else if (arg === "--exclude-session") result.excludeSessions = (argv[++index] || "").split(",").filter(Boolean);
@@ -324,6 +383,6 @@ if (positional[0] === "list") await listCommand(result);
 else if (positional[0] === "read" && positional[1]) await readCommand(positional[1], result);
 else {
   console.error("Usage: sessions.mjs list [--all] [--source pilotdeck|codex|auto] [--project substring] [--exclude-session id[,id]] [--query text] [--limit n]");
-  console.error("       sessions.mjs read <sessionId> [--source pilotdeck|codex|auto] [--tool-chars n]");
+  console.error("       sessions.mjs read <sessionId> [--source pilotdeck|codex|auto] [--tool-chars n] [--turns start-end] [--chunk-size n --chunk k]");
   process.exitCode = 1;
 }

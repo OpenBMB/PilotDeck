@@ -52,10 +52,31 @@ function within(path, scopes) {
   return scopes.some((scope) => path === scope || path.startsWith(`${scope} > `));
 }
 
+function validateFrontmatter(frontmatter) {
+  const errors = [];
+  if (!frontmatter || !frontmatter.startsWith("---\n") || !frontmatter.endsWith("\n---")) {
+    errors.push("missing YAML frontmatter block (--- ... ---)");
+    return errors;
+  }
+  const body = frontmatter.split(/\r?\n/).slice(1, -1);
+  const nameLine = body.find((line) => /^name:\s*/.test(line));
+  const descLine = body.find((line) => /^description:\s*/.test(line));
+  if (!nameLine || !/^name:\s*\S+/.test(nameLine) || /^name:\s*[>|]/.test(nameLine)) {
+    errors.push("frontmatter must include a single-line non-empty name field");
+  }
+  if (!descLine || !/^description:\s*\S+/.test(descLine) || /^description:\s*[>|]/.test(descLine)) {
+    errors.push("frontmatter must include a single-line non-empty description field");
+  }
+  if (body.some((line) => /^\s+\S/.test(line))) {
+    errors.push("frontmatter must not contain multi-line indented YAML values");
+  }
+  return errors;
+}
+
 export function verifyInstall({ before, after, evaluated, allowedScope = [] }) {
   const result = {
     ok: true,
-    beforeSha256: sha256(before),
+    beforeSha256: before ? sha256(before) : null,
     afterSha256: sha256(after),
     evaluatedSha256: sha256(evaluated),
     errors: [],
@@ -64,8 +85,13 @@ export function verifyInstall({ before, after, evaluated, allowedScope = [] }) {
     result.ok = false;
     result.errors.push("after does not match the evaluated SKILL.md byte-for-byte");
   }
-  const oldDoc = parseDocument(before);
   const newDoc = parseDocument(after);
+  for (const err of validateFrontmatter(newDoc.frontmatter)) {
+    result.ok = false;
+    result.errors.push(err);
+  }
+  if (!before) return result;
+  const oldDoc = parseDocument(before);
   const scopes = allowedScope.map((scope) => scope.trim()).filter(Boolean);
   if (oldDoc.frontmatter !== newDoc.frontmatter && !scopes.includes("frontmatter")) {
     result.ok = false;
@@ -106,8 +132,8 @@ function parseArgs(argv) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = parseArgs(process.argv.slice(2));
-  if (!args.before || !args.after || !args.evaluated) {
-    console.error("Usage: verify-install.mjs --before FILE --after FILE --evaluated FILE [--allowed-scope '## Section > ### Subsection']");
+  if (!args.after || !args.evaluated) {
+    console.error("Usage: verify-install.mjs [--before FILE] --after FILE --evaluated FILE [--allowed-scope '## Section > ### Subsection']");
     process.exitCode = 2;
   } else {
     try {

@@ -16,12 +16,15 @@ Install ONLY candidates whose `eval-report.md` recorded **`Final Status: PASSED`
 - **Headless Auto / Isolated Experiment Mode**: Install to `<project_root>/.pilotdeck/skills/<slug>/SKILL.md`.
 - **Interactive Mode**: Let the user choose between `${PILOT_HOME:-~/.pilotdeck}/skills/<slug>/SKILL.md` (user-level default) and `<project_root>/.pilotdeck/skills/<slug>/SKILL.md` (project-level). Built-in skills are read-only; overrides always go to user level.
 
-## 3. Backup & Byte-for-Byte Verification
+## 3. Backup, Frontmatter Gate & Byte-for-Byte Verification
 
-Before modifying, replacing, merging, or deleting any existing installed skill:
-1. Create `<work>/backup/<slug>/`.
-2. Copy the current `SKILL.md` to `<work>/backup/<slug>/SKILL.md`.
-3. After writing the approved `v{k}/SKILL.md`, verify byte-for-byte equality (`cmp`) between the evaluated file and the installed file.
+1. Before modifying, replacing, merging, or deleting any existing installed skill, create `<work>/backup/<slug>/` and copy the current `SKILL.md` there.
+2. Write the approved `<work>/<slug>/v{k}/SKILL.md` to the resolved target path.
+3. Run the verification CLI for **every** installed skill (both `NEW` and updated) and record its JSON output (`"ok": true`) in `<work>/install-report.md`:
+   ```bash
+   node "$VERIFY" [--before <backup>] --after <installed> --evaluated <work>/<slug>/v{k}/SKILL.md
+   ```
+   This enforces **byte-for-byte equality** AND **valid single-line YAML frontmatter** (`---` with single-line `name:` and `description:`, no `>-` or `|` block scalars). If verification returns `"ok": false`, fix the candidate (and re-copy byte-for-byte) until `node "$VERIFY"` exits 0 before finishing.
 
 ## 4. Install Receipt & Clean Stop
 

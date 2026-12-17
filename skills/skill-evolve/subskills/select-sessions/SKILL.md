@@ -12,18 +12,24 @@ Select 1 to 5 high-value conversation sessions for skill evolution. If the user 
 Run:
 
 ```bash
-node "$SESSIONS" list --all --limit 50
+node "$SESSIONS" list --all --source auto --limit 50
 ```
 
-Add `--query "<keywords>"` when the user mentions a specific domain or topic.
+Add `--query "<keywords>"` when the user mentions a specific domain or topic. **Never** write ad-hoc Python/Node scripts to parse JSONL transcripts — always reuse `$SESSIONS`.
 
 ## 2. Heuristic Value Scoring
 
-For candidate sessions, inspect transcripts using:
+For candidate sessions, read raw transcripts in lossless turn chunks using:
 
 ```bash
-node "$SESSIONS" read <sessionId> --tool-chars 2000
+node "$SESSIONS" read <sessionId> --source auto --chunk-size 25 --chunk 1 --tool-chars 1200
 ```
+
+Use `--chunk 2`, `--chunk 3`, or `--turns <start>-<end>` to read additional slices of long sessions. While scanning raw chunks, focus on four high-signal anchors without dropping context:
+- **Verbatim user prompts & corrections** (redirections, constraints, recurring preferences);
+- **Skill reads** (`read_skill` / `SKILL.md` opens and which turns they occurred in);
+- **Tool errors & retries** (non-zero exit codes, failed assertions, denied/rejected calls);
+- **Final accepted outcomes** (what the user confirmed or merged).
 
 Score each session using these evidence-based rules:
 
@@ -36,7 +42,7 @@ Score each session using these evidence-based rules:
 
 ## 3. Output Artifact
 
-Write `<work>/candidates.md`:
+Write `<work>/candidates.md`. **Full-Pool Coverage Rule**: Every non-meta session returned by `sessions.mjs list --all --source auto` MUST appear in the table below with its score and an explicit `Selected` or `Excluded (<reason>)` decision — never silently skip sessions in the pool.
 
 ```markdown
 # Session Candidates
