@@ -55,7 +55,10 @@ function matchRulePattern(
     const readOnly = context?.mode === "plan";
     return (readOnly && type === "general-purpose" ? "explore" : type) === agentType(rule.pattern.slice(5));
   }
-  if (FILE_PATH_PATTERN_TOOLS.has(toolName)) return matchFilePathPattern(rule.pattern, toolName, input, context);
+  if (FILE_PATH_PATTERN_TOOLS.has(toolName)) {
+    const file = resolveInputFilePath(input, context, toolName);
+    return !!file && matchFilePathPattern(rule.pattern, file, rule.behavior === "allow");
+  }
   return true;
 }
 
@@ -147,9 +150,29 @@ function readCommand(input: unknown): string {
   return "";
 }
 
-function matchFilePathPattern(pattern: string, tool: string, input: unknown, context: PermissionContext | undefined): boolean {
-  const filePath = resolveInputFilePath(input, context, tool);
-  return filePath ? wildcardToRegExp(normalizePathForPattern(pattern)).test(normalizePathForPattern(filePath)) : false;
+function matchFilePathPattern(pattern: string, file: string, allow: boolean): boolean {
+  const normalized = normalizePathForPattern(pattern);
+  const matcher = wildcardToRegExp(normalized);
+  const literal = matcher.test(normalizePathForPattern(file));
+  // A grant needs both the requested and actual paths in scope. Restrictions
+  // apply to either spelling, including aliases and not-yet-created files.
+  if (allow && !literal) return false;
+  if (!allow && literal) return true;
+  const destination = resolveRealWritePath(file);
+  if (!destination) return false;
+  if (!path.isAbsolute(normalized)) return matcher.test(normalizePathForPattern(destination));
+
+  const wildcard = normalized.indexOf("*");
+  if (wildcard < 0 && !allow) {
+    return resolveRealWritePath(path.resolve(normalized)) === destination;
+  }
+
+  // Resolve only the fixed directory prefix. Keep the wildcard relative to
+  // that root so a link below it cannot silently widen the grant.
+  const split = normalized.lastIndexOf("/", wildcard < 0 ? normalized.length : wildcard) + 1;
+  const root = resolveRealWritePath(path.resolve(normalized.slice(0, split)));
+  if (!root || destination === root || !isPathWithinRoot(destination, root)) return false;
+  return wildcardToRegExp(normalized.slice(split)).test(normalizePathForPattern(path.relative(root, destination)));
 }
 
 function isFileInputInsideWorkspace(
@@ -193,11 +216,12 @@ export function readFilePath(input: unknown, tool?: string): string {
 
 function isPathWithinRoot(candidate: string, root: string): boolean {
   const relative = path.relative(root, candidate);
-  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  return relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative);
 }
 
 function normalizePathForPattern(value: string): string {
-  return value.replace(/\\/g, "/");
+  if (process.platform !== "win32") return value;
+  return value.replace(/\\/g, "/").replace(/^[a-z]:/i, drive => drive.toUpperCase());
 }
 
 function wildcardToRegExp(pattern: string, flags?: string): RegExp {

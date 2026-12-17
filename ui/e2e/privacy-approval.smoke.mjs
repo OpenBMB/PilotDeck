@@ -163,6 +163,22 @@ for (const [lang, mode] of [
       await expect(rows.nth(5).locator('select')).toHaveValue('disallowedTools');
       await page.waitForTimeout(2450);
       await snap('common');
+
+      // A project override must survive reload without replacing the global rule.
+      const search = rows.nth(3).locator('select');
+      await project.selectOption('/work');
+      await expect(search).toHaveValue('default');
+      await search.selectOption('disallowedTools');
+      await expect.poll(() => readPermissionSettings(env).projectRules?.['/work']?.disallowedTools).toEqual(['web_search']);
+      await page.reload();
+      await expect(search).toHaveValue('allowedTools');
+      await project.selectOption('/work');
+      await expect(search).toHaveValue('disallowedTools');
+      await search.selectOption('default');
+      await expect.poll(() => readPermissionSettings(env).projectRules?.['/work']).toBeUndefined();
+      await project.selectOption('');
+      await expect(search).toHaveValue('allowedTools');
+
       await group(4).click();
       await root.locator('.security-more button').filter({ hasText: 'MCP' }).click();
       await expect(rows).toHaveCount(1);
