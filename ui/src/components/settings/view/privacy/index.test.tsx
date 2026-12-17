@@ -51,6 +51,16 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+it('groups approval, tool rules and privacy under matching section headings', async () => {
+  await open();
+  expect(screen.getAllByRole('heading', { level: 2 }).map(heading => heading.textContent)).toEqual([
+    'permissions.approvals', 'permissions.rules', 'permissions.dataPrivacy',
+  ]);
+  expect(screen.getByRole('region', { name: 'permissions.approvals' }).contains(
+    screen.getByRole('combobox', { name: 'permissions.approvalModel' }),
+  )).toBe(true);
+});
+
 it('opening and reopening privacy never writes or disables global full access', async () => {
   permissions = { skipPermissions: true, allowedTools: ['read_file'], askTools: ['bash'], disallowedTools: ['blocked'] };
   const first = await open();

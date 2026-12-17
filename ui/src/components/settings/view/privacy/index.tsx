@@ -102,8 +102,9 @@ export default function PrivacySections({ title, projects = [] }: { title: strin
   return (
     <div className="security-page-content">
       <span className="sr-only">{title}</span>
-      <section className="security-card general-card" aria-label={t('permissions.approvalModel')}>
-        <div data-model-reference="approval.model" tabIndex={-1}>
+      <section aria-labelledby="security-approval-title">
+        <h2 id="security-approval-title">{t('permissions.approvals')}</h2>
+        <div className="security-card general-card" data-model-reference="approval.model" tabIndex={-1}>
           <GeneralSettingRow icon={<GeneralSettingsIcon icon={Bot} />}
             title={t('permissions.approvalModel')} htmlFor="security-approval-model"
             detail={t(missing ? 'permissions.missingModel' : 'permissions.modelHint')}>

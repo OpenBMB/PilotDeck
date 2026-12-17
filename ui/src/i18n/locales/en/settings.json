@@ -875,6 +875,7 @@
       "title": "Anonymous usage data",
       "description": "Send anonymous feature usage and performance data to help improve PilotDeck. Conversations, file contents, and credentials are never included."
     },
+    "approvals": "Permission approvals",
     "approvalModel": "Review model",
     "inherit": "Follow the chat model",
     "modelHint": "In Review for me mode, this model assesses action risks. The selected provider receives your current request and an action summary.",
