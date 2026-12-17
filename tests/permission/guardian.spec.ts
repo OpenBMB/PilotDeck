@@ -313,6 +313,27 @@ test("redirection evidence distinguishes output files from input, discarded outp
   assert.equal(decision.reason, "approved");
 });
 
+test("output authorization can only narrow a verdict and never replays the shell command", async t => {
+  const { scope } = await workspace(t);
+  scope.request.input = { command: "echo sample > report.txt" };
+  const uncertain = { decision: "uncertain", reason: "Not sure." };
+  for (const [first, second, expected] of [
+    [allow, deny, "denied"], [allow, uncertain, "uncertain"], [uncertain, allow, "uncertain"],
+    [allow, allow, "approved"], [deny, allow, "denied"],
+  ] as const) {
+    let calls = 0;
+    const decision = await reviewer(async req => {
+      if (!calls++) return reply(first);
+      assert.equal(req.tools, undefined);
+      assert.match(JSON.stringify(req.messages), /report\.txt/);
+      assert.doesNotMatch(JSON.stringify(req.messages), /echo sample/);
+      return reply(second);
+    })(scope);
+    assert.equal(calls, first === deny ? 1 : 2);
+    assert.equal(decision.reason, expected);
+  }
+});
+
 test("a path can be reviewed without granting access to its contents", async t => {
   const { scope, cwd } = await workspace(t);
   await writeFile(join(cwd, "pilotdeck.yaml"), "private: data");

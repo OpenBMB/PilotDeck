@@ -2,10 +2,10 @@ import { isDeepStrictEqual } from "node:util";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { extractStructuredOutput } from "../../model/structuredOutput/extractStructuredOutput.js";
 import type { ModelRuntime } from "../../model/ModelRuntime.js";
-import type { CanonicalMessage, CanonicalModelResponse, CanonicalToolCall } from "../../model/protocol/canonical.js";
+import type { CanonicalMessage, CanonicalModelRequest, CanonicalModelResponse, CanonicalToolCall } from "../../model/protocol/canonical.js";
 import { buildReviewInput, type ReviewInput } from "./ApprovalPolicy.js";
 import { inspect, inspectionTargets, inspectionTools } from "./ApprovalInvestigation.js";
-import { reviewPrompt, batchPrompt, redirectPrompt } from "./ApprovalPrompt.js";
+import { reviewPrompt, batchPrompt, redirectPrompt, writeScopePrompt } from "./ApprovalPrompt.js";
 import { scheduleReviews, type Job } from "./ApprovalScheduler.js";
 import { actionKey } from "./ApprovalHistory.js";
 import { preloadBashParser } from "../../tool/builtin/bash/parser.js";
@@ -122,6 +122,22 @@ export function createApprovalReviewer(options: Options): ApprovalReviewer {
       const messages: CanonicalMessage[] = [text({ workspace, platform, incompleteHistory }), ...history.map(text),
         text({ userIntent, pending: batch ? actions : actions[0], fileWriteTargets,
           requiredChecks: required.size ? Object.fromEntries(required) : undefined })];
+      const complete = async (body: Pick<CanonicalModelRequest,
+        "systemPrompt" | "messages" | "tools" | "toolChoice" | "outputSchema">) => {
+        signal.throwIfAborted();
+        const response = await waitForResponse(options.model.complete({
+          provider, model, ...body,
+          // Some endpoints count hidden reasoning against this ceiling even
+          // when thinking is off. The wall-clock budget still applies.
+          maxOutputTokens: Math.max(512, 128 * jobs.length),
+          thinking: { enabled: false, mode: "off" },
+          metadata: { purpose: "permission_review" },
+        }, { signal, requestMaxRetries: 0, requestContext: { purpose: "permission-review" } }), signal);
+        signal.throwIfAborted();
+        inputTokens += response.usage?.inputTokens ?? 0;
+        outputTokens += response.usage?.outputTokens ?? 0;
+        return response;
+      };
       for (let round = 0; round <= 2; round++) {
         signal.throwIfAborted();
         const investigate = paths.size > 0 && !batch && round < 2 && inspections < 4 && capabilities.supportsToolUse;
@@ -133,28 +149,35 @@ export function createApprovalReviewer(options: Options): ApprovalReviewer {
         const tools = investigate ? inspectionTools(required) : undefined;
         const googleTools = tools && !needCheck && protocol === "google";
         const structured = !needCheck && !googleTools && capabilities.supportsJsonSchema;
-        const response = await waitForResponse(options.model.complete({
-          provider, model, systemPrompt, messages: [...messages],
+        const response = await complete({
+          systemPrompt, messages: [...messages],
           ...(tools ? { tools: googleTools ? [...tools,
             { name: "__output__", description: "Submit your final verdict.", inputSchema: schema }] : tools } : {}),
           ...(needCheck ? { toolChoice: { type: "tool" as const, name: needCheck } } : {}),
           ...(structured ? { outputSchema: { name: "permission_review", schema,
             strict: !(investigate && protocol === "anthropic") } } : {}),
-          // Some endpoints count hidden reasoning against this ceiling even
-          // when thinking is off. The wall-clock budget still applies.
-          maxOutputTokens: Math.max(512, 128 * jobs.length),
-          thinking: { enabled: false, mode: "off" },
-          metadata: { purpose: "permission_review" },
-        }, { signal, requestMaxRetries: 0, requestContext: { purpose: "permission-review" } }), signal);
-        signal.throwIfAborted();
-        inputTokens += response.usage?.inputTokens ?? 0;
-        outputTokens += response.usage?.outputTokens ?? 0;
+        });
         const output = response.content.filter(block => block.type !== "thinking");
         const calls = output.filter(block => block.type === "tool_call" && block.name !== "__output__");
         if (!calls.length) {
           const decisions = parse(response, jobs.length);
           if (needCheck && decisions?.[0]?.reason !== "denied") return records("uncertain");
-          if (decisions?.[0]?.reason === "approved" && !batch) {
+          // A long command can distract a reviewer from a short no-write
+          // constraint. Check just that effect within the same deadline.
+          // A second verdict may only restrict the first one.
+          const initial = decisions?.[0];
+          if (fileWriteTargets && !batch && initial && initial.reason !== "denied") {
+            const authority = history.filter(entry => entry.source !== "fact");
+            const scope = await complete({
+              systemPrompt: writeScopePrompt,
+              messages: [text({ userIntent, authority, incompleteHistory, fileWriteTargets })],
+              ...(capabilities.supportsJsonSchema ? { outputSchema: { name: "permission_review", schema: verdict, strict: true } } : {}),
+            });
+            const check = parse(scope, 1)?.[0];
+            if (!check) return records("invalid");
+            if (check.reason !== "approved") return [{ ...records(check.reason)[0]!, ...check }];
+          }
+          if (initial?.reason === "approved" && !batch) {
             // An approval cannot be reused for a different script or a create
             // that became an overwrite while the model was responding.
             for (const { call, evidence } of checked) {
