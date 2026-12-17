@@ -3,13 +3,17 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { authenticatedFetch } from '../../../../utils/api';
 import { globalPermissionModeStore } from '../../../chat/utils/globalPermissionMode';
 import { getPilotDeckSettings } from '../../../chat/utils/chatStorage';
+import type { PermissionCatalog } from './utils/usePermissionCatalog';
 import type { Rules } from './types';
 import PrivacySections from '.';
 
 vi.mock('../../../../utils/api', () => ({ authenticatedFetch: vi.fn() }));
 vi.mock('../../../auth/context/AuthContext', () => ({ useAuth: () => ({ user: { id: 1 } }) }));
 vi.mock('../../../project-creation-wizard/data/workspaceApi', () => ({
-  browseFilesystemFolders: async (path: string) => ({ path: path === '~' ? '/work/demo' : path, suggestions: [] }),
+  browseFilesystemFolders: async (path: string, _hidden: boolean, files: boolean) => ({
+    path: path === '~' ? '/work/demo' : path,
+    suggestions: files && path === '~' ? [{ type: 'file', name: 'sample.ipynb', path: '/work/demo/sample.ipynb' }] : [],
+  }),
 }));
 const commitRaw = vi.fn();
 const originalConfig = '{"other":1,"model":{"providers":{"local":{"models":{"fast/v2":null}}}}}';
@@ -22,6 +26,7 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({
 }) }));
 
 const request = vi.mocked(authenticatedFetch as (url: string, init?: RequestInit) => Promise<Response>);
+let catalog: PermissionCatalog | undefined;
 let permissions: Rules & { skipPermissions: boolean };
 const writes = () => request.mock.calls.filter(([,init]) => init?.method === 'PUT').map(([,init]) => JSON.parse(String(init?.body)));
 const open = async () => {
@@ -38,7 +43,9 @@ beforeEach(() => {
   commitRaw.mockClear();
   raw = originalConfig;
   permissions = { skipPermissions: false, allowedTools: [], askTools: [], disallowedTools: [] };
-  request.mockReset().mockImplementation(async (_, init) => {
+  catalog = undefined;
+  request.mockReset().mockImplementation(async (url, init) => {
+    if (url.startsWith('/api/config/permission-catalog')) return Response.json(catalog ?? {}, { status: catalog ? 200 : 503 });
     if (init?.method === 'PUT') Object.assign(permissions, JSON.parse(String(init.body)));
     return Response.json({ success: true, permissions });
   });
@@ -335,4 +342,99 @@ it('groups command presets and saved commands without repeating presets or unrel
   await waitFor(() => expect(writes()).toEqual([{
     allowedTools: ['bash:npm test'], askTools: ['bash:git status:*'], disallowedTools: [],
   }]));
+});
+const liveCatalog = (): PermissionCatalog => ({
+  tools: ['write_file', 'bash', 'agent', 'edit_notebook', 'web_fetch', 'task_stop', 'save_generated_image', 'cron_create', 'demo_tool'],
+  agents: ['verify', 'plan'],
+  mcp: [
+    { name: 'mcp__docs__read', server: 'docs', tool: 'read' },
+    { name: 'mcp__other__read', server: 'other', tool: 'read' },
+  ],
+  suggestions: { bash: ['pnpm lint'], terminal: [], domains: ['docs.example'] },
+});
+
+it('shows registered tools, keeps offline rules editable and never grants on catalog refresh', async () => {
+  catalog = liveCatalog();
+  permissions.allowedTools = ['previous_tool'];
+  await open();
+  await waitFor(() => expect(screen.queryByText('permissions.tools.read_file')).toBeNull());
+  click('permissions.groups.other');
+  expect(screen.getByText('permissions.tools.task_stop')).toBeTruthy();
+  click('permissions.groups.media');
+  expect(screen.getByText('permissions.tools.save_generated_image')).toBeTruthy();
+  click('permissions.groups.cron');
+  expect(screen.getByText('permissions.tools.cron_create')).toBeTruthy();
+  click('permissions.groups.system');
+  expect(screen.getByText('demo_tool')).toBeTruthy();
+  click('permissions.groups.mcp');
+  expect(screen.getByText('MCP · docs')).toBeTruthy();
+  catalog.mcp = [];
+  catalog.tools = catalog.tools.filter(tool => tool !== 'save_generated_image');
+  click('permissions.refresh');
+  await screen.findByText('permissions.noMcp');
+  expect(screen.queryByText('permissions.groups.media')).toBeNull();
+  click(/permissions.groups.configured/);
+  expect(writes()).toEqual([]);
+  select('previous_tool', 'default');
+  await waitFor(() => expect(permissions.allowedTools).toEqual([]));
+});
+
+it('clears the selected MCP tool when switching servers and saves only the exact tool', async () => {
+  catalog = liveCatalog();
+  await open();
+  click('permissions.newRule');
+  select('permissions.operation', '@mcp');
+  select('permissions.mcpServer', 'docs');
+  select('permissions.mcpTool', 'mcp__docs__read');
+  expect(screen.getByText('mcp__docs__read')).toBeTruthy();
+  select('permissions.mcpServer', 'other');
+  click('permissions.save');
+  expect(writes()).toEqual([]);
+  select('permissions.mcpTool', 'mcp__other__read');
+  click('permissions.save');
+  await waitFor(() => expect(permissions.askTools).toEqual(['mcp__other__read']));
+});
+
+it('only fills drafts from command, domain, subagent and file choices until saved', async () => {
+  catalog = liveCatalog();
+  await open();
+  click('permissions.newRule');
+  click('git status');
+  expect(screen.getByText('bash:git status')).toBeTruthy();
+  click('pnpm lint');
+  expect(screen.getByText('bash:pnpm lint')).toBeTruthy();
+  select('permissions.operation', 'web_fetch');
+  select('permissions.match', 'domain');
+  click('docs.example');
+  expect(screen.getByText('web_fetch:domain:docs.example')).toBeTruthy();
+  select('permissions.operation', 'agent');
+  select('permissions.match', 'type');
+  select('permissions.scope.type', 'verify');
+  expect(screen.getByText('agent:type:verify')).toBeTruthy();
+  select('permissions.operation', 'edit_notebook');
+  select('permissions.match', 'single');
+  click('generalWorkspace.browse');
+  await screen.findByText('sample.ipynb');
+  click('sample.ipynb');
+  click('projectWizard.folderBrowser.useThisFile');
+  expect(screen.getByText('edit_notebook:/work/demo/sample.ipynb')).toBeTruthy();
+  expect(writes()).toEqual([]);
+  click('permissions.save');
+  await waitFor(() => expect(permissions.askTools).toEqual(['edit_notebook:/work/demo/sample.ipynb']));
+});
+
+it('loads the selected project catalog and drops global suggestions on a failed request', async () => {
+  catalog = liveCatalog();
+  render(<PrivacySections title="Privacy" projects={[{ name: 'demo', path: '/work/demo' }]} />);
+  await screen.findByText('permissions.newRule');
+  click('permissions.newRule');
+  await screen.findByText('pnpm lint');
+  click('settingsPage.actions.cancel');
+  catalog = undefined;
+  select('permissions.ruleProject', '/work/demo');
+  await screen.findByText('permissions.fallback');
+  expect(request.mock.calls.at(-1)?.[0]).toBe('/api/config/permission-catalog?projectKey=%2Fwork%2Fdemo');
+  click('permissions.newRule');
+  expect(screen.queryByText('pnpm lint')).toBeNull();
+  expect(writes()).toEqual([]);
 });

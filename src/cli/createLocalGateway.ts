@@ -107,6 +107,7 @@ import {
 import { createRegisteredWebProjectResolver, describeWebProject, listRegisteredWebProjects, listWebProjects } from "../web/server/listProjects.js";
 import { BackgroundTaskRuntime, type BackgroundTaskCompletionEvent } from "../task/runtime/BackgroundTaskRuntime.js";
 import { PersistentTerminalRuntime } from "../runtime/terminal/PersistentTerminalRuntime.js";
+import { listSubagentDefinitionIds } from "../agent/sub/builtinSubagentTypes.js";
 import { createTerminalTool } from "../tool/builtin/terminal.js";
 import { createBuiltinRegistry, createPlanFileManager, filterAvailableTools } from "../tool/index.js";
 import type {
@@ -664,6 +665,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       }
       return { reloaded: true, changedPaths };
     },
+    permissionTools: key => registry.permissionTools(key),
     getGitRuntimeStatus: () => getGitRuntimeStatus({ env }),
     async getPythonRuntimeStatus(input) {
       if (input?.initialize === false) return registry.inspectPython(configStore.getSnapshot().config.runtime?.python.enabled ?? true);
@@ -831,6 +833,7 @@ type ProjectRuntime = {
    * Only contains non-`perSession` servers (shared across sessions).
    */
   mcpRuntime?: McpRuntime;
+  permissionSessions?: Set<{ tools: ToolRegistry; mcp?: McpRuntime }>;
   /** Tracks the in-flight `ensureMcpReady` promise so concurrent sessions share it. */
   mcpReady?: Promise<void>;
   /**
@@ -844,6 +847,10 @@ type ProjectRuntime = {
 
 // Both shared and per-session discovery run concurrently at request boundaries.
 const MCP_CATALOG_WAIT_MS = 750;
+function visibleMcpTool(name: string) {
+  return !/^mcp__pilotdeck-computer-use__(check_for_update|install_extension|install_ffmpeg|set_config|get_config|replay_trajectory)$/.test(name);
+}
+
 function createGatewayMcp(servers: McpRuntime["servers"], runtime: ProjectRuntime): McpRuntime {
   return new McpRuntime(servers, {
     catalogWaitMs: MCP_CATALOG_WAIT_MS,
@@ -925,6 +932,34 @@ class ProjectRuntimeRegistry {
 
   setGateway(gateway: InProcessGateway): void {
     this.gateway = gateway;
+  }
+
+  // Only inspect initialized runtimes. A settings request must never activate
+  // an arbitrary path, start a new MCP server or execute an extension.
+  permissionTools(projectKey?: string) {
+    const selected = projectKey ? this.runtimes.get(resolve(projectKey)) : undefined;
+    const runtimes = selected ? [selected] : projectKey ? [] : [...this.runtimes.values()];
+    const activeMcp = new Set(this.sessionMcpRuntimes.values());
+    const names = new Set<string>();
+    const mcp = new Map<string, { name: string; server: string; tool: string }>();
+    for (const runtime of runtimes.length ? runtimes : [this.resolve()]) {
+      const sessions = projectKey && !selected ? [] : [...runtime.permissionSessions ?? []];
+      const registries = sessions.length ? sessions.map(s => s.tools) : [runtime.tools];
+      for (const registry of registries) {
+        for (const tool of registry.list()) {
+          if (!tool.name.startsWith("always_on_") && tool.name !== "wait_for_mcp_tools" && tool.kind !== "mcp") names.add(tool.name);
+        }
+      }
+      if (!sessions.length) names.add("terminal");
+      if (projectKey && !selected) continue;
+      for (const source of new Set([runtime.mcpRuntime, ...sessions.map(s => s.mcp)])) {
+        if (!source || (source !== runtime.mcpRuntime && !activeMcp.has(source))) continue;
+        for (const spec of source.currentCatalog()) {
+          if (visibleMcpTool(spec.wireName)) mcp.set(spec.wireName, { name: spec.wireName, server: spec.serverId, tool: spec.toolName });
+        }
+      }
+    }
+    return { tools: [...names].sort(), agents: listSubagentDefinitionIds(), mcp: [...mcp.values()] };
   }
 
   activeBackgroundTaskCount(): number {
@@ -1512,7 +1547,13 @@ class ProjectRuntimeRegistry {
     const excludedTools = new Set(override?.excludeTools ?? []);
     const catalog = createMcpToolCatalogRefresher([runtime.mcpRuntime, sessionMcp].filter((mcp): mcp is McpRuntime => mcp !== undefined),
       tool => !excludedTools.has(tool.name) && !(tool.aliases ?? []).some(alias => excludedTools.has(alias))
-        && !/^mcp__pilotdeck-computer-use__(check_for_update|install_extension|install_ffmpeg|set_config|get_config|replay_trajectory)$/.test(tool.name));
+        && visibleMcpTool(tool.name));
+    if (context.channelKey === "web") {
+      const sessions = runtime.permissionSessions ??= new Set();
+      const entry = { tools: sessionTools, mcp: sessionMcp };
+      sessions.add(entry);
+      ownResource(() => sessions.delete(entry));
+    }
     ownResource(() => catalog.dispose());
 
     // Inject the gateway's interactive permission hook so the agent's
@@ -1560,7 +1601,10 @@ class ProjectRuntimeRegistry {
           }),
           emit: (event) => gw.emitForSession(context.sessionKey, event),
           permissionRules: liveRuleSet.allow,
-          project: !remoteWorkspace && context.projectKey ? { key: context.projectKey, env: this.options.env } : undefined,
+          project: !remoteWorkspace && context.projectKey ? {
+            key: context.projectKey, env: this.options.env,
+            onApproved: rules => gw.permissionHistory.recordApproval(context.projectKey!, rules),
+          } : undefined,
         }),
       );
     }

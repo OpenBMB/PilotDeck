@@ -290,6 +290,11 @@ export class GatewayWsConnection {
       case 'python_runtime_status':
         return this.options.gateway.getPythonRuntimeStatus?.((frame.params as { initialize?: unknown })?.initialize === false ? { initialize: false } : undefined)
           ?? Promise.resolve({ enabled: true, state: 'unavailable', reason: 'not-installed' });
+      case 'permission_catalog': {
+        const key = (frame.params as { projectKey?: unknown })?.projectKey;
+        if (!this.options.gateway.getPermissionCatalog) throw new Error("Permission catalog unavailable");
+        return this.options.gateway.getPermissionCatalog(typeof key === 'string' && key ? key : undefined);
+      }
       case 'git_runtime_status':
         return this.options.gateway.getGitRuntimeStatus?.()
           ?? Promise.resolve({ state: 'unavailable', source: 'system' });

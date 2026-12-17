@@ -1,13 +1,16 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { isImeCompositionEvent } from '../../../../../utils/ime';
+import { getParentPath } from '../../../../project-creation-wizard/utils/pathUtils';
 import FolderBrowserModal from '../../../../project-creation-wizard/components/FolderBrowserModal';
 import { GeneralSelectControl } from '../../../shared/view/GeneralSettingsPrimitives';
 import type { Decision, Draft, Scope } from '../types';
-import { decisions, tools } from '../utils/constants';
+import type { PermissionCatalog } from '../utils/usePermissionCatalog';
+import { decisions, isKnownTool } from '../utils/constants';
 import { draftError, draftFor, entryFor, isCommand, isFile } from '../utils/permissions';
 
 type Props = {
+  catalog: PermissionCatalog;
   original: string;
   stale: boolean;
   initialDecision: Decision;
@@ -17,9 +20,27 @@ type Props = {
   onSave: (entry: string, decision: Decision) => void;
 };
 
-export default function RuleEditor({ original, stale, initialDecision, configured, busy, onCancel, onSave }: Props) {
+const presets = ['git status', 'git diff', 'git log', 'ls', 'npm test', 'pnpm test', 'pnpm build'];
+const mcpOperation = '@mcp';
+
+export default function RuleEditor({ catalog, original, stale, initialDecision, configured, busy, onCancel, onSave }: Props) {
   const { t } = useTranslation('settings');
-  const [draft, setDraft] = useState<Draft>(() => original ? draftFor(original) : { tool: 'bash', scope: 'exact', target: '', custom: '' });
+  const [draft, setDraft] = useState<Draft>(() => {
+    if (original) return draftFor(original);
+    if (catalog.tools.includes('bash')) return { tool: 'bash', scope: 'exact', target: '', custom: '' };
+    return draftFor(catalog.tools[0] ?? '');
+  });
+  const [operation, setOperation] = useState(() => {
+    if (draft.tool !== 'custom') return draft.tool;
+    if (catalog.mcp.some(spec => spec.name === draft.custom)) return mcpOperation;
+    return catalog.tools.includes(draft.custom) ? draft.custom : 'custom';
+  });
+  const [server, setServer] = useState(() => catalog.mcp.find(spec => spec.name === draft.custom)?.server ?? '');
+  const pick = { value: '', label: t('permissions.pick') };
+  const toolNames = [...new Set([...catalog.tools, ...(isKnownTool(operation) ? [operation] : [])])];
+  const operations = toolNames.map(value => ({ value, label: isKnownTool(value) ? t('permissions.tools.' + value) : value }));
+  if (catalog.mcp.length) operations.push({ value: mcpOperation, label: 'MCP' });
+  operations.push({ value: 'custom', label: t('permissions.tools.custom') });
   const [decision, setDecision] = useState<Decision>(initialDecision);
   const [browsing, setBrowsing] = useState(false);
   const entry = entryFor(draft);
@@ -29,7 +50,21 @@ export default function RuleEditor({ original, stale, initialDecision, configure
     : draft.tool === 'web_fetch' ? ['tool', 'domain'] : draft.tool === 'agent' ? ['tool', 'type'] : ['tool'];
   const error = stale ? 'stale' : draftError(draft) || (entry !== original && configured.includes(entry) ? 'duplicate' : null);
   const canSave = !busy && !error;
-  const setTool = (tool: string) => setDraft({ tool, scope: isCommand(tool) ? 'exact' : 'tool', target: '', custom: '' });
+  const setTool = (value: string) => {
+    setOperation(value);
+    setServer('');
+    const tool = isKnownTool(value) ? value : 'custom';
+    const custom = tool === 'custom' && value !== mcpOperation && value !== 'custom' ? value : '';
+    setDraft({ tool, scope: isCommand(tool) ? 'exact' : 'tool', target: '', custom });
+  };
+  const suggestions = (label: string, items: string[]) => items.length > 0 && (
+    <div className="security-suggestions">
+      <span>{t('permissions.' + label)}</span>
+      {items.map(target => <button type="button" key={target} disabled={busy} aria-pressed={draft.target === target}
+        onClick={() => setDraft({ ...draft, target })}>{target}</button>)}
+    </div>
+  );
+  const agents = [...new Set([...catalog.agents, draft.target].filter(Boolean))];
   const scopeLabel = (scope: Scope) => t(scope === 'tool' && ['write_file', 'edit_file'].includes(draft.tool)
     ? 'permissions.scope.workspace' : 'permissions.scope.' + scope);
 
@@ -44,10 +79,21 @@ export default function RuleEditor({ original, stale, initialDecision, configure
       <div className="security-fields">
         <label>
           {t('permissions.operation')}
-          <GeneralSelectControl ariaLabel={t('permissions.operation')} value={draft.tool} disabled={busy} onChange={setTool}
-            options={[...Object.keys(tools), 'custom'].map(value => ({ value, label: t('permissions.tools.' + value) }))} />
+          <GeneralSelectControl ariaLabel={t('permissions.operation')} value={operation} disabled={busy} onChange={setTool} options={operations} />
         </label>
-        {draft.tool === 'custom' && (
+        {operation === mcpOperation && <>
+          <label>{t('permissions.mcpServer')}
+            <GeneralSelectControl ariaLabel={t('permissions.mcpServer')} disabled={busy} value={server}
+              onChange={value => { setServer(value); setDraft({ ...draft, custom: '' }); }}
+              options={[pick, ...[...new Set(catalog.mcp.map(spec => spec.server))].map(value => ({ value, label: value }))]} />
+          </label>
+          <label>{t('permissions.mcpTool')}
+            <GeneralSelectControl ariaLabel={t('permissions.mcpTool')} value={draft.custom} disabled={busy || !server}
+              onChange={custom => setDraft({ ...draft, custom })}
+              options={[pick, ...catalog.mcp.filter(spec => spec.server === server).map(spec => ({ value: spec.name, label: spec.tool }))]} />
+          </label>
+        </>}
+        {operation === 'custom' && (
           <label>{t('permissions.toolName')}
             <input className="general-input" value={draft.custom} placeholder="mcp__example__search" disabled={busy}
               onChange={e => setDraft({ ...draft, custom: e.target.value })} />
@@ -57,7 +103,7 @@ export default function RuleEditor({ original, stale, initialDecision, configure
           <label>
             {t('permissions.match')}
             <GeneralSelectControl ariaLabel={t('permissions.match')} value={draft.scope} disabled={busy}
-              onChange={scope => setDraft({ ...draft, scope: scope as Scope })}
+              onChange={scope => setDraft({ ...draft, scope: scope as Scope, target: file ? '' : draft.target })}
               options={scopes.map(value => ({ value, label: scopeLabel(value) }))} />
           </label>
         )}
@@ -71,14 +117,23 @@ export default function RuleEditor({ original, stale, initialDecision, configure
         <div className="security-target">
           <label>
             {t(command ? 'permissions.command' : file ? 'permissions.path' : 'permissions.scope.' + draft.scope)}
-            <input className="general-input" disabled={busy} value={draft.target}
-              placeholder={draft.scope === 'domain' ? 'example.com' : draft.scope === 'type' ? 'explore' : command ? 'git status' : draft.scope === 'folder' ? '/work/reports' : draft.scope === 'single' ? '/work/report.pdf' : '/work/reports/*.pdf'}
-              onChange={e => setDraft({ ...draft, target: e.target.value })} />
+            {draft.scope === 'type' ? (
+              <GeneralSelectControl ariaLabel={t('permissions.scope.type')} value={draft.target} disabled={busy}
+                onChange={target => setDraft({ ...draft, target })}
+                options={[pick, ...agents.map(value => ({ value, label: t('permissions.agentTypes.' + value, { defaultValue: value }) }))]} />
+            ) : <input className="general-input" disabled={busy} value={draft.target}
+              placeholder={draft.scope === 'domain' ? 'example.com' : command ? 'git status' : draft.scope === 'folder' ? '/work/reports' : draft.scope === 'single' ? '/work/report.pdf' : '/work/reports/*.pdf'}
+              onChange={e => setDraft({ ...draft, target: e.target.value })} />}
           </label>
-          {draft.scope === 'folder' && <button type="button" className="button compact secondary" disabled={busy}
+          {(draft.scope === 'folder' || draft.scope === 'single') && <button type="button" className="button compact secondary" disabled={busy}
             onClick={() => setBrowsing(true)}>{t('generalWorkspace.browse')}</button>}
         </div>
       )}
+      {command && draft.scope !== 'tool' && <>
+        {suggestions('presetsLabel', presets)}
+        {suggestions('recentCommands', catalog.suggestions[draft.tool === 'bash' ? 'bash' : 'terminal'].filter(value => !presets.includes(value)))}
+      </>}
+      {draft.scope === 'domain' && suggestions('recentDomains', catalog.suggestions.domains)}
       <div className="security-preview" aria-live="polite">
         {error === 'required' ? <span>{t('permissions.help.required')}</span> : error ? (
           <span className="security-warning">{t(error === 'stale' ? 'permissions.invalid' : 'permissions.errors.' + error)}</span>
@@ -97,7 +152,8 @@ export default function RuleEditor({ original, stale, initialDecision, configure
         <button type="submit" className="button compact primary" disabled={!canSave}>{t('permissions.save')}</button>
       </div>
     </form>
-    {browsing && <FolderBrowserModal isOpen initialPath={draft.target} autoAdvanceOnSelect={false}
+    {browsing && <FolderBrowserModal isOpen selectFile={draft.scope === 'single'} autoAdvanceOnSelect={false}
+      initialPath={draft.scope === 'single' && draft.target ? getParentPath(draft.target) ?? '' : draft.target}
       onClose={() => setBrowsing(false)}
       onFolderSelected={target => { setDraft({ ...draft, target }); setBrowsing(false); }} />}
   </>;

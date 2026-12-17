@@ -632,6 +632,8 @@
       "select": "选择",
       "path": "路径：",
       "cancel": "取消",
+      "fileTitle": "选择文件",
+      "useThisFile": "使用此文件",
       "useThisFolder": "使用此文件夹",
       "showHidden": "显示隐藏文件夹",
       "hideHidden": "不显示隐藏文件夹",

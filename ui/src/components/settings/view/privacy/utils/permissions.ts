@@ -6,16 +6,17 @@ export function configuredEntries(rules: Rules) {
   return [...new Set(decisions.flatMap(key => rules[key]))];
 }
 
+export function toolGroup(name: string): Group {
+  return isKnownTool(name) ? tools[name].group : name.startsWith('mcp__') ? 'mcp' : 'system';
+}
+
 // Filtering selects rules first, then restores their parent tool once.
-export function groupRules(configured: string[], group: Group, matches?: (entry: string) => boolean) {
-  const all = new Set([...Object.keys(tools), ...configured, ...commandPresets.keys()]);
+export function groupRules(configured: string[], group: Group, matches?: (entry: string) => boolean, available = Object.keys(tools)) {
+  const all = new Set([...available, ...configured, ...(available.includes('bash') ? commandPresets.keys() : [])]);
   const entries = matches ? [...all].filter(matches)
     : group === 'configured' ? configured
-    : group === 'common' ? [...commonTools, ...configured.filter(entry => commonTools.includes(entry.split(':')[0]))]
-    : [...all].filter(entry => {
-      const name = entry.split(':')[0];
-      return (isKnownTool(name) ? tools[name].group : 'other') === group;
-    });
+    : group === 'common' ? [...commonTools.filter(name => all.has(name)), ...configured.filter(entry => commonTools.includes(entry.split(':')[0]))]
+    : [...all].filter(entry => toolGroup(entry.split(':')[0]) === group);
   const groups = new Map<string, string[]>();
   for (const entry of entries) {
     const name = entry.split(':')[0];
@@ -42,7 +43,7 @@ export function changeRule(rules: Rules, entry: string, decision: Decision, prev
 }
 
 export const isCommand = (tool: string) => tool === 'bash' || tool === 'terminal';
-export const isFile = (tool: string) => ['read_file', 'write_file', 'edit_file', 'send_attachment'].includes(tool);
+export const isFile = (tool: string) => ['read_file', 'write_file', 'edit_file', 'send_attachment', 'edit_notebook', 'save_generated_image', 'save_generated_video'].includes(tool);
 
 export function draftFor(entry: string): Draft {
   const [name, ...parts] = entry.split(':');

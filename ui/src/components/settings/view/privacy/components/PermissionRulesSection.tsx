@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { Blocks, File, Folder, Pencil, Plus, Search, X } from 'lucide-react';
+import { Blocks, File, Folder, Pencil, Plus, RefreshCw, Search, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { GeneralSelectControl, GeneralSettingsIcon } from '../../../shared/view/GeneralSettingsPrimitives';
 import type { Decision, Rules } from '../types';
-import { commandPresets, decisions, groups, isKnownTool, tools, type Group } from '../utils/constants';
-import { changeRule, configuredEntries, decisionFor, draftFor, groupRules, isCommand, isFile } from '../utils/permissions';
+import { commandPresets, decisions, groups, moreGroups, isKnownTool, tools, type Group } from '../utils/constants';
+import { changeRule, configuredEntries, decisionFor, draftFor, groupRules, isCommand, isFile, toolGroup } from '../utils/permissions';
+import { usePermissionCatalog } from '../utils/usePermissionCatalog';
 import RuleEditor from './RuleEditor';
 
 type Props = {
@@ -21,14 +22,21 @@ export default function PermissionRulesSection({ rules, projectKey, projectOptio
   const [group, setGroup] = useState<Group>('common');
   const [query, setQuery] = useState('');
   const [editor, setEditor] = useState<{ entry: string; decision: Decision; previous: Decision } | null>(null);
+  const { catalog, failed, refresh } = usePermissionCatalog(projectKey);
+  const mcp = new Map(catalog.mcp.map(spec => [spec.name, spec]));
+  const available = [...catalog.tools, ...mcp.keys()];
   const configured = configuredEntries(rules);
+  const categories = new Set([...available, ...configured].map(entry => toolGroup(entry.split(':')[0])));
+  const extra = moreGroups.filter(key => categories.has(key) || key === 'mcp');
+  const more = moreGroups.some(key => key === group);
+  const active = more && !extra.some(key => key === group) ? extra[0] : group;
   const term = query.trim().toLocaleLowerCase();
-  const toolTitle = (name: string) => isKnownTool(name) ? t('permissions.tools.' + name) : name;
-  const entries = groupRules(configured, group, term ? entry => {
+  const toolTitle = (name: string) => isKnownTool(name) ? t('permissions.tools.' + name) : mcp.get(name)?.tool ?? name;
+  const entries = groupRules(configured, active, term ? entry => {
     const preset = commandPresets.get(entry);
-    const terms = [entry, toolTitle(entry.split(':')[0]), preset && t('permissions.presets.' + preset)];
+    const terms = [entry, toolTitle(entry.split(':')[0]), mcp.get(entry)?.server, preset && t('permissions.presets.' + preset)];
     return terms.some(text => text?.toLocaleLowerCase().includes(term));
-  } : undefined);
+  } : undefined, available);
   const options = ['default', ...decisions].map(value => ({ value, label: t('permissions.decision.' + value), hint: t('permissions.decisionHint.' + value) }));
 
   const saveEditor = async (entry: string, decision: Decision) => {
@@ -52,7 +60,7 @@ export default function PermissionRulesSection({ rules, projectKey, projectOptio
     const preset = commandPresets.get(entry);
     const label = child ? target : toolTitle(name);
     const detail = child ? t('permissions.scope.' + draft.scope)
-      : isKnownTool(name) ? t('permissions.details.' + name) : t('permissions.customTitle');
+      : isKnownTool(name) ? t('permissions.details.' + name) : mcp.has(name) ? 'MCP · ' + mcp.get(name)?.server : t('permissions.customTitle');
     return <>
       {!child && <span className="security-operation-icon">
         <GeneralSettingsIcon icon={isKnownTool(name) ? tools[name].icon : Blocks} />
@@ -71,7 +79,7 @@ export default function PermissionRulesSection({ rules, projectKey, projectOptio
       <div className="security-decision" data-policy={decision}>
         <GeneralSelectControl compact value={decision} disabled={busy}
           options={unsupported ? options.filter(o => o.value === 'default' || o.value === decision) : options}
-          ariaLabel={t('permissions.choose', { name: child ? entry : label })}
+          ariaLabel={t('permissions.choose', { name: child || mcp.has(name) ? entry : label })}
           onChange={value => {
             if (value === 'allowedTools' && draft.scope !== 'fingerprint' && (isCommand(name) || entry.includes('*') || name === 'execute_code')) {
               setEditor({ entry, decision: 'allowedTools', previous: decision });
@@ -102,7 +110,7 @@ export default function PermissionRulesSection({ rules, projectKey, projectOptio
       </div>
       <div className="security-card general-card" aria-busy={busy}>
         {editor ? (
-          <RuleEditor original={editor.entry} configured={configured} busy={busy}
+          <RuleEditor catalog={catalog} original={editor.entry} configured={configured} busy={busy}
             initialDecision={editor.decision} stale={editor.previous !== decisionFor(rules, editor.entry)}
             onSave={saveEditor} onCancel={() => setEditor(null)} />
         ) : (
@@ -110,8 +118,8 @@ export default function PermissionRulesSection({ rules, projectKey, projectOptio
             <div className="security-toolbar">
               <div className="security-groups" role="group" aria-label={t('permissions.categories')}>
                 {groups.map(value => (
-                  <button type="button" key={value} aria-pressed={!term && group === value}
-                    onClick={() => { setGroup(value); setQuery(''); }}>
+                  <button type="button" key={value} aria-pressed={!term && (group === value || (value === 'other' && more))}
+                    onClick={() => { setGroup(value === 'other' ? extra[0] : value); setQuery(''); }}>
                     {t('permissions.groups.' + value)}
                     {value === 'configured' && <span>{configured.length}</span>}
                   </button>
@@ -124,8 +132,23 @@ export default function PermissionRulesSection({ rules, projectKey, projectOptio
                 {query && <button type="button" aria-label={t('permissions.clear')} onClick={() => setQuery('')}><X size={14} /></button>}
               </label>
             </div>
+            {!term && more && (
+              <div className="security-groups security-more" role="group" aria-label={t('permissions.groups.other')}>
+                {extra.map(value => (
+                  <button type="button" key={value} aria-pressed={active === value} onClick={() => setGroup(value)}>
+                    {t('permissions.groups.' + value)}
+                  </button>
+                ))}
+                {!failed && <button type="button" aria-label={t('permissions.refresh')} title={t('permissions.refresh')}
+                  onClick={refresh}><RefreshCw size={14} /></button>}
+              </div>
+            )}
+            {failed && <div className="security-load-error">
+              <span>{t('permissions.fallback')}</span>
+              <button className="button compact secondary" type="button" onClick={refresh}>{t('permissions.refresh')}</button>
+            </div>}
             {entries.length === 0 && (
-              <div className="security-empty" role="status">{t(term ? 'permissions.noResults' : 'permissions.empty')}</div>
+              <div className="security-empty" role="status">{t(term ? 'permissions.noResults' : active === 'mcp' ? 'permissions.noMcp' : active === 'configured' ? 'permissions.empty' : 'permissions.noResults')}</div>
             )}
             <ul className="security-rows">
               {entries.map(([name, children]) => (

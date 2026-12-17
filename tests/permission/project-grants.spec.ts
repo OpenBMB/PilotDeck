@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test, { before } from "node:test";
 import { createDefaultPermissionContext, matchPermissionRule, permissionEntryToRule, PermissionRuntime,
   permissionSettingsToRuleSet, readPermissionSettings, writePermissionSettings } from "../../src/permission/index.js";
+import { PermissionHistory } from "../../src/gateway/permission/PermissionHistory.js";
 import { proposeProjectRules, saveProjectGrant } from "../../src/permission/policy/projectGrants.js";
 import { preloadBashParser } from "../../src/tool/builtin/bash/parser.js";
 import { classifyBashPermission } from "../../src/tool/builtin/bash/permissions.js";
@@ -111,4 +112,34 @@ test("exact chains preserve ordering and repeated checks respect changed input",
   assert.equal(matchPermissionRule(rule, "bash", input), true);
   input.command = "npm test; pnpm lint";
   assert.equal(matchPermissionRule(rule, "bash", input), false);
+});
+test("notebook and media grants match only the actual destination", () => {
+  for (const [name, field] of [["edit_notebook", "notebook_path"], ["save_generated_image", "output_path"],
+    ["save_generated_video", "output_path"]] as const) {
+    const { context } = fixture();
+    const input = { [field]: "work/item", file_path: "other" };
+    const entry = name + ":" + join(context.cwd, "work", "item");
+    assert.deepEqual(proposeProjectRules(name, input, context), [entry]);
+    const rule = permissionEntryToRule(entry, "allow");
+    assert.equal(matchPermissionRule(rule, name, input, context), true);
+    assert.equal(matchPermissionRule(rule, name, { [field]: "work/other", file_path: "work/item" }, context), false);
+    assert.deepEqual(proposeProjectRules(name, { file_path: "work/item" }, context), []);
+    context.rules.ask.push(permissionEntryToRule(entry, "ask"));
+    assert.deepEqual(proposeProjectRules(name, input, context), []);
+  }
+});
+
+test("permission suggestions are bounded, project-scoped, deduplicated and omit secrets and scripts", () => {
+  const history = new PermissionHistory();
+  history.recordApproval("one", ["bash:pnpm lint", "bash:git status:*", "terminal:npm test", "bash:sha256:abc",
+    "bash:curl https://example.org", "bash:git status && npm test", "bash:python -c script", "bash:pnpm lint"]);
+  history.recordFetch("one", { url: "https://EXAMPLE.org/search?key=private" });
+  history.recordFetch("one", { url: "https://me:password@internal.example/" });
+  history.recordFetch("two", { url: "https://second.example/" });
+  assert.deepEqual(history.suggestions("one"), { bash: ["pnpm lint"], terminal: ["npm test"], domains: ["example.org"] });
+  assert.deepEqual(history.suggestions("two").bash, []);
+  assert.deepEqual(history.suggestions().domains, ["second.example", "example.org"]);
+  for (let i = 0; i < 25; i++) history.recordFetch("two", { url: "https://host" + i + ".example/" });
+  assert.equal(history.suggestions("two").domains.length, 12);
+  assert.equal(history.suggestions("two").domains[0], "host24.example");
 });

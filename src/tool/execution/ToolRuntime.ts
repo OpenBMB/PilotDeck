@@ -193,7 +193,7 @@ export class ToolRuntime {
       }
       const grant = context.permissionContext.interactiveAccess ? {
         toolCallId: call.id, tool: toolName, context: context.permissionContext,
-        eligible: (context.runMode ?? "agent") === "agent"
+        eligible: (context.runMode ?? "agent") === "agent" && !(tool.kind === "mcp" && tool.isDestructive?.(executeInput))
           && (decision.reason.type === "tool" || decision.reason.type === "mode"),
       } : undefined;
       const permissionHookResult = await grantScope.run(grant, () => approvalScope.run(review, dispatch));

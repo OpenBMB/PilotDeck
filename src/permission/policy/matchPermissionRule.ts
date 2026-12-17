@@ -7,7 +7,8 @@ import { resolveRealWritePath } from "../../tool/builtin/filesystem/pathSafety.j
 import type { PermissionContext, PermissionRule } from "../protocol/types.js";
 
 const FILE_WRITE_TOOLS = new Set(["write_file", "edit_file"]);
-const FILE_PATH_PATTERN_TOOLS = new Set(["read_file", "send_attachment", "write_file", "edit_file"]);
+export const FILE_PATH_PATTERN_TOOLS = new Set(["read_file", "send_attachment", "write_file", "edit_file",
+  "edit_notebook", "save_generated_image", "save_generated_video"]);
 
 export function matchPermissionRule(
   rule: PermissionRule,
@@ -54,7 +55,7 @@ function matchRulePattern(
     const readOnly = context?.mode === "plan";
     return (readOnly && type === "general-purpose" ? "explore" : type) === agentType(rule.pattern.slice(5));
   }
-  if (FILE_PATH_PATTERN_TOOLS.has(toolName)) return matchFilePathPattern(rule.pattern, input, context);
+  if (FILE_PATH_PATTERN_TOOLS.has(toolName)) return matchFilePathPattern(rule.pattern, toolName, input, context);
   return true;
 }
 
@@ -146,8 +147,8 @@ function readCommand(input: unknown): string {
   return "";
 }
 
-function matchFilePathPattern(pattern: string, input: unknown, context: PermissionContext | undefined): boolean {
-  const filePath = resolveInputFilePath(input, context);
+function matchFilePathPattern(pattern: string, tool: string, input: unknown, context: PermissionContext | undefined): boolean {
+  const filePath = resolveInputFilePath(input, context, tool);
   return filePath ? wildcardToRegExp(normalizePathForPattern(pattern)).test(normalizePathForPattern(filePath)) : false;
 }
 
@@ -175,17 +176,19 @@ function safeRealpath(value: string): string {
   }
 }
 
-function resolveInputFilePath(input: unknown, context: PermissionContext | undefined): string | undefined {
-  const filePath = readFilePath(input);
+function resolveInputFilePath(input: unknown, context: PermissionContext | undefined, tool?: string): string | undefined {
+  const filePath = readFilePath(input, tool);
   if (!filePath || filePath.includes("\0") || !context) return undefined;
   return path.resolve(path.isAbsolute(filePath) ? filePath : path.join(context.cwd, filePath));
 }
 
-function readFilePath(input: unknown): string {
+export function readFilePath(input: unknown, tool?: string): string {
   if (typeof input !== "object" || input === null) return "";
-  const record = input as { file_path?: unknown; filePath?: unknown };
-  const filePath = record.file_path ?? record.filePath;
-  return typeof filePath === "string" ? filePath.trim() : "";
+  const record = input as Record<string, unknown>;
+  const filePath = tool === "edit_notebook" ? record.notebook_path
+    : tool === "save_generated_image" || tool === "save_generated_video" ? record.output_path
+    : record.file_path ?? record.filePath;
+  return typeof filePath === "string" ? filePath : "";
 }
 
 function isPathWithinRoot(candidate: string, root: string): boolean {

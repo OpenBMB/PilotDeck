@@ -134,6 +134,29 @@ test('project extension reload preserves other projects and replaces only the ne
   assert.ok(oldB.every(client => f.running.has(client)));
 });
 
+test('permission settings inspect live tools without starting servers or mixing projects', async t => {
+  const f = await fixture(t);
+  const catalog = async (index?: number) => {
+    const value = await f.local.gateway.getPermissionCatalog?.(index === undefined ? undefined : f.projects[index]);
+    assert.ok(value);
+    return value.mcp.sort((a, b) => a.name.localeCompare(b.name));
+  };
+  assert.deepEqual(await catalog(0), []);
+  assert.equal(f.clients.length, 0);
+  await f.turn(0);
+  assert.deepEqual(await catalog(0), ['project0_session', 'project0_shared'].map(server => ({
+    name: 'mcp__' + server + '__probe', server, tool: 'probe',
+  })));
+  assert.deepEqual(await catalog(1), []);
+  assert.equal(f.clients.length, 2);
+  await f.turn(1);
+  assert.equal((await catalog()).length, 4);
+  assert.equal((await catalog(0)).length, 2);
+  assert.equal(f.called.length, 4);
+  await f.local.gateway.closeSession({ sessionKey: 'web:project-0' });
+  assert.deepEqual((await catalog(0)).map(entry => entry.server), ['project0_shared']);
+});
+
 test('live catalog replacement reaches the next request without recreating session clients', async t => {
   const f = await fixture(t);
   await f.turn(0);

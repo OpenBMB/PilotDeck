@@ -590,7 +590,15 @@ export type AlwaysOnRerunPlanResult = {
   error?: { code: string; message: string };
 };
 
+export type PermissionCatalog = {
+  tools: string[];
+  agents: string[];
+  mcp: { name: string; server: string; tool: string }[];
+  suggestions: { bash: string[]; terminal: string[]; domains: string[] };
+};
+
 export interface Gateway {
+  getPermissionCatalog?(projectKey?: string): Promise<PermissionCatalog>;
   manageCheckpoints?(input: import("../../session/checkpoints/WorkspaceCheckpoints.js").CheckpointRequest): Promise<unknown>;
   submitTurn(input: GatewaySubmitTurnInput, options?: GatewayTurnOptions): AsyncIterable<GatewayEvent>;
   steerTurn(input: GatewaySteerTurnInput): Promise<GatewaySteerTurnResult>;

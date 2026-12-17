@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { isAbsolute, resolve } from "node:path";
 import type { PermissionContext, PermissionRuleSet } from "../protocol/types.js";
 import { permissionEntryToRule, permissionSettingsToRuleSet, readPermissionSettings, writePermissionSettings } from "../settings.js";
-import { commandFingerprint, matchPermissionRule, shellCoverage, webHost } from "./matchPermissionRule.js";
+import { commandFingerprint, FILE_PATH_PATTERN_TOOLS, matchPermissionRule, readFilePath, shellCoverage, webHost } from "./matchPermissionRule.js";
 
 // Bind suggestions to the actual pending call, outside the model and plugin payloads.
 export const grantScope = new AsyncLocalStorage<{
@@ -36,9 +36,9 @@ function proposals(tool: string, input: unknown, context: PermissionContext, rul
     const host = webHost(input);
     return host ? ["web_fetch:domain:" + host] : [];
   }
-  if (["read_file", "write_file", "edit_file", "send_attachment"].includes(tool)) {
-    const path = args?.file_path ?? args?.filePath;
-    if (typeof path !== "string" || !path || path.includes("*") || path.trim() !== path) return [];
+  if (FILE_PATH_PATTERN_TOOLS.has(tool)) {
+    const path = readFilePath(input, tool);
+    if (!path || path.includes("*") || path.includes("\0") || path.trim() !== path) return [];
     if (!isAbsolute(path) && !isAbsolute(context.cwd)) return [];
     return [tool + ":" + resolve(context.cwd, path)];
   }

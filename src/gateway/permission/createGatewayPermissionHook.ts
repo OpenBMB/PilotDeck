@@ -32,7 +32,7 @@ export type CreateGatewayPermissionHookOptions = {
   /** Inject a deterministic UUID for tests. */
   uuid?: () => string;
   reviewer?: ApprovalReviewer;
-  project?: { key: string; env: NodeJS.ProcessEnv };
+  project?: { key: string; env: NodeJS.ProcessEnv; onApproved?: (rules: string[]) => void };
 };
 
 /**
@@ -169,6 +169,7 @@ export function createGatewayPermissionHook(
       }
     }
 
+    if (canSave && decision.decision === "allow" && proposedRules.length) project.onApproved?.(proposedRules);
     return {
       type: "sync",
       specific: {

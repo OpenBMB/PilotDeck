@@ -1512,7 +1512,7 @@ app.get('/api/browse-filesystem', authenticateToken, async (req, res) => {
             return res.status(404).json({ error: 'Directory not accessible' });
         }
 
-        const directories = await browseDirectories(resolvedPath, req.query.showHidden === 'true');
+        const directories = await browseDirectories(resolvedPath, req.query.showHidden === 'true', req.query.includeFiles === 'true');
 
         // Add common directories if browsing home directory
         const suggestions = [];

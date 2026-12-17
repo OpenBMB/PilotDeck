@@ -1,3 +1,4 @@
+import { PermissionHistory } from "../permission/PermissionHistory.js";
 import { turnTiming } from "../../runtime/turnTiming.js";
 import { prepareRemoteAttachments } from "../../runtime/workspace/remoteAttachments.js";
 import type { SshWorkspace } from "../../runtime/workspace/SshWorkspace.js";
@@ -182,6 +183,7 @@ export type InProcessGatewayOptions = {
    */
   reloadConfig?: () => Promise<ReloadConfigResult>;
   getPythonRuntimeStatus?: (input?: import('../../runtime/pythonRuntime.js').PythonRuntimeStatusInput) => Promise<import('../../runtime/pythonRuntime.js').PythonRuntimeStatus>;
+  permissionTools?: (projectKey?: string) => Omit<import("../protocol/types.js").PermissionCatalog, "suggestions">;
   getGitRuntimeStatus?: () => Promise<import('../../runtime/gitRuntime.js').GitRuntimeStatus>;
   prepareWeixinLogin?: () => Promise<PrepareWeixinLoginResult>;
   /**
@@ -278,6 +280,7 @@ export class InProcessGateway implements Gateway {
    * Web confirmation register here while the host UI shows the banner.
    */
   private readonly permissionBus = new GatewayPermissionBus();
+  readonly permissionHistory = new PermissionHistory();
   private readonly sessionPermissionGrants = new Map<string, PermissionRule[]>();
   /** Execution owns the reservation until it drains, independently of readers. */
   private readonly turnCompletions = new Map<string, Promise<void>>();
@@ -748,6 +751,10 @@ export class InProcessGateway implements Gateway {
             if (timingStages.firstOutputMs >= 200) console.info("[gateway:turn-timing]", JSON.stringify({
               runId, phase: "first_output", dispatchMs: timingStages.dispatchMs, firstOutputMs: timingStages.firstOutputMs,
             }));
+          }
+          if (interactive && !remote && input.projectKey && event.type === "tool_result"
+              && event.result.type === "success" && event.result.toolName === "web_fetch") {
+            this.permissionHistory.recordFetch(input.projectKey, event.result.data);
           }
           if (event.type === "turn_completed") completedEventAt = performance.now();
           if (event.type === "model_event" && event.event.type === "request_started") actualRequestModel = event.event.model;
@@ -1432,6 +1439,11 @@ export class InProcessGateway implements Gateway {
 
   async getPythonRuntimeStatus(input?: import('../../runtime/pythonRuntime.js').PythonRuntimeStatusInput): Promise<import('../../runtime/pythonRuntime.js').PythonRuntimeStatus> {
     return this.options.getPythonRuntimeStatus?.(input) ?? { enabled: true, state: 'unavailable', reason: 'not-installed' };
+  }
+
+  async getPermissionCatalog(projectKey?: string) {
+    if (!this.options.permissionTools) throw new Error("Permission catalog unavailable");
+    return { ...this.options.permissionTools(projectKey), suggestions: this.permissionHistory.suggestions(projectKey) };
   }
 
   async getGitRuntimeStatus(): Promise<import('../../runtime/gitRuntime.js').GitRuntimeStatus> {

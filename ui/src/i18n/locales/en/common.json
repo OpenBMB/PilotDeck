@@ -637,6 +637,8 @@
       "select": "Select",
       "path": "Path:",
       "cancel": "Cancel",
+      "fileTitle": "Choose a file",
+      "useThisFile": "Use this file",
       "useThisFolder": "Use this folder",
       "showHidden": "Show hidden folders",
       "hideHidden": "Hide hidden folders",

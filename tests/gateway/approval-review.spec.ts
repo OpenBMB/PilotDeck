@@ -81,6 +81,17 @@ ${model === undefined ? "" : "approval: { model: '" + model + "' }"}
     local.dispose();
     await rm(home, { recursive: true, force: true, maxRetries: 15, retryDelay: 100 });
   });
+  const catalog = await local.gateway.getPermissionCatalog?.(home);
+  assert.ok(catalog);
+  for (const name of ['bash', 'terminal', 'write_file', 'edit_notebook', 'task_stop']) {
+    assert.ok(catalog.tools.includes(name), name);
+  }
+  assert.equal(catalog.tools.includes('save_generated_video'), false, "disabled video tools are absent");
+  assert.deepEqual(catalog.agents.sort(), ['explore', 'general-purpose', 'plan', 'verify']);
+  assert.deepEqual(catalog.suggestions, { bash: [], terminal: [], domains: [] });
+  const inactive = join(home, "not-opened");
+  await local.gateway.getPermissionCatalog?.(inactive);
+  assert.equal(existsSync(inactive), false);
   const turn = async (options: { mode?: GatewayMode; allow?: boolean; saveRules?: boolean; canPrompt?: boolean; file?: string } = {}) => {
     seq++;
     file = options.file ?? "note-" + seq + ".txt";

@@ -72,6 +72,17 @@ async function notifyGatewayConfigReload() {
 
 const router = express.Router();
 
+router.get('/permission-catalog', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const gateway = await getPilotDeckGateway();
+    const project = typeof req.query.projectKey === 'string' ? req.query.projectKey : undefined;
+    res.json(await gateway.getPermissionCatalog(project));
+  } catch {
+    res.status(503).json({ error: 'Permission catalog unavailable' });
+  }
+});
+
 router.get('/python-runtime', async (_req, res) => {
   try {
     const gateway = await getPilotDeckGateway();

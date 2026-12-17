@@ -69,7 +69,15 @@ for (const [lang, mode] of [
               ? writePermissionSettings(request.postDataJSON(), env)
               : readPermissionSettings(env),
         };
-      else if (p === '/api/browse-filesystem') {
+      else if (p === '/api/config/permission-catalog') {
+        body = {
+          tools: ['read_file', 'write_file', 'edit_file', 'glob', 'grep', 'send_attachment', 'bash', 'terminal',
+            'web_search', 'web_fetch', 'edit_notebook', 'agent', 'task_stop', 'generate_image', 'cron_create', 'read_skill'],
+          agents: ['explore', 'verify'],
+          mcp: [{ name: 'mcp__docs__search', server: 'docs', tool: 'search' }],
+          suggestions: { bash: ['pnpm lint'], terminal: [], domains: ['docs.example'] },
+        };
+      } else if (p === '/api/browse-filesystem') {
         const path = new URL(request.url()).searchParams.get('path');
         body = { path: path === '~' ? '/work/demo' : path, suggestions: [] };
       } else if (p === '/api/projects')
@@ -155,8 +163,23 @@ for (const [lang, mode] of [
       await expect(rows.nth(5).locator('select')).toHaveValue('disallowedTools');
       await page.waitForTimeout(2450);
       await snap('common');
+      await group(4).click();
+      await root.locator('.security-more button').filter({ hasText: 'MCP' }).click();
+      await expect(rows).toHaveCount(1);
+      await expect(rows).toContainText('MCP · docs');
+      await snap('catalog');
+      await root.locator('.security-heading button').click();
+      const fields = root.locator('.security-editor select');
+      await fields.first().selectOption('@mcp');
+      await fields.nth(1).selectOption('docs');
+      await fields.nth(2).selectOption('mcp__docs__search');
+      await expect(root.locator('.security-preview code')).toHaveText('mcp__docs__search');
+      await snap('mcp');
+      await root.locator('.security-editor-actions .secondary').click();
       await root.locator('.security-heading button').click();
       const form = page.locator('.security-editor');
+      await form.getByRole('button', { name: 'pnpm lint' }).click();
+      await expect(form.locator('input')).toHaveValue('pnpm lint');
       await form.locator('select').nth(1).selectOption('prefix');
       await form.locator('input').fill('npm install');
       await snap('editor');
