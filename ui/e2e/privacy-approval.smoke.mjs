@@ -131,6 +131,11 @@ for (const [lang, mode] of [
     };
     try {
       await expect(rows).toHaveCount(6, { timeout: 18000 });
+      const project = root.locator('.security-heading select');
+      await expect(project.locator('option')).toHaveText(
+        lang === 'zh-CN' ? ['所有项目', '通用对话'] : ['All projects', 'General conversations'],
+      );
+      await expect(project.locator('option[data-hint]')).toHaveCount(0);
       await snap('initial');
       const access = root.locator('#security-global-mode');
       const reviewer = root.locator('#security-approval-model');
@@ -163,6 +168,7 @@ for (const [lang, mode] of [
       await snap('commands');
       await group(5).click();
       await expect(rows).toHaveCount(4);
+      await expect(root.locator('.security-subrule strong')).toHaveText('npm install');
       await snap('configured');
       await page.setViewportSize({ width: 390, height: 844 });
       await snap('mobile');
@@ -177,6 +183,10 @@ for (const [lang, mode] of [
       await snap('mobileEditor');
       await form.locator('[type=submit]').click();
       await expect(rows).toHaveCount(5);
+      const folder = root.locator('.security-subrule').filter({ hasText: 'demo' });
+      await expect(folder.locator('strong')).toHaveText('demo');
+      await expect(folder.locator('.security-rule-name')).toHaveAttribute('title', '/work/demo/');
+      await snap('mobileFolder');
       expect(readPermissionSettings(env).askTools).toContain('read_file:/work/demo/*');
       await page.setViewportSize({ width: 1265, height: 845 });
       await access.selectOption('full');

@@ -1,9 +1,29 @@
 import { normalizePermissionEntry } from '../../../../../../shared/permissionEntries.js';
 import type { Decision, Draft, Rules, Scope } from '../types';
-import { decisions, isKnownTool } from './constants';
+import { commandPresets, commonTools, decisions, isKnownTool, tools, type Group } from './constants';
 
 export function configuredEntries(rules: Rules) {
   return [...new Set(decisions.flatMap(key => rules[key]))];
+}
+
+// Filtering selects rules first, then restores their parent tool once.
+export function groupRules(configured: string[], group: Group, matches?: (entry: string) => boolean) {
+  const all = new Set([...Object.keys(tools), ...configured, ...commandPresets.keys()]);
+  const entries = matches ? [...all].filter(matches)
+    : group === 'configured' ? configured
+    : group === 'common' ? [...commonTools, ...configured.filter(entry => commonTools.includes(entry.split(':')[0]))]
+    : [...all].filter(entry => {
+      const name = entry.split(':')[0];
+      return (isKnownTool(name) ? tools[name].group : 'other') === group;
+    });
+  const groups = new Map<string, string[]>();
+  for (const entry of entries) {
+    const name = entry.split(':')[0];
+    const children = groups.get(name) ?? [];
+    if (entry !== name) children.push(entry);
+    groups.set(name, children);
+  }
+  return [...groups];
 }
 
 export function decisionFor(rules: Rules, entry: string): Decision {

@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Bot, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
+import { projectDisplayName } from '../../../../lib/customNames';
+import { isGeneralProject } from '../../../app-shell/appShellSelection';
 import type { SettingsProject } from '../../shared/types';
 import { usePilotDeckConfig } from '../../../../hooks/usePilotDeckConfig';
 import type { PilotDeckSettings } from '../../../chat/types/types';
@@ -80,10 +82,24 @@ export default function PrivacySections({ title, projects = [] }: { title: strin
     setSettings(current => current && { ...current, mode, skipPermissions: mode === 'bypassPermissions' });
   });
 
-  const projectKeys = [...new Set([
-    ...projects.map(project => project.fullPath || project.path || ''),
-    ...Object.keys(settings?.projectRules ?? {}), projectKey,
-  ].filter(Boolean))];
+  const projectNames = new Map<string, string>();
+  for (const project of projects) {
+    const fullPath = project.fullPath || project.path;
+    if (!fullPath) continue;
+    const item = { ...project, fullPath, displayName: project.displayName || project.name };
+    projectNames.set(fullPath, isGeneralProject(item) ? t('generalWorkspace.title') : projectDisplayName(item));
+  }
+  // Keep rules editable for projects no longer in the sidebar.
+  for (const key of [...Object.keys(settings?.projectRules ?? {}), projectKey]) {
+    if (key && !projectNames.has(key)) projectNames.set(key, key.split(/[\\/]/).filter(Boolean).pop() || key);
+  }
+  const labels = new Set([t('permissions.globalRules')]);
+  const projectOptions = Array.from(projectNames, ([value, name]) => {
+    let label = name;
+    for (let i = 2; labels.has(label); i++) label = name + ' (' + i + ')';
+    labels.add(label);
+    return { value, label };
+  });
   const full = settings?.skipPermissions;
   const review = settings?.mode === 'autoReview';
   const config = review ? safeParseYaml(raw) : null;
@@ -147,7 +163,7 @@ export default function PrivacySections({ title, projects = [] }: { title: strin
       </section>
       {saveFailed && <ConfigSaveError error={t('permissions.saveError')} />}
       {settings && !full && (
-        <PermissionRulesSection key={projectKey} projectKey={projectKey} projectKeys={projectKeys} onProject={setProjectKey}
+        <PermissionRulesSection key={projectKey} projectKey={projectKey} projectOptions={projectOptions} onProject={setProjectKey}
           rules={projectKey ? settings.projectRules?.[projectKey] ?? { allowedTools: [], askTools: [], disallowedTools: [] } : settings}
           busy={saving || loadState !== 'ready'}
           onSave={rules => save(async () => {

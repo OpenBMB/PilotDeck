@@ -16,7 +16,7 @@
   min-height: 76px;
 }
 .security-page-content .general-setting-copy p,
-.security-rule-name span, .security-preview, .security-entry {
+.security-rule-name span, .security-preview {
   font-size: 12px;
   color: var(--muted);
 }
@@ -77,7 +77,7 @@
 .security-search button { right: 1px; }
 .security-search input.general-input { padding-inline: 32px; height: 34px; font-size: 13px; }
 .security-rows { margin: 0; padding: 0 20px; list-style: none; }
-.security-row {
+.security-row, .security-subrule {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -85,7 +85,39 @@
   padding: 7px 0;
   font-size: 13px;
 }
-.security-row + .security-row { border-top: 1px solid var(--line); }
+.security-tool + .security-tool { border-top: 1px solid var(--line); }
+.security-subrules {
+  margin: 0 0 7px 40px;
+  padding: 0;
+  list-style: none;
+}
+.security-subrule {
+  position: relative;
+  padding: 5px 0 5px 24px;
+  min-height: 46px;
+}
+.security-subrule::before, .security-subrule:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 3px;
+  height: 50%;
+  border-left: 1px solid var(--line);
+}
+.security-subrule::before {
+  top: 0;
+  width: 13px;
+  border-bottom: 1px solid var(--line);
+  border-bottom-left-radius: 5px;
+}
+.security-subrule:not(:last-child)::after { top: 50%; }
+.security-subrule .security-rule-name strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+}
+.security-subrule .security-rule-name svg { flex: none; color: var(--muted); }
 .security-operation-icon {
   color: var(--muted);
   flex: 0 0 28px;
@@ -94,13 +126,12 @@
 }
 .security-rule-name { min-width: 0; flex: 1; overflow-wrap: anywhere; line-height: 1.5; }
 .security-rule-name strong { display: block; font-size: 14px; font-weight: 550; }
-.security-rule-name code, .security-preview code {
+.security-preview code {
   margin: 0;
   padding: 0;
   font: 12px/1.5 ui-monospace, monospace;
   background: none;
 }
-.security-rule-name code.security-entry { margin-inline-start: 8px; }
 .security-priority { padding: 10px 20px; margin: 0; font-size: 12px; color: var(--muted); border-top: 1px solid var(--line); }
 .security-page-content .general-select-wrap > svg { display: block; z-index: 1; }
 .security-page-content select::picker-icon { display: none; }
@@ -156,12 +187,15 @@
   .security-page-content .general-select-row:has(.route-switch) .general-setting-icon,
   .security-operation-icon { display: none; }
   .security-rows, .security-toolbar, .security-editor { padding-inline: 12px; }
-  .security-row { gap: 5px; flex-wrap: wrap; }
+  .security-row, .security-subrule { gap: 5px; flex-wrap: wrap; }
+  .security-subrules { margin-left: 0; }
+  .security-subrule { padding-left: 19px; }
+  .security-subrule::before { width: 9px; }
   .security-rule-name { flex-basis: 108px; }
   .security-edit { padding-inline: 7px; }
   .security-decision { margin-left: auto; }
   .security-decision .general-select-wrap.compact { width: 132px; }
-  .security-rule-name code.security-entry { display: block; margin: 0; }
+  .security-subrule .security-rule-name { flex-basis: 84px; }
 }
 
 .security-heading { flex-wrap: wrap; }

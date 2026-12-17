@@ -277,3 +277,62 @@ it('distinguishes an exact web host from a URL or a tool-wide grant', async () =
   click('permissions.save');
   await waitFor(() => expect(permissions.askTools).toEqual(['web_fetch:domain:example.com']));
 });
+
+it('shows project names without paths and keeps the original project keys for saving', async () => {
+  localStorage.setItem('pilotdeck:customProjectNames', JSON.stringify({ renamed: 'Notes' }));
+  render(<PrivacySections title="Privacy" projects={[
+    { name: 'general', displayName: 'general', fullPath: '/tmp/client/profile' },
+    { name: 'renamed', displayName: 'Old name', fullPath: '/work/team' },
+    { name: 'work-profile', displayName: 'profile', path: '/work/profile' },
+    { name: 'other', displayName: 'Notes', path: '/other/notes' },
+  ]} />);
+  const selectProject = await screen.findByRole('combobox', { name: 'permissions.ruleProject' }) as HTMLSelectElement;
+  expect(Array.from(selectProject.options, option => option.textContent)).toEqual([
+    'permissions.globalRules', 'generalWorkspace.title', 'Notes', 'profile', 'Notes (2)',
+  ]);
+  expect(selectProject.querySelector('[data-hint], [title]')).toBeNull();
+  select('permissions.ruleProject', '/tmp/client/profile');
+  select('permissions.tools.write_file', 'askTools');
+  await waitFor(() => expect(writes()).toEqual([{
+    projectKey: '/tmp/client/profile', allowedTools: [], askTools: ['write_file'], disallowedTools: [],
+  }]));
+});
+
+it('groups folder and file scopes under one tool and removes only the selected child', async () => {
+  const folder = 'write_file:/work/reports/PilotDeckGeneral/*';
+  const file = 'write_file:C:\\drafts\\notes.txt';
+  permissions.askTools = ['write_file'];
+  permissions.allowedTools = [folder, file];
+  await open();
+  const children = () => screen.getByRole('list', { name: 'permissions.tools.write_file' });
+  for (const group of ['common', 'files', 'configured']) {
+    click(new RegExp('permissions.groups.' + group));
+    expect(screen.getAllByText('permissions.tools.write_file')).toHaveLength(1);
+    expect(children().children).toHaveLength(2);
+    expect(screen.getByTitle('/work/reports/PilotDeckGeneral/').textContent).toContain('PilotDeckGeneral');
+    expect(screen.getByTitle('C:\\drafts\\notes.txt').textContent).toContain('notes.txt');
+    expect(children().textContent).not.toContain('/work/reports');
+  }
+  fireEvent.change(screen.getByLabelText('permissions.search'), { target: { value: '/work/reports' } });
+  expect(children().children).toHaveLength(1);
+  expect(screen.getByText('permissions.tools.write_file')).toBeTruthy();
+  select(folder, 'default');
+  await screen.findByText('permissions.noResults');
+  expect(writes()).toEqual([{ allowedTools: [file], askTools: ['write_file'], disallowedTools: [] }]);
+});
+
+it('groups command presets and saved commands without repeating presets or unrelated siblings', async () => {
+  permissions.allowedTools = ['bash:git status:*', 'bash:npm test'];
+  await open();
+  click('permissions.groups.commands');
+  expect(screen.getAllByText('git status')).toHaveLength(1);
+  click(/permissions.groups.configured/);
+  const commands = screen.getByRole('list', { name: 'permissions.tools.bash' });
+  expect(commands.children).toHaveLength(2);
+  expect(commands.textContent).toContain('npm test');
+  expect(commands.textContent).not.toContain('sudo');
+  select('bash:git status:*', 'askTools');
+  await waitFor(() => expect(writes()).toEqual([{
+    allowedTools: ['bash:npm test'], askTools: ['bash:git status:*'], disallowedTools: [],
+  }]));
+});
