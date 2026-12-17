@@ -225,7 +225,7 @@
       "mcpServers": "Connect local tools and remote services so agents can safely use external capabilities and context.",
       "officePreview": "Choose how Office documents are previewed. PDFs always open in the built-in viewer.",
       "computerUse": "Let PilotDeck view your screen and operate local applications.",
-      "privacy": "Set global access and manage tool rules for individual projects.",
+      "privacy": "Configure the review model, tool rules and data privacy preferences.",
       "advanced": "Manage application retry, service, and environment variable settings.",
       "about": "View the current version and check for updates.",
       "aboutWeb": "View the current version and GitHub Releases."
@@ -704,11 +704,7 @@
     "error": "Error: {{error}}"
   },
   "permissions": {
-    "mode": "Global access",
-    "defaultMode": "Ask for approval",
-    "fullMode": "Full access",
-    "defaultHint": "Synced with the chat composer. Tools use their own defaults unless a rule applies.",
-    "fullHint": "Skips personal rules and approvals for all projects. Saved rules resume when you switch modes.",
+    "fullHint": "Full access is on. Saved rules take effect when you switch to Ask for approval or Review for me.",
     "loadError": "Could not load your permissions.",
     "retry": "Reload",
     "loading": "Loading permissions…",
@@ -879,11 +875,9 @@
       "title": "Anonymous usage data",
       "description": "Send anonymous feature usage and performance data to help improve PilotDeck. Conversations, file contents, and credentials are never included."
     },
-    "autoReview": "Review for me",
-    "reviewHint": "Rules come first. The model reviews eligible prompts. Risky, uncertain and explicitly confirmed actions still require you.",
     "approvalModel": "Review model",
     "inherit": "Follow the chat model",
-    "modelHint": "The reviewer receives your current request and an action summary. Choosing a different provider shares this data with them.",
+    "modelHint": "In Review for me mode, this model assesses action risks. The selected provider receives your current request and an action summary.",
     "missingModel": "This model is unavailable. You will be asked until you choose another model.",
     "unavailable": "Model unavailable",
     "decisionHint": {

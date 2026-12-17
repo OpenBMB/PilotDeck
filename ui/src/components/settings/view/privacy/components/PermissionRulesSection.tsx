@@ -14,10 +14,11 @@ type Props = {
   projectOptions: { value: string; label: string }[];
   onProject: (key: string) => void;
   busy: boolean;
+  fullAccess: boolean;
   onSave: (rules: Rules) => Promise<boolean>;
 };
 
-export default function PermissionRulesSection({ rules, projectKey, projectOptions, onProject, busy, onSave }: Props) {
+export default function PermissionRulesSection({ rules, projectKey, projectOptions, onProject, fullAccess, busy, onSave }: Props) {
   const { t } = useTranslation('settings');
   const [group, setGroup] = useState<Group>('common');
   const [query, setQuery] = useState('');
@@ -108,6 +109,7 @@ export default function PermissionRulesSection({ rules, projectKey, projectOptio
           </button>
         )}
       </div>
+      {fullAccess && <p className="security-rule-status">{t('permissions.fullHint')}</p>}
       <div className="security-card general-card" aria-busy={busy}>
         {editor ? (
           <RuleEditor catalog={catalog} original={editor.entry} configured={configured} busy={busy}

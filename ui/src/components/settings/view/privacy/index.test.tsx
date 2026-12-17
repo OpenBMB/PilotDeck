@@ -1,7 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { authenticatedFetch } from '../../../../utils/api';
-import { globalPermissionModeStore } from '../../../chat/utils/globalPermissionMode';
 import { getPilotDeckSettings } from '../../../chat/utils/chatStorage';
 import type { PermissionCatalog } from './utils/usePermissionCatalog';
 import type { Rules } from './types';
@@ -31,7 +30,7 @@ let permissions: Rules & { skipPermissions: boolean };
 const writes = () => request.mock.calls.filter(([,init]) => init?.method === 'PUT').map(([,init]) => JSON.parse(String(init?.body)));
 const open = async () => {
   const page = render(<PrivacySections title="Privacy" />);
-  await screen.findByLabelText('permissions.mode', { selector: 'select' });
+  await screen.findByText('permissions.newRule');
   return page;
 };
 const select = (name: string, value: string) =>
@@ -55,14 +54,15 @@ afterEach(cleanup);
 it('opening and reopening privacy never writes or disables global full access', async () => {
   permissions = { skipPermissions: true, allowedTools: ['read_file'], askTools: ['bash'], disallowedTools: ['blocked'] };
   const first = await open();
-  expect(screen.queryByText('read_file')).toBeNull();
+  expect(screen.queryByLabelText('permissions.mode')).toBeNull();
   first.unmount();
   await open();
-  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls.filter(([url]) => url === '/api/settings/permissions')).toHaveLength(2);
   expect(request.mock.calls.every(([,init]) => !init?.method || init.method === 'GET')).toBe(true);
   expect(getPilotDeckSettings().skipPermissions).toBe(true);
-  expect(screen.queryByText('permissions.newRule')).toBeNull();
-  expect(screen.queryByLabelText('permissions.approvalModel')).toBeNull();
+  expect(screen.getByText('permissions.fullHint')).toBeTruthy();
+  expect(screen.getByRole('combobox', { name: 'permissions.approvalModel' })).toBeTruthy();
+  expect((screen.getByLabelText('permissions.tools.read_file') as HTMLSelectElement).value).toBe('allowedTools');
 });
 
 it('moves an existing rule across decisions and resets it without resurrecting cached rules or changing global mode', async () => {
@@ -136,28 +136,28 @@ it('refuses a duplicate instead of silently replacing a block and ignores Escape
   expect(permissions.disallowedTools).toEqual(['web_fetch']);
 });
 
-it('applies full access in one selection, syncs the composer and preserves rules', async () => {
-  permissions.askTools = ['web_fetch'];
+it('edits saved rules while full access stays on and follows changes from chat', async () => {
+  permissions.skipPermissions = true;
   await open();
-  select('permissions.mode', 'full');
-  expect(screen.queryByRole('alert')).toBeNull();
-  await waitFor(() => expect(writes()).toEqual([{ skipPermissions: true }]));
-  await waitFor(() => expect(screen.queryByText('permissions.newRule')).toBeNull());
-  expect(globalPermissionModeStore.getSnapshot().mode).toBe('bypassPermissions');
-  select('permissions.mode', 'default');
-  await screen.findByText('permissions.newRule');
-  expect(writes()).toEqual([{ skipPermissions: true }, { skipPermissions: false }]);
-  expect(permissions.askTools).toEqual(['web_fetch']);
+  select('permissions.tools.web_fetch', 'askTools');
+  await waitFor(() => expect(writes()).toEqual([{ allowedTools: [], askTools: ['web_fetch'], disallowedTools: [] }]));
+  expect(permissions.skipPermissions).toBe(true);
+  expect(screen.getByText('permissions.fullHint')).toBeTruthy();
+  permissions.skipPermissions = false;
+  fireEvent(window, new Event('pilotdeck-settings-changed'));
+  await waitFor(() => expect(screen.queryByText('permissions.fullHint')).toBeNull());
+  expect((screen.getByLabelText('permissions.tools.web_fetch') as HTMLSelectElement).value).toBe('askTools');
+  expect(writes()).toHaveLength(1);
 });
 
-it('follows the actual chat model by default and saves a reviewer from the model pool', async () => {
+it.each(['default', 'autoReview', 'bypassPermissions'])('allows choosing a reviewer independently of mode %s', async mode => {
+  Object.assign(permissions, { mode, skipPermissions: mode === 'bypassPermissions' });
   await open();
-  select('permissions.mode', 'autoReview');
-  const model = await screen.findByRole('combobox', { name: 'permissions.approvalModel' }) as HTMLSelectElement;
+  expect(screen.queryByLabelText('permissions.mode')).toBeNull();
+  const model = screen.getByRole('combobox', { name: 'permissions.approvalModel' }) as HTMLSelectElement;
   expect(model.value).toBe('inherit');
-  expect(writes()).toEqual([{ mode: 'autoReview', skipPermissions: false }]);
-  expect(globalPermissionModeStore.getSnapshot().mode).toBe('autoReview');
   select('permissions.approvalModel', 'local/fast/v2');
+  expect(writes()).toEqual([]);
   expect(commitRaw).toHaveBeenCalledWith(expect.stringContaining('model: local/fast/v2'));
   expect(commitRaw).toHaveBeenCalledWith(expect.stringContaining('other: 1'));
 });
@@ -187,6 +187,8 @@ it('does not edit from a stale cache on a failed load, and telemetry remains ind
   request.mockResolvedValueOnce(Response.json({ permissions: {} }));
   render(<PrivacySections title="Privacy" />);
   await screen.findByText('permissions.loadError');
+  select('permissions.approvalModel', 'local/fast/v2');
+  expect(commitRaw).toHaveBeenCalledWith(expect.stringContaining('model: local/fast/v2'));
   expect(screen.queryByText('permissions.newRule')).toBeNull();
   click('permissions.retry');
   await screen.findByText('permissions.newRule');

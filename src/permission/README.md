@@ -4,7 +4,7 @@ Evaluates allow/ask/deny rules and persists the shared permission preference.
 
 Entry points: [index.ts](index.ts), [settings.ts](settings.ts), [PermissionRuntime.ts](decision/PermissionRuntime.ts).
 
-The composer and Security & Privacy share the access preference in `permissions.json`. Version 2 persists `mode`. Legacy `skipPermissions` selects Full Access when true and normal confirmation otherwise. A rule-only update leaves the mode intact. Plan mode is a per-turn override. Accepted and queued requests retain their captured mode.
+The composer selects the global access mode in `permissions.json`. Security & Privacy lets users configure rules and the review model independently of that mode. Version 2 persists `mode`. Legacy `skipPermissions` selects Full Access when true and normal confirmation otherwise. A rule-only update leaves the mode intact. Plan mode is a per-turn override. Accepted and queued requests retain their captured mode.
 
 - `default` resolves hard restrictions, personal deny, explicit confirmation and allow rules before falling back to the tool and mode defaults.
 - `autoReview` has the same precedence. On interactive local Web and Desktop agent turns, the [review policy](review/ApprovalPolicy.ts) selects a subset of ordinary prompts. Explicit confirmations always go to the user. Persistent terminals, arbitrary commands, unknown tools, external writes and potentially sensitive operations require manual confirmation when prompted.

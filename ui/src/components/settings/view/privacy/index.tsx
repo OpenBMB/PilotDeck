@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bot, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Bot } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { projectDisplayName } from '../../../../lib/customNames';
 import { isGeneralProject } from '../../../app-shell/appShellSelection';
@@ -10,7 +10,6 @@ import {
   PILOTDECK_SETTINGS_KEY, fetchPilotDeckPermissionSettings,
   safeLocalStorage, savePilotDeckPermissionSettings,
 } from '../../../chat/utils/chatStorage';
-import { globalPermissionModeStore } from '../../../chat/utils/globalPermissionMode';
 import { ConfigSaveError } from '../../shared/view';
 import { GeneralSelectControl, GeneralSettingRow, GeneralSettingsIcon } from '../../shared/view/GeneralSettingsPrimitives';
 import { showSettingsSuccess } from '../../shared/SettingsSuccessToast';
@@ -76,12 +75,6 @@ export default function PrivacySections({ title, projects = [] }: { title: strin
     }
   };
 
-  const changeMode = (mode: NonNullable<PilotDeckSettings['mode']>) => save(async () => {
-    await globalPermissionModeStore.select(mode);
-    if (globalPermissionModeStore.getSnapshot().mode !== mode) throw new Error('Access mode was not applied.');
-    setSettings(current => current && { ...current, mode, skipPermissions: mode === 'bypassPermissions' });
-  });
-
   const projectNames = new Map<string, string>();
   for (const project of projects) {
     const fullPath = project.fullPath || project.path;
@@ -100,9 +93,7 @@ export default function PrivacySections({ title, projects = [] }: { title: strin
     labels.add(label);
     return { value, label };
   });
-  const full = settings?.skipPermissions;
-  const review = settings?.mode === 'autoReview';
-  const config = review ? safeParseYaml(raw) : null;
+  const config = safeParseYaml(raw);
   const selected = config?.approval === undefined ? 'inherit'
     : typeof config.approval?.model === 'string' ? config.approval.model.trim() : '';
   const models = Object.entries(config?.model?.providers ?? {}).flatMap(([provider, value]) =>
@@ -111,67 +102,45 @@ export default function PrivacySections({ title, projects = [] }: { title: strin
   return (
     <div className="security-page-content">
       <span className="sr-only">{title}</span>
-      <section className="security-card general-card" aria-label={t('permissions.mode')}>
-        {settings && loadState !== 'failed' ? (
-          <>
-            <GeneralSettingRow
-              icon={<GeneralSettingsIcon icon={full ? ShieldAlert : ShieldCheck} />}
-              title={t('permissions.mode')} htmlFor="security-global-mode"
-              detail={t(full ? 'permissions.fullHint' : review ? 'permissions.reviewHint' : 'permissions.defaultHint')}
-            >
-              <GeneralSelectControl compact id="security-global-mode" value={full ? 'full' : review ? 'autoReview' : 'default'}
-                disabled={saving || loadState !== 'ready'} options={[
-                  { value: 'default', label: t('permissions.defaultMode') },
-                  { value: 'autoReview', label: t('permissions.autoReview') },
-                  { value: 'full', label: t('permissions.fullMode') },
-                ]}
-                onChange={value => {
-                  if (value === 'full') void changeMode('bypassPermissions');
-                  else if (value === 'default' || value === 'autoReview') void changeMode(value);
-                }}
-              />
-            </GeneralSettingRow>
-            {review && (
-              <div data-model-reference="approval.model" tabIndex={-1}>
-                <GeneralSettingRow icon={<GeneralSettingsIcon icon={Bot} />}
-                  title={t('permissions.approvalModel')} htmlFor="security-approval-model"
-                  detail={t(missing ? 'permissions.missingModel' : 'permissions.modelHint')}>
-                  <GeneralSelectControl id="security-approval-model" value={selected}
-                    disabled={!config || loading || savingConfig || saving || loadState !== 'ready'}
-                    options={[
-                      { value: 'inherit', label: t('permissions.inherit') },
-                      ...(missing ? [{ value: selected, label: selected || t('permissions.unavailable') }] : []),
-                      ...models.map(value => ({ value, label: value })),
-                    ]}
-                    onChange={model => {
-                      if (config && (model === 'inherit' || models.includes(model))) {
-                        void commitRaw(configToYamlString({ ...config, approval: { ...config.approval, model } }));
-                      }
-                    }}
-                  />
-                </GeneralSettingRow>
-              </div>
-            )}
-          </>
-        ) : loadState === 'failed' ? (
-          <div className="security-load-error" role="alert">
-            <span>{t('permissions.loadError')}</span>
-            <button className="button compact secondary" type="button"
-              onClick={() => setAttempt(n => n + 1)}>{t('permissions.retry')}</button>
-          </div>
-        ) : <div className="security-empty" role="status">{t('permissions.loading')}</div>}
+      <section className="security-card general-card" aria-label={t('permissions.approvalModel')}>
+        <div data-model-reference="approval.model" tabIndex={-1}>
+          <GeneralSettingRow icon={<GeneralSettingsIcon icon={Bot} />}
+            title={t('permissions.approvalModel')} htmlFor="security-approval-model"
+            detail={t(missing ? 'permissions.missingModel' : 'permissions.modelHint')}>
+            <GeneralSelectControl id="security-approval-model" value={selected}
+              disabled={!config || loading || savingConfig}
+              options={[
+                { value: 'inherit', label: t('permissions.inherit') },
+                ...(missing ? [{ value: selected, label: selected || t('permissions.unavailable') }] : []),
+                ...models.map(value => ({ value, label: value })),
+              ]}
+              onChange={model => {
+                if (config && (model === 'inherit' || models.includes(model))) {
+                  void commitRaw(configToYamlString({ ...config, approval: { ...config.approval, model } }));
+                }
+              }}
+            />
+          </GeneralSettingRow>
+        </div>
       </section>
+      <ConfigSaveError error={error} />
+      {loadState === 'failed' ? (
+        <div className="security-load-error" role="alert">
+          <span>{t('permissions.loadError')}</span>
+          <button className="button compact secondary" type="button"
+            onClick={() => setAttempt(n => n + 1)}>{t('permissions.retry')}</button>
+        </div>
+      ) : !settings && <div className="security-empty" role="status">{t('permissions.loading')}</div>}
       {saveFailed && <ConfigSaveError error={t('permissions.saveError')} />}
-      {settings && !full && (
+      {settings && (
         <PermissionRulesSection key={projectKey} projectKey={projectKey} projectOptions={projectOptions} onProject={setProjectKey}
           rules={projectKey ? settings.projectRules?.[projectKey] ?? { allowedTools: [], askTools: [], disallowedTools: [] } : settings}
-          busy={saving || loadState !== 'ready'}
+          fullAccess={settings.skipPermissions} busy={saving || loadState !== 'ready'}
           onSave={rules => save(async () => {
             setSettings(await savePilotDeckPermissionSettings(projectKey ? { ...rules, projectKey } : rules));
           })}
         />
       )}
-      <ConfigSaveError error={error} />
       <TelemetrySection enabled={readTelemetryEnabled(raw)} loading={loading || savingConfig} onToggle={value => {
         const nextRaw = setTelemetryEnabled(raw, value);
         if (nextRaw) void commitRaw(nextRaw);

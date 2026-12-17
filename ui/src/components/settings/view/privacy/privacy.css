@@ -30,6 +30,7 @@
 .security-heading, .security-toolbar { justify-content: space-between; }
 .security-heading { margin-bottom: 10px; }
 .security-heading h2 { margin-bottom: 0; }
+.security-rule-status { margin: 0 2px 10px; font-size: 12px; color: var(--muted); }
 .security-page-content .button:disabled { opacity: .55; }
 .security-page-content .button:not(:disabled):hover { filter: brightness(.95); }
 .security-toolbar {
