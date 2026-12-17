@@ -50,7 +50,7 @@ export function ToolPermissionPanel({ requests, handlePermissionDecision }: Tool
   const warning = reason === 'risk' || reason === 'scope';
   const canRemember = entries.length > 0 && !warning && reason !== 'manual';
   const scope = !canRemember ? t('permissionBanner.onceOnly')
-    : entries.some(entry => /^(bash|terminal):sha256:/.test(entry)) ? t('permissionBanner.exactScope')
+    : entries.some(entry => /^(bash|terminal|task_create):sha256:/.test(entry)) ? t('permissionBanner.exactScope')
     : t('permissionBanner.projectScope') + '\n' + entries.join('\n');
   const description = !batch && objectValue(first.input).description;
   const subtitle = typeof description === 'string' ? description.trim() : undefined;

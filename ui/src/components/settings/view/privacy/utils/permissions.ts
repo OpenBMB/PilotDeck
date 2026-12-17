@@ -42,7 +42,7 @@ export function changeRule(rules: Rules, entry: string, decision: Decision, prev
   return { allowedTools: update('allowedTools'), askTools: update('askTools'), disallowedTools: update('disallowedTools') };
 }
 
-export const isCommand = (tool: string) => tool === 'bash' || tool === 'terminal';
+export const isCommand = (tool: string) => tool === 'bash' || tool === 'terminal' || tool === 'task_create';
 export const isFile = (tool: string) => ['read_file', 'write_file', 'edit_file', 'send_attachment', 'edit_notebook', 'save_generated_image', 'save_generated_video'].includes(tool);
 
 export function draftFor(entry: string): Draft {

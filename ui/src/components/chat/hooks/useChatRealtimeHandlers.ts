@@ -1134,7 +1134,7 @@ export function useChatRealtimeHandlers({
         });
         setIsLoading(true);
         setCanAbortSession(true);
-        const waitingText = /^(ask_?user_?question)$/i.test(msg.toolName || '') ? 'Waiting for answer' : 'Waiting for approval';
+        const waitingText = (msg as { isElicitation?: boolean }).isElicitation && /^(ask_?user_?question)$/i.test(msg.toolName || '') ? 'Waiting for answer' : 'Waiting for approval';
         setClaudeStatus({ text: waitingText, tokens: 0, can_interrupt: true });
         setPilotDeckStatus({ text: waitingText, tokens: 0, can_interrupt: true });
         break;

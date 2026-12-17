@@ -53,13 +53,33 @@ export function readPermissionSettings(env = process.env, strict = false) {
   }
 }
 
+// An Always allow decision can add a project grant while the editor is open.
+// Apply only entries changed in this editor, preserving other live decisions.
+function mergeProjectEdits(current, previous, next) {
+  const keys = ['allowedTools', 'askTools', 'disallowedTools'];
+  const changed = new Set();
+  for (const key of keys) {
+    const before = new Set(previous?.[key]);
+    const after = new Set(next[key]);
+    for (const rule of before) if (!after.has(rule)) changed.add(rule);
+    for (const rule of after) if (!before.has(rule)) changed.add(rule);
+  }
+  return Object.fromEntries(keys.map(key => [key, [
+    ...(current?.[key] ?? []).filter(rule => !changed.has(rule)),
+    ...next[key].filter(rule => changed.has(rule)),
+  ]]));
+}
+
 export function writePermissionSettings(updates, env = process.env) {
   const current = readPermissionSettings(env, true);
   if (typeof updates?.projectKey === 'string' && updates.projectKey) {
     const { projectKey, allowedTools, askTools, disallowedTools } = updates;
-    const projectRules = { ...current.projectRules, [projectKey]: { allowedTools, askTools, disallowedTools } };
     if (![allowedTools, askTools, disallowedTools].every(Array.isArray)) throw new Error('Missing project rules');
-    if (!allowedTools.length && !askTools.length && !disallowedTools.length) delete projectRules[projectKey];
+    const next = { allowedTools, askTools, disallowedTools };
+    const rules = Object.hasOwn(updates, 'previousProjectRules')
+      ? mergeProjectEdits(current.projectRules?.[projectKey], updates.previousProjectRules, next) : next;
+    const projectRules = { ...current.projectRules, [projectKey]: rules };
+    if (Object.values(rules).every(entries => !entries.length)) delete projectRules[projectKey];
     updates = { projectRules };
   }
   const next = normalizePermissionSettings({

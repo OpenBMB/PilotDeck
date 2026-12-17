@@ -362,7 +362,6 @@
     "allowBatch": "本次全部允许",
     "deny": "拒绝",
     "denyAll": "全部拒绝",
-    "autoApproved": "AI 已批准",
     "review": {
       "manual": "这类操作需要你亲自确认。",
       "risk": "审批模型检测到风险，请检查操作。",

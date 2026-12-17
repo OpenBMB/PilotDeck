@@ -131,7 +131,7 @@ export default function RuleEditor({ catalog, original, stale, initialDecision, 
       )}
       {command && draft.scope !== 'tool' && <>
         {suggestions('presetsLabel', presets)}
-        {suggestions('recentCommands', catalog.suggestions[draft.tool === 'bash' ? 'bash' : 'terminal'].filter(value => !presets.includes(value)))}
+        {suggestions('recentCommands', catalog.suggestions[draft.tool === 'terminal' ? 'terminal' : 'bash'].filter(value => !presets.includes(value)))}
       </>}
       {draft.scope === 'domain' && suggestions('recentDomains', catalog.suggestions.domains)}
       <div className="security-preview" aria-live="polite">

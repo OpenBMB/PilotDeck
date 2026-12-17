@@ -22,7 +22,7 @@ export function buildPilotDeckToolPermissionEntry(toolName?: string, toolInput?:
   // session-only retry limited to an exact, unambiguous input.
   const parsed = parseToolInputRecord(toolInput);
   const name = ({ Bash: 'bash', Edit: 'edit_file', Write: 'write_file', Read: 'read_file', WebFetch: 'web_fetch' } as Record<string, string>)[toolName] ?? toolName;
-  if (name === 'bash' || name === 'terminal') {
+  if (name === 'bash' || name === 'terminal' || name === 'task_create') {
     const command = typeof parsed?.command === 'string' ? parsed.command.trim() : '';
     if (parsed?.terminal_id || !/^[\w./-]+(?: [\w./-]+)*$/.test(command)) return null;
     return name + ':' + command;

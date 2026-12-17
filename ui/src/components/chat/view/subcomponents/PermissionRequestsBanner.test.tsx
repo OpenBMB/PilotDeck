@@ -67,6 +67,15 @@ const command = (requestId: string) => ({
   requestId, toolName: 'bash', context: { proposedRules: ['bash:curl:*'] }, input: { command: 'curl https://example.com/' + requestId, description: 'Read weather' },
 });
 
+it.each(['ask_user_question', 'exit_plan_mode'])('confirms %s before rendering its actual dialog', async toolName => {
+  const { decide, execute } = await mountRequests([{ requestId: 'gate', toolName, isElicitation: false,
+    input: { questions: [{ question: 'Where?', options: [{ label: 'Here' }] }] } }]);
+  expect(screen.queryByRole('button', { name: /Here/ })).toBeNull();
+  fireEvent.click(button('Allow once'));
+  expect(decide).toHaveBeenCalledWith(['gate'], { allow: true });
+  expect(execute).not.toHaveBeenCalled();
+});
+
 it('offers three direct actions and only persists the rule on Always allow', async () => {
   const { decide } = await mountRequests([command('a')], 'zh-CN');
   expect(screen.getByText('curl https://example.com/a')).toBeTruthy();

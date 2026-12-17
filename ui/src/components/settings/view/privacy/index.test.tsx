@@ -280,7 +280,8 @@ it('explains all four decisions and resets only the selected project override', 
   expect(control().value).toBe('askTools');
   select('permissions.tools.read_file', 'default');
   await waitFor(() => expect(writes()).toEqual([{
-    projectKey: '/work/demo', allowedTools: [], askTools: [], disallowedTools: [],
+    projectKey: '/work/demo', previousProjectRules: { allowedTools: [], askTools: ['read_file'], disallowedTools: [] },
+    allowedTools: [], askTools: [], disallowedTools: [],
   }]));
 });
 
@@ -295,6 +296,16 @@ it('distinguishes an exact web host from a URL or a tool-wide grant', async () =
   fireEvent.change(host, { target: { value: 'EXAMPLE.COM' } });
   click('permissions.save');
   await waitFor(() => expect(permissions.askTools).toEqual(['web_fetch:domain:example.com']));
+});
+
+it('scopes a background task to the chosen command by default', async () => {
+  await open();
+  click('permissions.newRule');
+  select('permissions.operation', 'task_create');
+  select('permissions.policy', 'allowedTools');
+  fireEvent.change(screen.getByLabelText('permissions.command'), { target: { value: 'pnpm test' } });
+  click('permissions.save');
+  await waitFor(() => expect(permissions.allowedTools).toEqual(['task_create:pnpm test']));
 });
 
 it('shows project names without paths and keeps the original project keys for saving', async () => {
@@ -313,7 +324,7 @@ it('shows project names without paths and keeps the original project keys for sa
   select('permissions.ruleProject', '/tmp/client/profile');
   select('permissions.tools.write_file', 'askTools');
   await waitFor(() => expect(writes()).toEqual([{
-    projectKey: '/tmp/client/profile', allowedTools: [], askTools: ['write_file'], disallowedTools: [],
+    projectKey: '/tmp/client/profile', previousProjectRules: null, allowedTools: [], askTools: ['write_file'], disallowedTools: [],
   }]));
 });
 

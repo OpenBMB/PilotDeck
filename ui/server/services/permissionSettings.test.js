@@ -52,6 +52,20 @@ it('keeps global rules and other projects when adding and removing a project ove
   expect(result).toEqual(runtime.readPermissionSettings(env));
 });
 
+it('edits only the selected rules when the gateway saved a grant after the editor loaded', () => {
+  const empty = { allowedTools: [], askTools: [], disallowedTools: [] };
+  const grant = 'task_create:pnpm test';
+  runtime.writePermissionSettings({ projectRules: { demo: { ...empty, allowedTools: [grant] } } }, env);
+  const updated = writePermissionSettings({ projectKey: 'demo', previousProjectRules: null,
+    ...empty, askTools: ['write_file'] }, env);
+  expect(updated.projectRules.demo).toEqual({ ...empty, allowedTools: [grant], askTools: ['write_file'] });
+  const previousProjectRules = updated.projectRules.demo;
+  runtime.writePermissionSettings({ projectRules: { demo: { ...empty, askTools: ['write_file'] } } }, env);
+  const edited = writePermissionSettings({ projectKey: 'demo', previousProjectRules,
+    ...empty, allowedTools: [grant], disallowedTools: ['write_file'] }, env);
+  expect(edited.projectRules.demo).toEqual({ ...empty, disallowedTools: ['write_file'] });
+});
+
 it('preserves the original file when either writer cannot parse it', () => {
   const path = getPermissionSettingsPath(env);
   const partial = '{"disallowedTools":[';

@@ -26,7 +26,7 @@ export default function PermissionRequestsBanner({
   if (snapshot !== pendingPermissionRequests) {
     setSnapshot(pendingPermissionRequests);
     setLeaving(previous => [...previous, ...snapshot.filter(request =>
-      /^(AskUserQuestion|ask_user_question)$/.test(request.toolName)
+      request.isElicitation !== false && /^(AskUserQuestion|ask_user_question)$/.test(request.toolName)
       && !pendingPermissionRequests.some(next => next.requestId === request.requestId)
       && !previous.some(next => next.requestId === request.requestId))]
       .filter(request => !pendingPermissionRequests.some(next => next.requestId === request.requestId)));
@@ -43,7 +43,9 @@ export default function PermissionRequestsBanner({
   const grouped = new Map<string, PendingPermissionRequest[]>();
 
   for (const request of requestsToRender) {
-    if (getPermissionPanel(request.toolName)) {
+    // An explicit ask rule can prompt before the tool opens its own dialog.
+    // Only an elicitation can consume answers or authorize plan execution.
+    if (request.isElicitation !== false && getPermissionPanel(request.toolName)) {
       customPanelRequests.push(request);
       continue;
     }

@@ -371,7 +371,6 @@
     "allowBatch": "Allow all once",
     "deny": "Deny",
     "denyAll": "Deny all",
-    "autoApproved": "Approved by AI",
     "review": {
       "manual": "This action needs your personal confirmation.",
       "risk": "The reviewer flagged a risk. Check the action before approving.",
