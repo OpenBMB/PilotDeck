@@ -155,6 +155,7 @@ import { getAlwaysOnDashboardEvents } from './services/always-on-events.js';
 import agentRoutes from './routes/agent.js';
 import updateRoutes from './routes/update.js';
 import projectsRoutes, { WORKSPACES_ROOT, validateWorkspacePath } from './routes/projects.js';
+import documentsRoutes from './routes/documents.js';
 import onboardingRoutes from './routes/onboarding.js';
 import userRoutes from './routes/user.js';
 import pluginsRoutes from './routes/plugins.js';
@@ -639,6 +640,7 @@ app.get('/api/projects/files', authenticateToken, async (req, res) => {
 // Projects API Routes (protected)
 app.use('/api/remote', authenticateToken, remoteWorkspaceRoutes);
 app.use('/api/projects', authenticateToken, projectsRoutes);
+app.use('/api/projects', authenticateToken, documentsRoutes);
 app.use('/api/search', authenticateToken, searchRoutes);
 // SearchWorkerClient starts on the first search. Warming here scans every
 // workspace and transcript while the initial project list is competing for I/O.

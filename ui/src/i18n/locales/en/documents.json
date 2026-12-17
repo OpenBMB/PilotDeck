@@ -1,0 +1,39 @@
+{
+  "header": {
+    "save": "Save",
+    "download": "Download",
+    "close": "Close",
+    "fullscreen": "Fullscreen",
+    "exitFullscreen": "Exit fullscreen"
+  },
+  "loading": "Loading {{fileName}}…",
+  "loadError": {
+    "title": "Could not open document",
+    "retry": "Retry"
+  },
+  "unsupported": {
+    "title": "Unsupported format",
+    "message": "This file cannot be previewed as an office document."
+  },
+  "viewer": {
+    "loading": "Rendering document…",
+    "error": "The document could not be rendered."
+  },
+  "dirty": "Unsaved changes",
+  "saved": "Saved",
+  "saveError": {
+    "generic": "The document could not be saved."
+  },
+  "conflict": {
+    "title": "Document changed elsewhere",
+    "message": "This file was modified since you opened it. Reloading discards your unsaved changes; overwriting replaces the file on disk with your version.",
+    "reload": "Reload file",
+    "overwrite": "Overwrite anyway"
+  },
+  "unsaved": {
+    "title": "Discard unsaved changes?",
+    "message": "You have unsaved changes in this document. Closing now will lose them.",
+    "stay": "Keep editing",
+    "discard": "Discard and close"
+  }
+}

@@ -162,6 +162,11 @@ export default defineConfig(({ mode }) => {
         }
       }
     },
+    // ooxml-ui ships code-split Web Workers; vite 7 rejects the default
+    // 'iife' worker format for multi-chunk output, so build workers as ES.
+    worker: {
+      format: 'es',
+    },
     build: {
       outDir: 'dist',
       manifest: true,
@@ -186,6 +191,15 @@ export default defineConfig(({ mode }) => {
                 '@codemirror/theme-one-dark'
               ],
               'vendor-xterm': ['@xterm/xterm', '@xterm/addon-fit', '@xterm/addon-clipboard', '@xterm/addon-webgl']
+            }
+            // OOXML office viewers: large packages loaded lazily only from the
+            // document editor route. Keep them (and their private deps) out of
+            // the startup bundles by pinning them to one lazy chunk.
+            if (
+              modulePath.includes('/node_modules/') &&
+              /(ooxml-core|ooxml-ui|docx-core|docx-vanilla-viewer|xlsx-vanilla-viewer|pptx-vanilla-viewer|@christophervr\/)/.test(modulePath)
+            ) {
+              return 'vendor-office'
             }
             for (const [chunk, packages] of Object.entries(vendorPackages)) {
               if (packages.some(name => modulePath.includes(`/node_modules/${name}/`))) return chunk
