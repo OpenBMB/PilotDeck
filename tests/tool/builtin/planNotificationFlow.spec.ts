@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { ApprovalHistory } from '../../../src/permission/review/ApprovalHistory.js';
 import { mkdtempSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -25,21 +26,27 @@ test('desktop general chat writes in its designated plan directory and reaches a
     registry.register(createExitPlanModeTool());
     const runtime = new ToolRuntime(registry, new PermissionRuntime());
     let submittedPlan: unknown;
+    const reviewHistory = new ApprovalHistory();
     const context: PilotDeckToolRuntimeContext = {
-      sessionId: 'notification-test', turnId: 'plan-test', cwd, permissionMode: 'plan',
+      reviewHistory, sessionId: 'notification-test', turnId: 'plan-test', cwd, permissionMode: 'plan',
       permissionContext: createDefaultPermissionContext({ cwd, mode: 'plan', canPrompt: true, bypassAvailable: false, planDirectoryPath: planDir }),
       planDirectory: { path: planDir, resolve: file => manager.resolvePlanFilePath(file, cwd), read: file => manager.readPlanFile(file, cwd) },
       elicitation: { askUser: async request => { submittedPlan = request.metadata?.plan; return { type: 'cancelled' }; } },
     };
     const outside = await runtime.execute({ id: 'wrong', name: 'write_file', input: { file_path: join(cwd, '.pilotdeck/plans/test.md'), content: 'Test' } }, context);
     assert.equal(outside.type, 'error');
-    assert.ok(JSON.stringify(outside).includes(planDir), 'denial must point to the real allowed directory');
+    assert.ok(outside.error.message.includes(planDir), 'denial must point to the real allowed directory');
     const write = await runtime.execute({ id: 'write', name: 'write_file', input: { file_path: planPath, content: '# Notification test\nConfirm to finish.' } }, context);
     assert.equal(write.type, 'success', JSON.stringify(write));
     assert.match(readFileSync(planPath, 'utf8'), /Confirm to finish/);
     const approval = await runtime.execute({ id: 'approve', name: 'exit_plan_mode', input: { plan_file_path: planPath } }, context);
     assert.equal(approval.type, 'success', JSON.stringify(approval));
     assert.match(String(submittedPlan), /Confirm to finish/);
+    assert.ok(!reviewHistory.snapshot().entries.some(entry => entry.source === 'approved_plan'));
+    context.elicitation = { askUser: async () => ({ type: 'answered', answers: { Plan: 'execute_plan' } }) };
+    await runtime.execute({ id: 'accept', name: 'exit_plan_mode', input: { plan_file_path: planPath } }, context);
+    assert.deepEqual(reviewHistory.snapshot().entries.filter(entry => entry.source === 'approved_plan'),
+      [{ source: 'approved_plan', value: submittedPlan }]);
     const implementation = await runtime.execute({ id: 'forbidden', name: 'write_file', input: { file_path: join(cwd, 'implementation.ts'), content: 'forbidden' } }, context);
     assert.equal(implementation.type, 'error');
   } finally { rmSync(root, { recursive: true, force: true }); }

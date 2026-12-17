@@ -188,7 +188,13 @@ export class ToolRuntime {
         && (decision.reason.type === "tool" || decision.reason.type === "mode")) {
         review = {
           toolCallId: call.id, signal: context.abortSignal,
-          request: { ...context.approval, toolName, cwd: context.cwd, input: structuredClone(executeInput) },
+          request: {
+            ...context.approval, toolName, cwd: context.cwd, input: structuredClone(executeInput),
+            permissions: context.permissionContext,
+            description: tool.kind === "mcp" ? tool.description : undefined,
+            concurrent: options.requireConcurrencySafe && tool.isReadOnly(executeInput)
+              && (toolName === "web_search" || toolName === "web_fetch"),
+          },
         };
       }
       const grant = context.permissionContext.interactiveAccess ? {
@@ -212,6 +218,11 @@ export class ToolRuntime {
           message: permissionRequestResult.result.message ?? `PermissionRequest hook denied ${tool.name}.`,
         };
       }
+    }
+    if (review?.record?.reason === "denied") {
+      const message = "Guardian denied this action. Do not retry or work around it. " +
+        (review.record.explanation ?? "Choose an alternative within the user's authorization.");
+      decision = { type: "deny", reason: { type: "runtime", message }, message };
     }
     if (review?.record?.reason === "approved" && decision.type === "allow"
       && !isDeepStrictEqual(decision.updatedInput !== undefined ? decision.updatedInput : executeInput, review.request.input)) {
@@ -343,6 +354,7 @@ export class ToolRuntime {
         context.planTodo?.markToolProgressChanged(tool.name);
       }
       await this.recordToolAudit(result, context, startedAtDate);
+      context.reviewHistory?.fact(tool.name, executeInput, result);
       return result;
     } catch (error) {
       const normalized = normalizeToolError(error);

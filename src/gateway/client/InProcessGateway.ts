@@ -894,6 +894,7 @@ export class InProcessGateway implements Gateway {
       turnId: input.runId,
       itemId: input.itemId,
       message,
+      interactiveRequest: input.message,
       allowedReadFiles,
     });
   }

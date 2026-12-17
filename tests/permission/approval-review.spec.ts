@@ -16,13 +16,13 @@ import type { PilotDeckToolDefinition, PilotDeckToolRuntimeContext } from "../..
 before(preloadBashParser);
 const request = {
   intent: "Run the project tests", cwd: process.cwd(), provider: "fixture", model: "main",
-  toolName: "bash", input: { command: "pnpm test" },
+  toolName: "bash", input: { command: "pytest -q" },
 };
 const scope: ReviewScope = { toolCallId: "one", request };
 const response = (text: string): CanonicalModelResponse => ({
   role: "assistant", content: [{ type: "text", text }], finishReason: "stop",
 });
-const approved = response('{"decision":"approved"}');
+const approved = response('{"decision":"allow","reason":""}');
 const getCapabilities = () => DEFAULT_MODEL_CAPABILITIES;
 
 test("local searches need no review, flags that run programs and output redirects still ask", () => {
@@ -35,24 +35,24 @@ test("local searches need no review, flags that run programs and output redirect
   }
 });
 
-test("only known project invocations may reach the model, regardless of the user's instructions", () => {
+test("ordinary prompts include full compound commands, MCP and other tools but never grant permission by themselves", () => {
   for (const command of ["pnpm test", "npm run build", "go test ./...", "pytest -q", "pnpm install --frozen-lockfile"]) {
     assert.ok(buildReviewInput({ ...request, input: { command } }), command);
   }
   for (const command of ["pnpm test && echo after", "npm test > out", "npm test \n npm test", "npm test $(pwd)",
     "npm install https://example.org/pkg", "npm run build --prefix=/tmp", "pnpm test --config x",
     "git push", "git reset --hard", "sudo ls", "rm sample", "rg --pre=helper text", "npm test -- --upload"]) {
-    assert.equal(buildReviewInput({ ...request, input: { command } }), undefined, command);
+    assert.deepEqual(buildReviewInput({ ...request, input: { command } })?.action, { command }, command);
   }
-  for (const intent of ["", "test .env", "password=sample", "API_KEY=sample", "a".repeat(1300), "读取密钥"]) {
+  for (const intent of ["", "password=sample", "API_KEY=sample", "a".repeat(6001), "密钥：example"]) {
     assert.equal(buildReviewInput({ ...request, intent }), undefined);
   }
   for (const toolName of ["terminal", "send_attachment", "mcp__example__run", "agent", "task_create"]) {
-    assert.equal(buildReviewInput({ ...request, toolName }), undefined);
+    assert.ok(buildReviewInput({ ...request, toolName }));
   }
 });
 
-test("review envelopes exclude file bodies, external paths, symlink escapes and credential URLs", async t => {
+test("file reviews identify external and linked destinations without disclosing file contents", async t => {
   const home = await mkdtemp(join(tmpdir(), "review-policy-"));
   t.after(() => rm(home, { recursive: true, force: true }));
   const cwd = join(home, "workspace");
@@ -62,14 +62,42 @@ test("review envelopes exclude file bodies, external paths, symlink escapes and 
     input: { file_path, content: "PRIVATE BODY", ignored: "PRIVATE ARG" } });
   assert.ok(file("notes.txt"));
   assert.doesNotMatch(JSON.stringify(file("notes.txt")), /PRIVATE/);
-  for (const path of ["../other", ".env.local", ".git/config", ".github/workflows/file", ".ssh/key",
-    "outside/link", "permissions.json", "pilotdeck.yaml", "package.json"]) assert.equal(file(path), undefined, path);
-  const url = (value: string) => buildReviewInput({ ...request, toolName: "web_fetch", input: { url: value } });
-  assert.ok(url("https://example.org/guide"));
-  for (const value of ["http://example.org", "https://localhost", "https://127.0.0.1",
-    "https://test:pw@example.org", "https://example.org/?q=abc", "https://host.internal/docs"]) {
-    assert.equal(url(value), undefined, value);
+  for (const path of [".env.local", ".git/config", ".github/workflows/file", ".ssh/key",
+    "permissions.json", "pilotdeck.yaml", "package.json"]) {
+    assert.equal((file(path)?.action as { outsideWorkspace: boolean }).outsideWorkspace, false, path);
   }
+  for (const path of ["../other", "outside/link"]) {
+    const action = file(path)?.action as { outsideWorkspace: boolean; path: string; requestedPath: string };
+    assert.equal(action.outsideWorkspace, true);
+    assert.equal(action.requestedPath, path);
+    assert.ok(action.path.endsWith(path === "../other" ? "other" : "link"));
+    assert.doesNotMatch(JSON.stringify(action), /PRIVATE/);
+  }
+});
+
+test("review URL semantics without disclosing credentials", () => {
+  const url = (value: string) => buildReviewInput({ ...request, toolName: "web_fetch", input: { url: value } });
+  for (const value of ["http://example.org", "https://localhost", "https://127.0.0.1:8080/health",
+    "https://example.org/?q=abc", "https://host.internal/docs", "https://example.org/a%20b#section"]) {
+    assert.deepEqual(url(value)?.action, { url: value });
+  }
+  for (const value of ["https://test:pw@example.org", "https://example.org/?access_token=demo",
+    "https://example.org/?%61pi_key=demo", "https://example.org/?sig=secret"]) assert.equal(url(value), undefined);
+});
+
+test("mentions and long identifiers are reviewable, credential values are withheld across fields", () => {
+  for (const intent of ["test .env", "读取密钥", "Remove the password field", "Check " + "a".repeat(64)]) {
+    assert.equal(buildReviewInput({ ...request, intent })?.userIntent, intent);
+  }
+  for (const input of [{ command: 'curl -H "Authorization: Bearer sensitive" https://example.org' },
+    { nested: { apiKey: "demo" } }, { password: "demo" }, { command: "connect --password demo" }]) {
+    assert.equal(buildReviewInput({ ...request, toolName: "mcp__test", input }), undefined);
+  }
+  const input = { url: "https://example.org", headers: { authorization: "Bearer private" }, nested: { body: "private" } };
+  const review = buildReviewInput({ ...request, toolName: "mcp__test", input });
+  assert.ok(review);
+  assert.doesNotMatch(JSON.stringify(review), /private/);
+  assert.match(JSON.stringify(review), /omitted/);
 });
 
 test("model receives one tool-free request, fixed IDs preserve slashes, decisions never persist", async () => {
@@ -77,11 +105,11 @@ test("model receives one tool-free request, fixed IDs preserve slashes, decision
   const reviewer = createApprovalReviewer({ modelRef: () => "local/fast/v2", model: { getCapabilities,
     async complete(req, opts) {
       calls.push(req.provider + "/" + req.model);
-      assert.equal(req.messages.length, 1);
+      assert.equal(req.messages.length, 2);
       assert.equal(req.tools, undefined);
       assert.equal(req.thinking?.enabled, false);
       assert.equal(opts?.requestMaxRetries, 0);
-      assert.equal(req.maxOutputTokens, 128);
+      assert.equal(req.maxOutputTokens, 512);
       return approved;
     },
   } });
@@ -97,12 +125,12 @@ test("ambiguous model output, extra fields and incomplete JSON cannot approve", 
     const reviewer = createApprovalReviewer({ modelRef: () => undefined, model: { getCapabilities, complete: async () => reply } });
     assert.equal((await reviewer(scope)).reason, "invalid");
   }
-  for (const decision of ["uncertain", "risk", "scope", "approved"]) {
+  for (const [decision, expected] of Object.entries({ uncertain: "uncertain", deny: "denied", allow: "approved", risk: "invalid", scope: "invalid" })) {
     const reviewer = createApprovalReviewer({ modelRef: () => "inherit", model: { getCapabilities,
       complete: async () => ({ role: "assistant", finishReason: "tool_call",
-        content: [{ type: "tool_call", id: "1", name: "__output__", input: { decision } }] }),
+        content: [{ type: "tool_call", id: "1", name: "__output__", input: { decision, reason: decision === "allow" ? "" : "Forbidden" } }] }),
     } });
-    assert.equal((await reviewer(scope)).reason, decision);
+    assert.equal((await reviewer(scope)).reason, expected);
   }
 });
 
@@ -113,8 +141,12 @@ test("timeout, abort and capacity limits never convert late answers into approva
   } });
   const stop = new AbortController();
   const work = [reviewer({ ...scope, signal: stop.signal }), reviewer(scope), reviewer(scope)];
-  assert.equal((await reviewer(scope)).reason, "manual");
+  const queued = new AbortController();
+  const fourth = reviewer(scope, queued.signal);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  queued.abort();
   stop.abort();
+  assert.equal((await fourth).reason, "unavailable");
   assert.deepEqual((await Promise.all(work)).map(v => v.reason), ["unavailable", "timeout", "timeout"]);
   assert.equal(count, 3);
   assert.equal((await reviewer(scope, AbortSignal.abort())).reason, "unavailable");

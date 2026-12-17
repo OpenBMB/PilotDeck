@@ -285,7 +285,7 @@ function readLiteralWord(node: Node | null): ShellWord {
 }
 
 /** Reading files and discarding or duplicating output are fine; writing to a file is not. */
-function isReadOnlyFileRedirect(redirect: Node): boolean {
+export function isReadOnlyFileRedirect(redirect: Node): boolean {
   const operator = redirect.children.find((child) => child && !child.isNamed)?.type;
   const destination = redirect.childForFieldName("destination");
   const target = destination ? readLiteralWord(destination) : undefined;

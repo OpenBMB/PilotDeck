@@ -78,6 +78,11 @@ export function createGatewayPermissionHook(
       scope.record = review;
       signal?.throwIfAborted();
       scope.signal?.throwIfAborted();
+      if (review.reason === "denied") {
+        return { type: "sync", specific: { hookEventName: "PermissionRequest",
+          decision: { behavior: "deny", message: "Guardian denied the proposed action." },
+        } } satisfies PilotDeckHookSyncOutput;
+      }
       if (review.reason === "approved") {
         // A review is strictly one-shot. Never create a session or personal grant.
         return { type: "sync", specific: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } } satisfies PilotDeckHookSyncOutput;
@@ -88,7 +93,7 @@ export function createGatewayPermissionHook(
     const grant = grantScope.getStore();
     const project = options.project;
     const canSave = project && grant?.eligible && grant.toolCallId === toolCallId && grant.tool === toolName
-      && !["risk", "scope", "manual"].includes(scope?.record?.reason ?? "");
+      && scope?.record?.reason !== "manual";
     const proposedRules = canSave ? proposeProjectRules(toolName, payload, grant.context) : [];
     const delivered = options.emit({
       type: "permission_request",

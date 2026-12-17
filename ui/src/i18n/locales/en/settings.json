@@ -878,7 +878,7 @@
     "approvals": "Permission approvals",
     "approvalModel": "Review model",
     "inherit": "Follow the chat model",
-    "modelHint": "In Review for me mode, this model assesses action risks. The selected provider receives your current request and an action summary.",
+    "modelHint": "In Review for me mode, the provider receives relevant instructions, confirmed plans and answers, action history, and proposed arguments. It may also receive excerpts from related workspace files.",
     "missingModel": "This model is unavailable. You will be asked until you choose another model.",
     "unavailable": "Model unavailable",
     "decisionHint": {

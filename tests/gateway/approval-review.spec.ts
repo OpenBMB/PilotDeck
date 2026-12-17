@@ -14,8 +14,8 @@ test("local gateway routes a single review, preserves personal rules and falls b
   const home = await mkdtemp(join(tmpdir(), "pd-approval-"));
   const configPath = join(home, "pilotdeck.yaml");
   const env = { PATH: process.env.PATH, PILOT_HOME: home, PILOTDECK_CONFIG_PATH: configPath };
-  const calls: Array<{ model: string; messages: unknown[]; tools?: unknown[] }> = [];
-  let answer = '{"decision":"approved"}';
+  const calls: Array<{ model: string; messages: unknown[]; tools?: unknown[]; response_format?: { type: string } }> = [];
+  let answer = '{"decision":"allow","reason":""}';
   const server = createServer(async (request, response) => {
     let data = "";
     for await (const part of request) data += part;
@@ -122,15 +122,20 @@ ${model === undefined ? "" : "approval: { model: '" + model + "' }"}
   writePermissionSettings({ mode: "autoReview" }, env);
   assert.deepEqual(await turn(), [true, true, 1, 0, "-"]);
   assert.equal(calls[0]?.model, "selected");
-  assert.equal(calls[0]?.tools?.length ?? 0, 0);
-  assert.equal(calls[0]?.messages.length, 2);
+  assert.equal(calls[0]?.response_format?.type, "json_schema");
+  assert.deepEqual(calls[0]?.tools?.map(t => (t as { function: { name: string } }).function.name),
+    ["file_stat", "read_file", "glob", "grep"]);
+  assert.equal(calls[0]?.messages.length, 4);
   assert.doesNotMatch(JSON.stringify(calls[0]), /PRIVATE FILE BODY|fixture-only/);
   assert.match(JSON.stringify(calls[0]), /Create note-1.txt/);
   await configure("fixture/fast");
   assert.deepEqual(await turn(), [true, true, 1, 0, "-"]);
   assert.equal(calls.at(-1)?.model, "fast");
-  answer = '{"decision":"risk"}';
-  assert.deepEqual(await turn(), [false, false, 1, 1, "risk"]);
+  assert.match(JSON.stringify(calls.at(-1)), /Create note-1.txt/);
+  answer = '{"decision":"deny","reason":"Contradicts user request."}';
+  assert.deepEqual(await turn(), [false, false, 1, 0, "-"]);
+  answer = '{"decision":"uncertain","reason":"Cannot determine overwrite effects."}';
+  assert.deepEqual(await turn(), [false, false, 1, 1, "uncertain"]);
   answer = 'bad json';
   assert.deepEqual(await turn({ allow: true }), [true, false, 1, 1, "invalid"]);
   answer = "unavailable";
@@ -142,8 +147,10 @@ ${model === undefined ? "" : "approval: { model: '" + model + "' }"}
   await configure("fixture/missing");
   assert.deepEqual(await turn(), [false, false, 0, 1, "unavailable"]);
   await configure("inherit");
-  answer = '{"decision":"approved"}';
-  assert.deepEqual(await turn({ file: ".env" }), [false, false, 0, 1, "manual"]);
+  answer = '{"decision":"allow","reason":""}';
+  assert.deepEqual(await turn({ file: ".env" }), [true, true, 1, 0, "-"]);
+  assert.doesNotMatch(JSON.stringify(calls.at(-1)), /PRIVATE FILE BODY/);
+  assert.deepEqual(await turn({ file: "api_key=example.txt" }), [false, false, 0, 1, "manual"]);
   assert.deepEqual(await turn({ mode: "default" }), [false, false, 0, 1, "-"]);
   assert.deepEqual(await turn({ mode: "autoReview", canPrompt: false }), [false, false, 0, 0, "-"]);
   const once = { mode: "default" as const, allow: true, file: "project-note.txt" };
