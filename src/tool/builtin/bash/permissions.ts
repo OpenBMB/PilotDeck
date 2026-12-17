@@ -247,7 +247,7 @@ function readCommandArgv(command: Node): ShellWord[] {
   return argv;
 }
 
-function readLiteralWord(node: Node | null): ShellWord {
+export function readLiteralWord(node: Node | null): ShellWord {
   if (!node) {
     return undefined;
   }

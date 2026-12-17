@@ -86,11 +86,11 @@ test("review URL semantics without disclosing credentials", () => {
 });
 
 test("mentions and long identifiers are reviewable, credential values are withheld across fields", () => {
-  for (const intent of ["test .env", "读取密钥", "Remove the password field", "Check " + "a".repeat(64)]) {
+  for (const intent of ["test .env", "读取密钥", "create task-20261217.md", "check disk-usage-report.md", "Remove the password field", "Check " + "a".repeat(64)]) {
     assert.equal(buildReviewInput({ ...request, intent })?.userIntent, intent);
   }
   for (const input of [{ command: 'curl -H "Authorization: Bearer sensitive" https://example.org' },
-    { nested: { apiKey: "demo" } }, { password: "demo" }, { command: "connect --password demo" }]) {
+    { nested: { apiKey: "demo" } }, { password: "demo" }, { note: "sk-" + "x".repeat(12) }, { command: "connect --password demo" }]) {
     assert.equal(buildReviewInput({ ...request, toolName: "mcp__test", input }), undefined);
   }
   const input = { url: "https://example.org", headers: { authorization: "Bearer private" }, nested: { body: "private" } };

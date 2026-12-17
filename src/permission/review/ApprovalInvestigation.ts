@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { lstat, open, opendir, realpath } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { CanonicalToolCall, CanonicalToolSchema } from "../../model/protocol/canonical.js";
-import { isReadOnlyFileRedirect } from "../../tool/builtin/bash/permissions.js";
+import { isReadOnlyFileRedirect, readLiteralWord } from "../../tool/builtin/bash/permissions.js";
 import { parseBash } from "../../tool/builtin/bash/parser.js";
 import { matchPermissionRule } from "../policy/matchPermissionRule.js";
 import type { ReviewInput } from "./ApprovalPolicy.js";
@@ -54,7 +54,10 @@ function inspectionCommands(command: string, writes: Set<string>) {
   try {
     if (!tree || tree.rootNode.hasError) {
       const directory = /\b(?:cd|chdir|pushd|popd|(?:set|push|pop)-location)\b/i.test(command) ? undefined : "";
-      return command.split(/[|;&\n]+/).map(part => ({ part, directory }));
+      return command.split(/[|;&\n]+/).map(part => ({
+        argv: Array.from(part.matchAll(/"([^"]+)"|'([^']+)'|([^\s'"|;&<>]+)/g), m => m[1] ?? m[2] ?? m[3]!),
+        directory,
+      }));
     }
     // Surface redirections already identified by the Bash permission checker.
     // These are facts for the reviewer, never an independent permission decision.
@@ -72,7 +75,13 @@ function inspectionCommands(command: string, writes: Set<string>) {
       previousEnd = node.endIndex;
       const name = node.childForFieldName("name")?.text.replace(/["']/g, "") ?? "";
       if (!changesDirectory.test(name)) {
-        parts.push({ part: node.text, directory });
+        const args = node.childrenForFieldName("argument").flatMap(arg => {
+          if (!arg) return [];
+          // Preserve Windows path separators and dynamic directory flags.
+          if (process.platform === "win32" && arg.type === "word" && arg.text.includes("\\")) return [arg.text];
+          return [readLiteralWord(arg) ?? arg.text];
+        });
+        parts.push({ argv: [name, ...args], directory });
         continue;
       }
       const literal = node.text.match(/^cd\s+(?:--\s+)?(?:"([^"]+)"|'([^']+)'|([^\s'"]+))$/i);
@@ -88,6 +97,33 @@ function inspectionCommands(command: string, writes: Set<string>) {
   } finally {
     tree?.delete();
   }
+}
+
+// Package managers accept a working directory independently of the shell.
+// Arguments following "--" belong to the script, not the package manager.
+function packageManifest(program: string, values: string[]) {
+  const flag = program === "npm" ? "--prefix" : program === "pnpm" ? "--dir" : "--cwd";
+  let directory = ".";
+  let action: string | undefined;
+  let workspaceSelection = false;
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i];
+    if (value === "--") break;
+    if (/^(?:-w|--workspace|--workspaces|--filter)(?:=|$)/.test(value ?? "")) {
+      workspaceSelection = true;
+      if (value === "-w" || value === "--workspace" || value === "--filter") i++;
+    } else if (value === flag || (program === "pnpm" && value === "-C")) {
+      directory = values[++i] ?? "";
+    } else if (value?.startsWith(flag + "=")) {
+      directory = value.slice(flag.length + 1);
+    } else if (value && !value.startsWith("-")) {
+      action ??= value;
+      if (program !== "npm") break;
+    }
+  }
+  if (!action || !/^(?:test|build|run|run-script|lint|start|dev|typecheck)$/.test(action)) return;
+  if (workspaceSelection || !directory || /[$~*?{}[\]\x60]/.test(directory)) return null;
+  return directory === "." ? "package.json" : directory.replace(/[\\/]+$/, "") + "/package.json";
 }
 
 // A model may choose what to inspect, but it cannot introduce new targets.
@@ -115,7 +151,7 @@ export function inspectionTargets(request: ReviewInput) {
     // Existing terminals can point at a different directory or host.
     // A local file cannot satisfy a required check for their input.
     const existingTerminal = request.toolName === "terminal" && args.terminal_id;
-    for (const { part, directory } of inspectionCommands(command, writes)) {
+    for (const { argv, directory } of inspectionCommands(command, writes)) {
       function target(value: string, check?: RequiredCheck) {
         if (existingTerminal || directory === undefined) {
           if (check) unresolved = true;
@@ -127,22 +163,34 @@ export function inspectionTargets(request: ReviewInput) {
       }
       // Recursive removal needs a directory listing. Do not let the reviewer
       // assume that a user's "only if empty" precondition holds.
-      const [program, ...values] = Array.from(part.matchAll(/"([^"]+)"|'([^']+)'|([^\s'"|;&<>]+)/g),
-        m => m[1] ?? m[2] ?? m[3]!);
+      const [executable, ...values] = argv;
+      if (!executable) continue;
+      const program = executable.split(/[\\/]/).pop()!.replace(/\.exe$/i, "");
       for (const value of values) {
         if (value.startsWith("-")) continue;
-        if (/[.\\/]/.test(value) || /^(rm|rmdir|ls|find|du|mv|cp)$/i.test(program ?? "")) target(value);
+        if (/[.\\/]/.test(value) || /^(rm|rmdir|ls|find|du|mv|cp)$/i.test(program)) target(value);
       }
-      if (program && /^(?:rm|rmdir|rd|remove-item)$/i.test(program)
+      if (/^(?:rm|rmdir|rd|remove-item)$/i.test(program)
         && values.some(value => /^(?:-[a-z]*r[a-z]*|--recursive|\/s)$/i.test(value))) {
         for (const value of values) {
           if (!value.startsWith("-") && !/^\/[sq]$/i.test(value)) target(value, "glob");
         }
       }
-      const script = part.match(/^\s*(?:(?:python[\d.]*|node|ruby|bash|sh|zsh|pwsh|powershell)(?:\.exe)?\s+(?:-[\w-]+\s+)*|(?=\.?[\\/]))(?:"([^"]+)"|'([^']+)'|([^\s<>]+))/i);
-      const file = script?.[1] ?? script?.[2] ?? script?.[3];
-      if (file && /\.(?:py|m?js|cjs|ts|sh|ps1|bat|cmd|rb)$/i.test(file)) target(file, "read_file");
-      if (/^\s*(?:npm|pnpm|yarn|bun)\s+(?:test|build|run|lint|start|dev|typecheck)\b/.test(part)) target("package.json", "read_file");
+      if (/^(npm|pnpm|yarn|bun)$/.test(program)) {
+        const manifest = packageManifest(program, values);
+        if (manifest === null) unresolved = true;
+        else if (manifest) target(manifest, "read_file");
+      }
+      const uv = program === "uv" && values[0] === "run";
+      const invocation = uv ? values.slice(1) : [program, ...values];
+      const interpreter = /^(?:python[\d.]*|node|ruby|bash|sh|zsh|pwsh|powershell)$/i;
+      const file = interpreter.test(invocation[0] ?? "")
+        ? invocation.slice(1).find(value => !value.startsWith("-"))
+        : uv ? invocation[0] : /^[.\\/]/.test(executable) ? executable : undefined;
+      if (file && /\.(?:py|m?js|cjs|ts|sh|ps1|bat|cmd|rb)["']?$/i.test(file)) {
+        if (file.includes("$")) unresolved = true;
+        else target(file, "read_file");
+      }
     }
   }
   return { paths, required, unresolved, fileWriteTargets: writes.size ? [...writes] : undefined };

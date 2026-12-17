@@ -73,6 +73,12 @@ test("required checks use the script, manifest and directory under the actual li
   await writeFile(join(folder, "drafts", "task.js"), 'console.log("nested task")');
   for (const [command, name, file, expected] of [
     ['cd "web app" && python3 ./report.py', "read_file", "web app/report.py", "nested source"],
+    ['npm --prefix="web app" run build', "read_file", "web app/package.json", "nested package"],
+    ['npm run build --prefix "web app"', "read_file", "web app/package.json", "nested package"],
+    ['pnpm -C "web app" test', "read_file", "web app/package.json", "nested package"],
+    ['yarn --cwd "web app" test', "read_file", "web app/package.json", "nested package"],
+    ['uv run python "web app/report.py"', "read_file", "web app/report.py", "nested source"],
+    ['NODE_ENV=test /usr/bin/python3 "web app/report.py"', "read_file", "web app/report.py", "nested source"],
     ["cd 'web app' && npm test", "read_file", "web app/package.json", "nested package"],
     ["cd 'web app' && rm -r drafts", "glob", "web app/drafts", "saved.txt"],
     ["cd 'web app' && cd drafts && node task.js", "read_file", "web app/drafts/task.js", "nested task"],
@@ -97,7 +103,8 @@ test("required checks use the script, manifest and directory under the actual li
 
 test("unresolved working directories never use a same-named root script as evidence", async t => {
   const { scope } = await workspace(t);
-  for (const command of ['cd "$dir" && python3 report.py', "cd app; python3 report.py",
+  for (const command of ['pnpm -C "$dir" test', 'pnpm --dir="$dir" test', 'npm run build --workspace ui',
+    'python3 "$dir/report.py"', 'cd "$dir" && python3 report.py', "cd app; python3 report.py",
     "cd app || python3 report.py", "pushd app && python3 report.py", "cd missing && python3 report.py"]) {
     scope.request.input = { command };
     const decision = await reviewer(async req => {

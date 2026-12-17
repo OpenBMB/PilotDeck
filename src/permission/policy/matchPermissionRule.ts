@@ -39,7 +39,7 @@ function matchRulePattern(
   context: PermissionContext | undefined,
 ): boolean {
   if (!rule.pattern) return true;
-  if (toolName === "bash") return matchBashPattern(rule, input);
+  if (toolName === "bash" || toolName === "task_create") return matchBashPattern(rule, input);
   if (toolName === "terminal") {
     // Shell prefix grants may authorize starting a program, never arbitrary
     // later keystrokes into it (which need not be shell syntax at all).
@@ -124,7 +124,7 @@ function shellPattern(value: string, allow: boolean) {
 
 /** Resolve a union of grants only for literal chains. Never mix in terminal input. */
 export function shellCoverage(rules: PermissionRule[], toolName: string, input: unknown) {
-  if (toolName !== "bash" && toolName !== "terminal") return;
+  if (toolName !== "bash" && toolName !== "terminal" && toolName !== "task_create") return;
   if (toolName === "terminal" && input && typeof input === "object" && "terminal_id" in input) return;
   const command = readCommand(input);
   if (!command || hasBashLineContinuation(command)) return;

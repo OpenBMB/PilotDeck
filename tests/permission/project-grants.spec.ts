@@ -66,6 +66,20 @@ test("save only uncovered commands, independently of order and duplicate segment
   assert.equal(saveProjectGrant("one", "bash", { command }, context, entries, env), false);
 });
 
+test("remembering a background task only grants its command, independent of foreground grants", () => {
+  const { context } = fixture("bash:pnpm:*");
+  const input = { command: "pnpm test" };
+  const entries = proposeProjectRules("task_create", input, context);
+  assert.deepEqual(entries, ["task_create:pnpm test"]);
+  const rule = permissionEntryToRule(entries[0]!, "allow");
+  assert.equal(matchPermissionRule(rule, "task_create", input), true);
+  assert.equal(matchPermissionRule(rule, "task_create", { command: "pnpm deploy" }), false);
+  assert.equal(matchPermissionRule(rule, "task_create", { command: "pnpm test && pnpm deploy" }), false);
+  assert.deepEqual(proposeProjectRules("task_create", { command: "rm -r build" }, context), []);
+  const script = proposeProjectRules("task_create", { command: 'python -c "print(1)"' }, context);
+  assert.match(script[0]!, /^task_create:sha256:[a-f0-9]{64}$/);
+});
+
 test("weather approval cannot grant other scripts or persist their arguments", async () => {
   const { context, decide } = fixture("bash:curl:*");
   assert.equal(await decide(weather), "ask");

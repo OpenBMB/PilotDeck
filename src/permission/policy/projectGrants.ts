@@ -17,7 +17,7 @@ const interpreter = /^(?:python[\d.]*|node|deno|bun|ruby|perl|php|bash|sh|zsh|fi
 
 function proposals(tool: string, input: unknown, context: PermissionContext, rules: PermissionRuleSet): string[] {
   const args = input as Record<string, unknown> | null;
-  if (tool === "bash" || tool === "terminal") {
+  if (tool === "bash" || tool === "terminal" || tool === "task_create") {
     const command = args?.command;
     if (typeof command !== "string") return [];
     const coverage = shellCoverage(rules.allow, tool, input);
@@ -46,7 +46,7 @@ function proposals(tool: string, input: unknown, context: PermissionContext, rul
     const type = args?.subagent_type ?? args?.subagentType;
     return typeof type === "string" && /^[\w-]+$/.test(type) ? ["agent:type:" + type.toLowerCase()] : [];
   }
-  return ["web_search", "glob", "grep", "task_create"].includes(tool) || /^mcp__[\w.-]+__[\w.-]+$/.test(tool)
+  return ["web_search", "glob", "grep"].includes(tool) || /^mcp__[\w.-]+__[\w.-]+$/.test(tool)
     ? [tool] : [];
 }
 
