@@ -21,7 +21,7 @@ export function DecisionCard({
       <div className="pd-decision-body">
         {Icon && (
           <header className="pd-decision-head">
-            <span className="pd-decision-icon"><Icon size={19} strokeWidth={1.8} aria-hidden /></span>
+            <span className="pd-decision-icon"><Icon size={16} strokeWidth={1.8} aria-hidden /></span>
             <div className="min-w-0 flex-1">
               <h3>{title}</h3>
               {subtitle && <div className="pd-decision-caption">{subtitle}</div>}

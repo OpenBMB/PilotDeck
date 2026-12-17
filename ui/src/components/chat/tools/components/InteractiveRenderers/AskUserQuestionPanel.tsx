@@ -54,6 +54,7 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
   const [mounted, setMounted] = useState(false);
 
   const containerRef = useRef<HTMLDivElement>(null);
+  const counterRef = useRef<HTMLButtonElement>(null);
   const otherInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -61,18 +62,12 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
     return () => cancelAnimationFrame(frame);
   }, []);
 
-  // Focus the container for keyboard events when step changes
   useEffect(() => {
-    if (!otherActive.get(currentStep)) {
-      containerRef.current?.focus();
-    }
+    // Keep keyboard focus on the counter while cycling through questions.
+    if (document.activeElement === counterRef.current) return;
+    const target = otherActive.get(currentStep) ? otherInputRef : containerRef;
+    target.current?.focus();
   }, [currentStep, otherActive]);
-
-  useEffect(() => {
-    if (otherActive.get(currentStep)) {
-      otherInputRef.current?.focus();
-    }
-  }, [otherActive, currentStep]);
 
   const toggleOption = useCallback((qIdx: number, label: string, multiSelect: boolean) => {
     if (!multiSelect) setOtherActive(prev => new Map(prev).set(qIdx, false));
@@ -132,7 +127,7 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
 
   // Keyboard handler for number keys and navigation
   const handleKeyDown = useCallback((e: React.KeyboardEvent) => {
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+    if (e.target instanceof HTMLInputElement) return;
     if (e.key === 'Enter' && e.target instanceof HTMLButtonElement) return;
 
     const q = questions[currentStep];
@@ -151,6 +146,7 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
     // 0 for "Other"
     if (e.key === '0') {
       e.preventDefault();
+      if (e.target === counterRef.current) containerRef.current?.focus();
       toggleOther(currentStep, multi);
       return;
     }
@@ -186,6 +182,9 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
   const isOtherOn = otherActive.get(currentStep) || false;
   const isLast = currentStep === total - 1;
   const isFirst = currentStep === 0;
+  const nextStep = (currentStep + 1) % total;
+  const progress = `${currentStep + 1} / ${total}`;
+  const nextLabel = t('common:uiText.goToQuestion', { number: nextStep + 1 });
   const hasCurrentSelection = hasSelectionForStep(currentStep);
   const allQuestionsAnswered = questions.every((_, idx) => hasSelectionForStep(idx));
 
@@ -199,14 +198,11 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
       <DecisionCard icon={MessageCircleQuestion} title={q.question}
         subtitle={q.header ? `${q.header} · ${selectionLabel}` : selectionLabel}
         trailing={!isSingle && (
-          <select className="pd-decision-counter" aria-label={t('common:uiText.questionTitle')} value={currentStep}
-            onChange={event => setCurrentStep(Number(event.target.value))}>
-            {questions.map((_, i) => (
-              <option key={i} value={i} aria-label={t('common:uiText.goToQuestion', { number: i + 1 })}>
-                {i + 1} / {total}
-              </option>
-            ))}
-          </select>
+          <button type="button" ref={counterRef} className="pd-decision-link pd-decision-counter"
+            title={nextLabel} aria-label={`${progress} · ${nextLabel}`}
+            onClick={() => setCurrentStep(nextStep)}>
+            {progress}
+          </button>
         )}
         secondary={<button type="button" onClick={handleSkip} className="pd-decision-link" aria-keyshortcuts="Escape">
           {isSingle ? t('common:uiText.skip') : t('common:uiText.skipAll')}
@@ -233,8 +229,8 @@ export const AskUserQuestionPanel: React.FC<PermissionPanelProps> = ({
                 <span className="pd-decision-mark" data-multi={multi} aria-hidden>
                   {multi && checked && <Check size={12} strokeWidth={3} />}
                 </span>
-                <span>
-                  {label}
+                <span className="pd-decision-option-copy">
+                  <span>{label}</span>
                   {opt?.description && <span className="pd-decision-caption">{opt.description}</span>}
                 </span>
               </button>
