@@ -2,6 +2,8 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { I18nextProvider } from 'react-i18next';
+import { createTestI18n } from '../../../i18n/testInstance';
 import { FindShortcutProvider } from '../../../contexts/FindShortcutContext';
 import type { ChatMessage, ChatRunMode, PendingPermissionRequest, SessionRuntimeState } from '../types/types';
 import type { QueuedInputSummary } from '../types/queuedInput';
@@ -2183,7 +2185,8 @@ it('places checkpoint-only changes at the tail and preserves incomplete-turn rev
   const element = (running: boolean) => <ChatReviewProvider project={{ name: 'workspace', displayName: 'Workspace', fullPath: '/workspace' }}
     session={{ id: 'files-session' }} onOpen={() => {}}>{createPaneElement({ messages, isAssistantWorking: running })}</ChatReviewProvider>;
   try {
-    const view = render(element(true));
+    const i18n = await createTestI18n('zh-CN');
+    const view = render(element(true), { wrapper: ({ children }) => <I18nextProvider i18n={i18n}>{children}</I18nextProvider> });
     await waitFor(() => expect(fetch).toHaveBeenCalled());
     expect(screen.queryByTestId('turn-changes-card')).toBeNull();
     view.rerender(element(false));

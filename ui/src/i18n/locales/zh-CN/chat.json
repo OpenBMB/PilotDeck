@@ -815,6 +815,28 @@
   "common": {
     "remove": "移除"
   },
+  "turnChanges": {
+    "title": "本轮文件",
+    "processing": "正在处理文件",
+    "added": "新增",
+    "deleted": "删除",
+    "modified": "修改",
+    "viewHistory": "查看历史变更",
+    "preview": "预览当前文件",
+    "download": "下载当前文件",
+    "undoRestore": "撤销此次恢复",
+    "undo": "撤销",
+    "viewChanges": "查看变更",
+    "collapse": "收起文件列表",
+    "conversationRestored": "对话已回退 · 文件保持不变",
+    "filesRestored": "已撤销本轮改动 · 当前展示本轮历史变更",
+    "unprotected": "部分文件无法安全恢复，将保留当前内容",
+    "incomplete": "本轮执行未完成，已记录可用的文件变更",
+    "actions": "{{name}} 的文件操作",
+    "count": "本轮文件 · {{count}}",
+    "changed_other": "已更改 {{count}} 个文件",
+    "expand_other": "展开其余 {{count}} 个文件"
+  },
   "fileArtifacts": {
     "updatedSinceMessage": "该文件在此消息之后已发生变化，是否打开当前版本？",
     "browseTitle": "浏览",
