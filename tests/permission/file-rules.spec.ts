@@ -1,3 +1,5 @@
+import { personalDecision } from "../../src/permission/policy/matchPermissionRule.js";
+import { normalizePermissionSettings, permissionSettingsToRuleSet } from "../../src/permission/settings.js";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,7 +23,7 @@ function fixture(t: TestContext) {
   const context = createDefaultPermissionContext({ cwd });
   const matches = (behavior: PermissionRuleBehavior, pattern: string, file_path: string) =>
     matchPermissionRule(permissionEntryToRule("write_file:" + pattern, behavior), "write_file", { file_path }, context);
-  return { folder, outside, matches };
+  return { folder, outside, matches, context };
 }
 
 test("folder grants follow the selected root but never extend to linked destinations outside it", t => {
@@ -56,4 +58,22 @@ test("file restrictions respect native case sensitivity and separator semantics"
   }
   assert.equal(matches("allow", folder + "/*", "Reports\\new.txt"), process.platform === "win32");
   assert.equal(matches("allow", folder + "/*", "Reports/..notes/new.txt"), true);
+});
+
+test("a file overrides its directory, then project wins a tie across personal scopes", t => {
+  const { folder, context } = fixture(t);
+  const nested = join(folder, "contracts");
+  mkdirSync(nested);
+  const file = join(nested, "signed.pdf");
+  const rules = permissionSettingsToRuleSet(normalizePermissionSettings({
+    disallowedTools: ["write_file", "write_file:" + file],
+    allowedTools: ["write_file:" + folder + "/*"],
+    reviewTools: ["write_file:" + nested + "/*"],
+    projectRules: { project: { askTools: ["write_file:" + nested + "/*"], allowedTools: ["write_file"] } },
+  }), "project");
+  const decision = (file_path: string) => personalDecision("write_file", { file_path }, { ...context, rules })?.behavior;
+  assert.equal(decision(file), "deny");
+  assert.equal(decision(join(nested, "draft.pdf")), "ask");
+  assert.equal(decision(join(folder, "another.pdf")), "allow");
+  assert.equal(decision("another.pdf"), "allow");
 });

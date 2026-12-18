@@ -274,7 +274,7 @@ it('explains all four decisions and resets only the selected project override', 
   await open();
   const control = () => screen.getByRole('combobox', { name: 'permissions.tools.read_file' }) as HTMLSelectElement;
   expect(Array.from(control().options, o => o.dataset.hint)).toEqual(
-    ['default', 'allowedTools', 'askTools', 'disallowedTools'].map(key => 'permissions.decisionHint.' + key));
+    ['allowedTools', 'reviewTools', 'askTools', 'disallowedTools', 'default'].map(key => 'permissions.decisionHint.' + key));
   expect(control().value).toBe('allowedTools');
   select('permissions.ruleProject', '/work/demo');
   expect(control().value).toBe('askTools');
@@ -283,6 +283,19 @@ it('explains all four decisions and resets only the selected project override', 
     projectKey: '/work/demo', previousProjectRules: { allowedTools: [], askTools: ['read_file'], disallowedTools: [] },
     allowedTools: [], askTools: [], disallowedTools: [],
   }]));
+});
+
+it('shows inherited project behavior without changing the approval mode', async () => {
+  Object.assign(permissions, { mode: 'autoReview', askTools: ['read_file'], reviewTools: ['bash'],
+    projectRules: { '/work/demo': { allowedTools: [], askTools: [], disallowedTools: ['bash:git:*'] } } });
+  await open();
+  select('permissions.ruleProject', '/work/demo');
+  const label = (name: string) => (screen.getByRole('combobox', { name }) as HTMLSelectElement).selectedOptions[0].textContent;
+  expect(label('permissions.tools.read_file')).toBe('permissions.decision.askTools');
+  click('permissions.groups.commands');
+  expect(label('permissions.tools.bash')).toBe('permissions.decision.reviewTools');
+  expect(label('bash:git status:*')).toBe('permissions.decision.disallowedTools');
+  expect(writes()).toEqual([]);
 });
 
 it('distinguishes an exact web host from a URL or a tool-wide grant', async () => {
@@ -460,4 +473,21 @@ it('loads the selected project catalog and drops global suggestions on a failed 
   click('permissions.newRule');
   expect(screen.queryByText('pnpm lint')).toBeNull();
   expect(writes()).toEqual([]);
+});
+
+it.each(['default', 'autoReview'])('previews inherited defaults in %s and can opt into review without switching modes', async mode => {
+  Object.assign(permissions, { mode });
+  await open();
+  const control = (name: string) => screen.getByRole('combobox', { name: 'permissions.tools.' + name }) as HTMLSelectElement;
+  expect(control('write_file').selectedOptions[0].textContent).toBe('permissions.decision.' + (mode === 'default' ? 'prompt' : 'reviewTools'));
+  expect(control('read_file').selectedOptions[0].textContent).toBe('permissions.decision.allowedTools');
+  expect(control('read_file').value).toBe('default');
+  expect(writes()).toEqual([]);
+  select('permissions.tools.read_file', 'reviewTools');
+  await waitFor(() => expect(getPilotDeckSettings().reviewTools).toEqual(['read_file']));
+  expect(control('read_file').value).toBe('reviewTools');
+  select('permissions.tools.read_file', 'default');
+  await waitFor(() => expect(getPilotDeckSettings().reviewTools).toEqual([]));
+  expect(getPilotDeckSettings().mode).toBe(mode);
+  expect(control('read_file').value).toBe('default');
 });

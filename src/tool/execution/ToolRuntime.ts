@@ -183,9 +183,11 @@ export class ToolRuntime {
       const dispatch = () => this.dispatchLifecycle("PermissionRequest", toolName, call.id, executeInput, context, {
         permissionSuggestions,
       });
-      if (context.permissionContext.mode === "autoReview" && context.permissionContext.canPrompt
-        && context.approval && (context.runMode ?? "agent") === "agent"
-        && (decision.reason.type === "tool" || decision.reason.type === "mode")) {
+      const mode = context.permissionContext.mode;
+      const modelReview = decision.reason.type === "rule"
+        ? decision.reason.behavior === "review" && (mode === "default" || mode === "autoReview")
+        : mode === "autoReview" && (decision.reason.type === "tool" || decision.reason.type === "mode");
+      if (modelReview && context.permissionContext.canPrompt && context.approval && (context.runMode ?? "agent") === "agent") {
         review = {
           toolCallId: call.id, signal: context.abortSignal,
           request: {

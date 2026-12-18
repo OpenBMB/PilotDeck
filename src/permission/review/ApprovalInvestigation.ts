@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { CanonicalToolCall, CanonicalToolSchema } from "../../model/protocol/canonical.js";
 import { isReadOnlyFileRedirect, readLiteralWord } from "../../tool/builtin/bash/permissions.js";
 import { parseBash } from "../../tool/builtin/bash/parser.js";
-import { matchPermissionRule } from "../policy/matchPermissionRule.js";
+import { matchPermissionRule, personalDecision } from "../policy/matchPermissionRule.js";
 import type { ReviewInput } from "./ApprovalPolicy.js";
 import { protectedInspectionPath, sensitive } from "./privacy.js";
 
@@ -36,8 +36,13 @@ export function inspectionTools(required: ReadonlyMap<string, RequiredCheck>): C
 function permitted(request: ReviewInput, tool: string, path: string) {
   const ctx = request.permissions;
   if (!ctx) return true;
-  return ![...ctx.rules.deny, ...ctx.rules.ask].some(rule =>
-    [tool, "read_file"].some(name => matchPermissionRule(rule, name, { file_path: path }, ctx)));
+  const input = { file_path: path };
+  return [tool, "read_file"].every(name => {
+    const personal = personalDecision(name, input, ctx);
+    if (personal && personal.behavior !== "allow") return false;
+    return ![...ctx.rules.deny, ...ctx.rules.ask].some(rule =>
+      rule.source !== "user" && matchPermissionRule(rule, name, input, ctx));
+  });
 }
 
 function safeName(path: string) {

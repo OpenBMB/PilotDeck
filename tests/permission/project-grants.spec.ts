@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { before } from "node:test";
-import { createDefaultPermissionContext, matchPermissionRule, permissionEntryToRule, PermissionRuntime,
+import { createDefaultPermissionContext, matchPermissionRule, normalizePermissionSettings, permissionEntryToRule, PermissionRuntime,
   permissionSettingsToRuleSet, readPermissionSettings, writePermissionSettings } from "../../src/permission/index.js";
 import { PermissionHistory } from "../../src/gateway/permission/PermissionHistory.js";
 import { proposeProjectRules, saveProjectGrant } from "../../src/permission/policy/projectGrants.js";
@@ -156,4 +156,63 @@ test("permission suggestions are bounded, project-scoped, deduplicated and omit 
   for (let i = 0; i < 25; i++) history.recordFetch("two", { url: "https://host" + i + ".example/" });
   assert.equal(history.suggestions("two").domains.length, 12);
   assert.equal(history.suggestions("two").domains[0], "host24.example");
+});
+
+test("specific personal rules override broad rules within each literal command", async () => {
+  const { context, decide } = fixture("bash:git:*");
+  context.rules.ask.push(permissionEntryToRule("bash", "review"), permissionEntryToRule("bash:git push:*", "ask"));
+  context.rules.deny.push(permissionEntryToRule("bash:git push --force:*", "deny"));
+  assert.equal(await decide("git status"), "allow");
+  assert.equal(await decide("git status && git diff"), "allow");
+  assert.equal(await decide("git status && git push origin main"), "ask");
+  assert.equal(await decide("git status && git push --force origin main"), "deny");
+  context.rules.deny.push(permissionEntryToRule("bash", "deny"));
+  assert.equal(await decide("git status"), "allow");
+  assert.equal(await decide("git status && npm test"), "deny");
+  context.rules.deny.push(permissionEntryToRule("bash", "deny", "policy"));
+  assert.equal(await decide("git status"), "deny");
+});
+
+test("combine review with manual prompts and preserve uncovered segments", async () => {
+  const { context } = fixture("bash:git status:*");
+  context.rules.ask.push(permissionEntryToRule("bash:npm:*", "review"), permissionEntryToRule("bash:npm publish:*", "ask"));
+  const result = async (command: string) => {
+    const decision = await new PermissionRuntime().decide(tool, { command }, {
+      sessionId: "s", turnId: "t", cwd: context.cwd, permissionMode: context.mode, permissionContext: context,
+    }, "call");
+    return decision.reason.type === "rule" ? decision.reason.behavior : decision.type;
+  };
+  assert.equal(await result("git status && npm test"), "review");
+  assert.equal(await result("npm test && npm publish"), "ask");
+  assert.equal(await result("npm test && pnpm build"), "ask");
+  context.mode = "autoReview";
+  assert.equal(await result("npm test && pnpm build"), "review");
+  context.rules.ask.push(permissionEntryToRule("bash", "review"));
+  assert.equal(await result("git status"), "allow");
+  assert.equal(await result("pwd"), "review");
+  context.mode = "bypassPermissions";
+  assert.equal(await result("npm publish"), "allow");
+});
+
+test("prefix boundaries and complex commands preserve unrelated restrictions", async () => {
+  const { context, decide } = fixture("bash:git:*");
+  context.rules.deny.push(permissionEntryToRule("bash:git push:*", "deny"));
+  assert.equal(await decide("git pushx"), "allow");
+  assert.equal(await decide("git status && git pushx"), "allow");
+  context.rules.deny.push(permissionEntryToRule("bash:git status && git log:*", "deny"));
+  assert.equal(await decide("git status && git log -1"), "deny");
+  context.rules.deny.push(permissionEntryToRule("bash", "deny"));
+  context.rules.ask.push(permissionEntryToRule("bash:git status:*", "review"));
+  assert.equal(await decide("git status && echo data > output"), "deny");
+});
+
+test("upgrading existing overlapping preferences keeps their old restriction until edited", async () => {
+  const { context, decide } = fixture();
+  const old = normalizePermissionSettings({ disallowedTools: ["bash"], allowedTools: ["bash:git status"] }, true);
+  context.rules = permissionSettingsToRuleSet(old);
+  assert.equal(await decide("git status"), "deny");
+  const edited = normalizePermissionSettings({ ...old, disallowedTools: [], reviewTools: ["bash"] });
+  context.rules = permissionSettingsToRuleSet(edited);
+  assert.equal(await decide("git status"), "allow");
+  assert.equal(await decide("git diff"), "ask");
 });

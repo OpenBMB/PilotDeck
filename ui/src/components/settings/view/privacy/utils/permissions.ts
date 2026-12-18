@@ -3,7 +3,7 @@ import type { Decision, Draft, Rules, Scope } from '../types';
 import { commandPresets, commonTools, decisions, isKnownTool, tools, type Group } from './constants';
 
 export function configuredEntries(rules: Rules) {
-  return [...new Set(decisions.flatMap(key => rules[key]))];
+  return [...new Set(decisions.flatMap(key => rules[key] ?? []))];
 }
 
 export function toolGroup(name: string): Group {
@@ -30,16 +30,50 @@ export function groupRules(configured: string[], group: Group, matches?: (entry:
 export function decisionFor(rules: Rules, entry: string): Decision {
   if (rules.disallowedTools.includes(entry)) return 'disallowedTools';
   if (rules.askTools.includes(entry)) return 'askTools';
+  if (rules.reviewTools?.includes(entry)) return 'reviewTools';
   return rules.allowedTools.includes(entry) ? 'allowedTools' : 'default';
 }
 
 export function changeRule(rules: Rules, entry: string, decision: Decision, previous = entry): Rules {
   const update = (key: keyof Rules) => {
-    const rest = rules[key].filter(item => item !== previous && item !== entry);
+    const rest = (rules[key] ?? []).filter(item => item !== previous && item !== entry);
     if (decision === key) rest.push(entry);
     return rest;
   };
-  return { allowedTools: update('allowedTools'), askTools: update('askTools'), disallowedTools: update('disallowedTools') };
+  const reviewTools = update('reviewTools');
+  return { allowedTools: update('allowedTools'),
+    ...(reviewTools.length || rules.reviewTools?.length ? { reviewTools } : {}), askTools: update('askTools'), disallowedTools: update('disallowedTools') };
+}
+
+// Row defaults describe the usual workspace operation. A concrete invocation
+// (external file, shell arguments, policy constraints) still goes through the runtime.
+const readOnly = new Set(['read_file', 'send_attachment', 'glob', 'grep', 'task_list', 'task_output', 'task_wait',
+  'cron_get', 'cron_list', 'ask_user_question', 'enter_plan_mode', 'exit_plan_mode', 'get_current_time',
+  'read_skill', 'structured_output', 'todo_write']);
+
+export function inheritedDecision(entry: string, rules: Rules, global: Rules, autoReview: boolean, fullAccess: boolean) {
+  if (fullAccess) return 'allowedTools';
+  const [name] = entry.split(':');
+  // Unconfigured subrows are command presets. Look up prefixes from the
+  // longest to the shortest, preferring this project only on equal scope.
+  const candidates = [entry];
+  if (entry !== name) {
+    const parts = entry.slice(name.length + 1).replace(/:\*$/, '').split(' ');
+    while (parts.length > 1) {
+      parts.pop();
+      candidates.push(name + ':' + parts.join(' ') + ':*');
+    }
+    candidates.push(name);
+  }
+  for (const candidate of candidates) {
+    for (const source of [rules, global]) {
+      const policy = decisionFor(source, candidate);
+      if (policy !== 'default') return policy;
+    }
+  }
+  if (readOnly.has(name)) return 'allowedTools';
+  if (name === 'bash' || name === 'terminal' || name === 'execute_code' || !isKnownTool(name)) return 'dynamic';
+  return autoReview ? 'reviewTools' : 'prompt';
 }
 
 export const isCommand = (tool: string) => tool === 'bash' || tool === 'terminal' || tool === 'task_create';

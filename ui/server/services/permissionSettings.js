@@ -10,6 +10,7 @@ const DEFAULT_SETTINGS = {
   mode: 'default',
   allowedTools: [],
   askTools: [],
+  reviewTools: [],
   disallowedTools: [],
   skipPermissions: false,
 };
@@ -18,11 +19,11 @@ export function getPermissionSettingsPath(env = process.env) {
   return path.join(resolvePilotHome(env), 'permissions.json');
 }
 
-export function normalizePermissionSettings(value) {
+export function normalizePermissionSettings(value, fromDisk = false) {
   const obj = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   const mode = obj.mode === 'autoReview' || obj.mode === 'bypassPermissions' ? obj.mode
     : obj.mode === undefined && obj.skipPermissions === true ? 'bypassPermissions' : 'default';
-  return {
+  const settings = {
     version: 2,
     mode,
     ...(obj.projectRules && typeof obj.projectRules === 'object' && !Array.isArray(obj.projectRules) ? {
@@ -30,15 +31,34 @@ export function normalizePermissionSettings(value) {
         key && value && typeof value === 'object' && !Array.isArray(value) ? [[key, {
           allowedTools: normalizeStringArray(value.allowedTools),
           askTools: normalizeStringArray(value.askTools),
+          ...(Array.isArray(value.reviewTools) && value.reviewTools.length ? { reviewTools: normalizeStringArray(value.reviewTools) } : {}),
           disallowedTools: normalizeStringArray(value.disallowedTools),
         }]] : [])),
     } : {}),
     allowedTools: normalizeStringArray(obj.allowedTools),
     askTools: normalizeStringArray(obj.askTools),
+    reviewTools: normalizeStringArray(obj.reviewTools),
     disallowedTools: normalizeStringArray(obj.disallowedTools),
     skipPermissions: mode === 'bypassPermissions',
     lastUpdated: typeof obj.lastUpdated === 'string' ? obj.lastUpdated : undefined,
   };
+  // Only mark pre-upgrade entries. After editing or removing a rule its old
+  // identity disappears, even if it is later recreated.
+  const upgrade = fromDisk && !Array.isArray(obj.reviewTools);
+  const old = new Set(Array.isArray(obj.legacyRuleKeys) ? obj.legacyRuleKeys : []);
+  const keys = [];
+  if (upgrade || old.size) {
+    for (const [scope, rules] of Object.entries({ ...settings.projectRules, "": settings })) {
+      for (const key of ["allowedTools", "askTools", "disallowedTools"]) {
+        for (const entry of rules[key]) {
+          const id = JSON.stringify([scope, key, entry]);
+          if (upgrade || old.has(id)) keys.push(id);
+        }
+      }
+    }
+  }
+  if (keys.length) settings.legacyRuleKeys = keys;
+  return settings;
 }
 
 export function readPermissionSettings(env = process.env, strict = false) {
@@ -46,7 +66,7 @@ export function readPermissionSettings(env = process.env, strict = false) {
     const raw = fs.readFileSync(getPermissionSettingsPath(env), 'utf8');
     const parsed = JSON.parse(raw);
     if (strict && (!parsed || typeof parsed !== 'object' || Array.isArray(parsed))) throw new Error('Invalid permission settings');
-    return normalizePermissionSettings(parsed);
+    return normalizePermissionSettings(parsed, true);
   } catch (error) {
     if (strict && error.code !== 'ENOENT') throw error;
     return { ...DEFAULT_SETTINGS };
@@ -56,7 +76,7 @@ export function readPermissionSettings(env = process.env, strict = false) {
 // An Always allow decision can add a project grant while the editor is open.
 // Apply only entries changed in this editor, preserving other live decisions.
 function mergeProjectEdits(current, previous, next) {
-  const keys = ['allowedTools', 'askTools', 'disallowedTools'];
+  const keys = ['allowedTools', 'reviewTools', 'askTools', 'disallowedTools'];
   const changed = new Set();
   for (const key of keys) {
     const before = new Set(previous?.[key]);
@@ -75,7 +95,9 @@ export function writePermissionSettings(updates, env = process.env) {
   if (typeof updates?.projectKey === 'string' && updates.projectKey) {
     const { projectKey, allowedTools, askTools, disallowedTools } = updates;
     if (![allowedTools, askTools, disallowedTools].every(Array.isArray)) throw new Error('Missing project rules');
-    const next = { allowedTools, askTools, disallowedTools };
+    const reviewTools = updates.reviewTools ?? current.projectRules?.[projectKey]?.reviewTools ?? [];
+    if (!Array.isArray(reviewTools)) throw new Error('Invalid model review rules');
+    const next = { allowedTools, reviewTools, askTools, disallowedTools };
     const rules = Object.hasOwn(updates, 'previousProjectRules')
       ? mergeProjectEdits(current.projectRules?.[projectKey], updates.previousProjectRules, next) : next;
     const projectRules = { ...current.projectRules, [projectKey]: rules };

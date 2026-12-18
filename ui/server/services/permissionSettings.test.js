@@ -74,3 +74,20 @@ it('preserves the original file when either writer cannot parse it', () => {
   expect(() => runtime.writePermissionSettings({ mode: 'default' }, env)).toThrow();
   expect(readFileSync(path, 'utf8')).toBe(partial);
 });
+
+it('keeps old overlapping restrictions until the user edits the exception', () => {
+  const file = getPermissionSettingsPath(env);
+  writeFileSync(file, JSON.stringify({ version: 2, disallowedTools: ['bash'], allowedTools: ['bash:git status:*'] }));
+  const original = runtime.readPermissionSettings(env);
+  expect(original).toEqual(readPermissionSettings(env));
+  expect(original.legacyRuleKeys).toHaveLength(2);
+  writePermissionSettings({ mode: 'autoReview' }, env);
+  expect(runtime.readPermissionSettings(env).legacyRuleKeys).toEqual(original.legacyRuleKeys);
+  writePermissionSettings({ allowedTools: [], reviewTools: ['bash:git status:*'] }, env);
+  expect(runtime.readPermissionSettings(env).legacyRuleKeys).toHaveLength(1);
+  expect(runtime.readPermissionSettings(env).reviewTools).toEqual(['bash:git status:*']);
+  const changed = writePermissionSettings({ projectKey: 'one', allowedTools: [], askTools: [],
+    disallowedTools: [], reviewTools: ['read_file'] }, env);
+  expect(changed.projectRules.one.reviewTools).toEqual(['read_file']);
+  expect(runtime.readPermissionSettings(env)).toEqual(changed);
+});

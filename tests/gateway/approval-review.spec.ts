@@ -153,6 +153,14 @@ ${model === undefined ? "" : "approval: { model: '" + model + "' }"}
   assert.deepEqual(await turn({ file: "api_key=example.txt" }), [false, false, 0, 1, "manual"]);
   assert.deepEqual(await turn({ mode: "default" }), [false, false, 0, 1, "-"]);
   assert.deepEqual(await turn({ mode: "autoReview", canPrompt: false }), [false, false, 0, 0, "-"]);
+  writePermissionSettings({ reviewTools: ["write_file"] }, env);
+  assert.deepEqual(await turn({ mode: "default" }), [true, true, 1, 0, "-"]);
+  assert.deepEqual(await turn({ mode: "bypassPermissions" }), [true, false, 0, 0, "-"]);
+  answer = '{"decision":"uncertain","reason":"Needs approval."}';
+  assert.deepEqual(await turn({ mode: "default" }), [false, false, 1, 1, "uncertain"]);
+  answer = '{"decision":"allow","reason":""}';
+  writePermissionSettings({ reviewTools: [] }, env);
+  assert.deepEqual(await turn({ mode: "default" }), [false, false, 0, 1, "-"]);
   const once = { mode: "default" as const, allow: true, file: "project-note.txt" };
   assert.deepEqual(await turn({ ...once, saveRules: true }), [true, false, 0, 1, "-"]);
   assert.deepEqual(readPermissionSettings(env).projectRules?.[home]?.allowedTools, ["write_file:" + join(home, once.file)]);

@@ -144,7 +144,18 @@ for (const [lang, mode] of [
         lang === 'zh-CN' ? ['所有项目', '通用对话'] : ['All projects', 'General conversations'],
       );
       await expect(project.locator('option[data-hint]')).toHaveCount(0);
+      const write = rows.nth(0).locator('select');
+      await expect(write.locator('option:checked')).toHaveText(lang === 'zh-CN' ? '执行前确认' : 'Ask first');
       await snap('initial');
+      await write.selectOption('reviewTools');
+      await expect.poll(() => readPermissionSettings(env).reviewTools).toEqual(['write_file']);
+      await page.reload();
+      await expect(write).toHaveValue('reviewTools');
+      await page.setViewportSize({ width: 390, height: 844 });
+      await snap('mobileReview');
+      await page.setViewportSize({ width: 1265, height: 845 });
+      await write.selectOption('default');
+      await expect.poll(() => readPermissionSettings(env).reviewTools).toEqual([]);
       const access = root.locator('#security-global-mode');
       const reviewer = root.locator('#security-approval-model');
       await expect(access).toHaveCount(0);
@@ -256,6 +267,7 @@ for (const [lang, mode] of [
       expect(readPermissionSettings(env).mode).toBe('bypassPermissions');
       await snap('full');
       await switchMode(2, 1, 'autoReview');
+      await expect(rows.nth(4).locator('select option:checked')).toHaveText(lang === 'zh-CN' ? '模型审批' : 'Model review');
       await expect(root.locator('.security-rule-status')).toHaveCount(0);
       await expect(rows.nth(1).locator('select')).toHaveValue('askTools');
       await expect(reviewer).toHaveValue('inherit');

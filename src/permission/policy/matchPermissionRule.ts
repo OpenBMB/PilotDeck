@@ -84,7 +84,7 @@ function matchBashPattern(rule: PermissionRule, input: unknown): boolean {
   const command = readCommand(input);
   if (!command || !rule.pattern) return false;
   if (rule.pattern.startsWith("sha256:")) return rule.pattern === commandFingerprint(command);
-  const pattern = shellPattern(rule.pattern, rule.behavior === "allow");
+  const pattern = commandPattern(rule);
   // Like opencode, evaluate each simple command on its own: an allow rule must
   // cover every command in the script, while a single matching command is
   // enough for an ask or deny rule. Unparseable scripts are never allowed.
@@ -113,9 +113,14 @@ export function webHost(input: unknown): string | undefined {
   } catch { /* Invalid targets have no grantable host. */ }
 }
 
-function shellPattern(value: string, allow: boolean) {
-  // An allow prefix ends at an argument boundary. Keep legacy blocks conservative.
-  if (allow && value.endsWith(":*")) {
+function commandPattern(rule: PermissionRule) {
+  // Keep legacy blocks conservative. A new prefix must never match a
+  // different executable or subcommand just because it starts the same way.
+  return shellPattern(rule.pattern!, rule.behavior === "allow" || (rule.source === "user" && !rule.legacy));
+}
+
+function shellPattern(value: string, boundary: boolean) {
+  if (boundary && value.endsWith(":*")) {
     const prefix = wildcardToRegExp(value.slice(0, -2)).source.slice(0, -1);
     return new RegExp(prefix + "(?:[ \\t].*)?$", "s");
   }
@@ -227,4 +232,87 @@ function normalizePathForPattern(value: string): string {
 function wildcardToRegExp(pattern: string, flags?: string): RegExp {
   const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
   return new RegExp(`^${escaped}$`, flags);
+}
+
+const severity = { allow: 0, review: 1, ask: 2, deny: 3 };
+
+function specificity(rule: PermissionRule): [number, number, number, number] {
+  const pattern = rule.pattern?.replace(/\\/g, "/") ?? "";
+  const exact = pattern !== "" && !pattern.includes("*");
+  return [
+    rule.toolName.includes("*") ? 0 : 1,
+    exact ? 2 : pattern ? 1 : 0,
+    (pattern || rule.toolName).split("*")[0]!.length,
+    rule.projectScoped ? 1 : 0,
+  ];
+}
+
+function preferred(a: PermissionRule, b: PermissionRule) {
+  const left = specificity(a), right = specificity(b);
+  for (let i = 0; i < left.length; i++) {
+    if (left[i] !== right[i]) return left[i]! > right[i]! ? a : b;
+  }
+  return strictest(a, b);
+}
+
+function strictest(a: PermissionRule, b: PermissionRule) {
+  return severity[a.behavior] >= severity[b.behavior] ? a : b;
+}
+
+function winner(matches: PermissionRule[]) {
+  if (!matches.length) return;
+  // Collapse old matches first, retaining the pre-upgrade restriction until
+  // the user edits one of the overlapping rules.
+  const legacy = matches.filter(rule => rule.legacy);
+  const current = matches.filter(rule => !rule.legacy);
+  if (legacy.length) current.push(legacy.reduce(strictest));
+  return current.reduce(preferred);
+}
+
+/** Resolve only personal rules. Policy, tool safety and plan constraints stay independent. */
+export function personalDecision(tool: string, input: unknown, context: PermissionContext): PermissionRule | undefined {
+  const { deny, ask, allow } = context.rules;
+  const rules = [...deny, ...ask, ...allow].filter(r => r.source === "user" && matchesToolName(r.toolName, tool));
+  if (!rules.length) return;
+  const shell = tool === "bash" || tool === "terminal" || tool === "task_create";
+  const command = shell ? readCommand(input) : "";
+  const parsed = command ? parseInput(input, command) : undefined;
+  const terminalInput = tool === "terminal" && input && typeof input === "object" && "terminal_id" in input;
+  if (!parsed?.simpleChain || parsed.hasError || hasBashLineContinuation(command) || terminalInput || parsed.commands.length < 2) {
+    const matches = rules.filter(rule => matchPermissionRule(rule, tool, input, context));
+    // Without a literal chain, a single matching prefix cannot relax a
+    // restriction on a different command or a redirection.
+    if (command && matches.length && (!parsed?.simpleChain || parsed.hasError || terminalInput || hasBashLineContinuation(command))) {
+      return matches.reduce(strictest);
+    }
+    return winner(matches);
+  }
+
+  const patterns = rules.map(rule => ({
+    rule, pattern: rule.pattern && !rule.pattern.startsWith("sha256:") ? commandPattern(rule) : undefined,
+  }));
+  const whole = patterns.filter(({ rule, pattern }) => {
+    if (!rule.pattern) return false;
+    if (!pattern) return rule.pattern === commandFingerprint(command);
+    if (rule.behavior === "allow") return rule.pattern === command && !rule.pattern.includes("*");
+    // A restriction written for the entire chain can also include wildcards.
+    return pattern.test(command) && !parsed.commands.some(part => pattern.test(part));
+  }).map(({ rule }) => rule);
+  const segments: PermissionRule[] = [];
+  let missing = false;
+  for (const part of new Set(parsed.commands)) {
+    const matching = patterns.filter(({ rule, pattern }) => !rule.pattern || pattern?.test(part)).map(({ rule }) => rule);
+    // An exact grant for the entire chain cannot erase a restriction on a segment.
+    const segment = winner(matching);
+    const selected = segment?.pattern && segment.behavior !== "allow"
+      ? [segment, ...whole].reduce(strictest) : winner([...matching, ...whole]);
+    if (selected) segments.push(selected);
+    else if (tool !== "bash" || !isReadOnlyShellCommand(part)) missing = true;
+  }
+  if (!segments.length) return;
+  const result = segments.reduce(strictest);
+  if (!missing || severity[result.behavior] >= severity.ask) return result;
+  // A model grant on one part cannot delegate an unmatched manual prompt.
+  if (result.behavior === "review") return context.mode === "autoReview" ? result : { ...result, behavior: "ask" };
+  return undefined;
 }

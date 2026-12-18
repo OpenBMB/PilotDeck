@@ -82,6 +82,7 @@ export function getPilotDeckSettings(): PilotDeckSettings {
     return {
       allowedTools: [],
       askTools: [],
+      reviewTools: [],
       disallowedTools: [],
       skipPermissions: false,
       projectSortOrder: 'date',
@@ -93,6 +94,7 @@ export function getPilotDeckSettings(): PilotDeckSettings {
     return {
       ...parsed,
       allowedTools: Array.isArray(parsed.allowedTools) ? parsed.allowedTools : [],
+      reviewTools: Array.isArray(parsed.reviewTools) ? parsed.reviewTools : [],
       askTools: Array.isArray(parsed.askTools) ? parsed.askTools : [],
       disallowedTools: Array.isArray(parsed.disallowedTools) ? parsed.disallowedTools : [],
       skipPermissions:
@@ -105,6 +107,7 @@ export function getPilotDeckSettings(): PilotDeckSettings {
     return {
       allowedTools: [],
       askTools: [],
+      reviewTools: [],
       disallowedTools: [],
       skipPermissions: false,
       projectSortOrder: 'date',
@@ -149,6 +152,7 @@ function mergePermissionSettings(value: unknown): PilotDeckSettings {
   const validRules = (rules: unknown): rules is string[] =>
     Array.isArray(rules) && rules.every(item => typeof item === 'string');
   if (!parsed || !validRules(parsed.allowedTools) || !validRules(parsed.disallowedTools)
+    || (parsed.reviewTools !== undefined && !validRules(parsed.reviewTools))
     || (parsed.askTools !== undefined && !validRules(parsed.askTools)) || typeof parsed.skipPermissions !== 'boolean') {
     throw new Error('Invalid permission settings response.');
   }
@@ -157,6 +161,7 @@ function mergePermissionSettings(value: unknown): PilotDeckSettings {
     projectRules: parsed.projectRules ?? {},
     allowedTools: parsed.allowedTools,
     askTools: parsed.askTools ?? [],
+    reviewTools: parsed.reviewTools ?? [],
     disallowedTools: parsed.disallowedTools,
     mode: parsed.mode === 'autoReview' ? 'autoReview' : parsed.skipPermissions ? 'bypassPermissions' : 'default',
     skipPermissions: parsed.skipPermissions,

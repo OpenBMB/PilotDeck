@@ -136,6 +136,7 @@ export default function PrivacySections({ title, projects = [] }: { title: strin
       {settings && (
         <PermissionRulesSection key={projectKey} projectKey={projectKey} projectOptions={projectOptions} onProject={setProjectKey}
           rules={projectKey ? settings.projectRules?.[projectKey] ?? { allowedTools: [], askTools: [], disallowedTools: [] } : settings}
+          globalRules={settings} autoReview={settings.mode === 'autoReview'}
           fullAccess={settings.skipPermissions} busy={saving || loadState !== 'ready'}
           onSave={rules => save(async () => {
             setSettings(await savePilotDeckPermissionSettings(projectKey ? {

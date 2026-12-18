@@ -140,7 +140,7 @@
 .security-editor .general-select-wrap, .security-editor .general-input { grid-column: 1; }
 .security-page-content .security-card .general-select-wrap:has(select:disabled) { opacity: .72; }
 .security-decision { position: relative; }
-.security-decision .general-select-wrap.compact { width: 150px; }
+.security-decision .general-select-wrap.compact { width: 154px; }
 .security-decision .general-select-wrap select { padding-left: 28px; }
 .security-decision::before {
   content: "";
@@ -155,6 +155,7 @@
   pointer-events: none;
 }
 .security-decision[data-policy=allowedTools]::before { background: #27ad81; }
+.security-decision[data-policy=reviewTools]::before { background: var(--pd-accent, #5375c4); }
 .security-decision[data-policy=askTools]::before { background: #ec9b33; }
 .security-decision[data-policy=disallowedTools]::before { background: #ec6571; }
 .security-load-error {
@@ -211,7 +212,6 @@
   .security-rule-name { flex-basis: 108px; }
   .security-edit { padding-inline: 7px; }
   .security-decision { margin-left: auto; }
-  .security-decision .general-select-wrap.compact { width: 132px; }
   .security-subrule .security-rule-name { flex-basis: 84px; }
 }
 
@@ -219,7 +219,7 @@
 .security-heading h2 { margin-right: auto; }
 .security-heading .general-select-wrap.compact { width: clamp(145px, 30cqw, 290px); min-width: 0; }
 @supports (appearance: base-select) {
-  .security-page-content select option[data-hint] {
+  .security-page-content select option[data-hint]:not([hidden]) {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 2px 12px;

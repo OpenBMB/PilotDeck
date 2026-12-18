@@ -1,6 +1,6 @@
 export type PermissionMode = "default" | "autoReview" | "plan" | "bypassPermissions";
 
-export type PermissionRuleBehavior = "allow" | "deny" | "ask";
+export type PermissionRuleBehavior = "allow" | "deny" | "ask" | "review";
 
 export type PermissionRuleSource = "user" | "project" | "session" | "policy" | "cli";
 
@@ -9,11 +9,14 @@ export type PermissionRule = {
   behavior: PermissionRuleBehavior;
   toolName: string;
   pattern?: string;
+  projectScoped?: boolean;
+  legacy?: boolean;
 };
 
 export type PermissionRuleSet = {
   allow: PermissionRule[];
   deny: PermissionRule[];
+  /** Prompts, routed to a person (ask) or the reviewer (review). */
   ask: PermissionRule[];
 };
 

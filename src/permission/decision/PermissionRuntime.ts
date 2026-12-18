@@ -1,7 +1,7 @@
 import { isAbsolute, relative, resolve } from "node:path";
 import type { PilotDeckToolDefinition, PilotDeckToolRuntimeContext } from "../../tool/index.js";
 import { buildPlanModeViolationMessage, buildPlanModeBashViolationMessage } from "../../tool/planModeConstraints.js";
-import { matchPermissionRule, shellCoverage } from "../policy/matchPermissionRule.js";
+import { matchPermissionRule, personalDecision, shellCoverage } from "../policy/matchPermissionRule.js";
 import type {
   PermissionContext,
   PermissionDecision,
@@ -23,8 +23,9 @@ export class PermissionRuntime {
     const full = interactive && permissionContext.mode === "bypassPermissions";
     // Personal preferences are dormant during interactive Full Access.
     // Keep project and policy restrictions and always run hard tool checks.
-    const applicable = (rules: PermissionRule[]) => full
-      ? rules.filter(rule => rule.source !== "user" && rule.source !== "session") : rules;
+    const personal = full ? undefined : personalDecision(tool.name, input, permissionContext);
+    const applicable = (rules: PermissionRule[]) => rules.filter(rule =>
+      rule.source !== "user" && !(full && rule.source === "session"));
     const sessionAllowRule = full ? undefined : findMatchingRule(
       permissionContext.rules.allow.filter((rule) => rule.source === "session"),
       tool.name,
@@ -32,7 +33,8 @@ export class PermissionRuntime {
       permissionContext,
     );
 
-    const denyRule = findMatchingRule(applicable(permissionContext.rules.deny), tool.name, input, permissionContext);
+    const denyRule = findMatchingRule(applicable(permissionContext.rules.deny), tool.name, input, permissionContext)
+      ?? (personal?.behavior === "deny" ? personal : undefined);
     if (denyRule) {
       if (!interactive && sessionAllowRule && denyRule.source === "user") {
         return this.allowSessionRule(tool, input, context, toolCallId, sessionAllowRule);
@@ -43,7 +45,11 @@ export class PermissionRuntime {
     const checked = interactive ? await tool.checkPermissions?.(input, context) : undefined;
     if (checked?.type === "deny" || checked?.type === "cancel") return checked;
 
-    const askRule = findMatchingRule(applicable(permissionContext.rules.ask), tool.name, input, permissionContext);
+    if (permissionContext.mode === "plan" && !tool.isReadOnly(input) && !isPlanDirectoryWrite(tool, input, permissionContext)) {
+      return deny({ type: "mode", mode: "plan", message: buildPlanModeDenyMessage(tool.name, input) });
+    }
+    const askRule = findMatchingRule(applicable(permissionContext.rules.ask), tool.name, input, permissionContext)
+      ?? (personal?.behavior === "ask" || personal?.behavior === "review" ? personal : undefined);
     if (askRule) {
       if (full) return askFromRule(tool, input, toolCallId, askRule);
       return finalizeAsk(askFromRule(tool, input, toolCallId, askRule), permissionContext);
@@ -55,30 +61,16 @@ export class PermissionRuntime {
 
     // A remembered allow suppresses normal tool prompts. Interactive hard
     // denials and explicit user confirmations have already taken precedence.
-    const allowRules = applicable(permissionContext.rules.allow);
+    const allowRules = full ? applicable(permissionContext.rules.allow) : permissionContext.rules.allow;
     const direct = findMatchingRule(allowRules, tool.name, input, permissionContext);
     const coverage = !direct && allowRules.length ? shellCoverage(allowRules, tool.name, input) : undefined;
-    const allowRule = direct ?? (coverage?.missing.length === 0 ? coverage.matched[0] : undefined);
+    const allowRule = personal?.behavior === "allow" ? personal : direct ?? (coverage?.missing.length === 0 ? coverage.matched[0] : undefined);
     if (allowRule) {
-      // Plan mode deny takes precedence over user allow rules for
-      // non-readonly tools (except plan-directory markdown writes). Without this guard,
-      // a user who previously allowed write_file/bash can inadvertently
-      // bypass plan mode's read-only constraint.
-      if (
-        permissionContext.mode === "plan" &&
-        !tool.isReadOnly(input) &&
-        !isPlanDirectoryWrite(tool, input, permissionContext)
-      ) {
-        // Fall through to mode-level deny below.
-      } else {
-        return allow({
-          type: "rule",
-          behavior: "allow",
-          rule: allowRule,
-          ...(coverage ? { matchedRules: coverage.matched } : {}),
-          message: `Allow rule permits ${tool.name}.`,
-        });
-      }
+      return allow({
+        type: "rule", behavior: "allow", rule: allowRule,
+        ...(coverage ? { matchedRules: coverage.matched } : {}),
+        message: `Allow rule permits ${tool.name}.`,
+      });
     }
 
     const toolPermission = interactive ? checked : await tool.checkPermissions?.(input, context);
@@ -265,7 +257,7 @@ function askFromRule(
 ): PermissionDecision {
   return ask(tool, input, toolCallId, {
     type: "rule",
-    behavior: "ask",
+    behavior: rule.behavior,
     rule,
     message: `Ask rule requires confirmation for ${tool.name}.`,
   });

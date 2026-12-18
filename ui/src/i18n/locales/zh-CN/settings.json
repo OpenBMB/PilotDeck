@@ -742,10 +742,13 @@
       "configured": "已配置"
     },
     "decision": {
-      "default": "默认设置",
+      "default": "恢复默认",
       "allowedTools": "自动允许",
-      "askTools": "执行前确认",
-      "disallowedTools": "禁止"
+      "askTools": "始终询问",
+      "disallowedTools": "禁止",
+      "prompt": "执行前确认",
+      "dynamic": "按操作判断",
+      "reviewTools": "模型审批"
     },
     "tools": {
       "write_file": "写入文件",
@@ -859,7 +862,7 @@
       "domain": "只匹配这个域名，不包含子域名。仅适用于访问网页工具，不影响命令行。",
       "type": "只匹配指定的子智能体类型。"
     },
-    "priority": "全局和项目规则同时生效。禁止优先，其次是执行前确认，最后是自动允许。选择「默认设置」移除当前规则。",
+    "priority": "更具体的规则优先。范围相同时，项目规则优先。复合命令按各段中最严格的权限处理。",
     "customTitle": "其他工具",
     "invalid": "这条规则与已保存的设置冲突，请重新打开编辑器。",
     "presets": {
@@ -878,14 +881,15 @@
     "approvals": "权限审批",
     "approvalModel": "审批模型",
     "inherit": "跟随主对话模型",
-    "modelHint": "在「帮我审批」模式下，所选服务商会收到相关用户指令、已确认的计划和回答、操作记录及待审批参数。必要时还会收到工作区内相关文件的片段。",
+    "modelHint": "使用「帮我审批」或「模型审批」规则时，所选服务商会收到相关用户指令、已确认的计划和回答、操作记录及待审批参数。必要时还会收到工作区内相关文件的片段。",
     "missingModel": "所选模型不可用，审批将交给你。请重新选择模型。",
     "unavailable": "模型不可用",
     "decisionHint": {
-      "default": "根据当前访问权限和系统安全策略决定",
+      "default": "移除此规则，按上级规则或当前权限模式执行",
       "allowedTools": "无需审批，直接执行",
       "askTools": "每次执行前都需要你批准",
-      "disallowedTools": "阻止执行此操作"
+      "disallowedTools": "阻止执行此操作",
+      "reviewTools": "即使在「请求批准」模式下也交给审批模型，无法判断时询问你"
     },
     "ruleProject": "规则适用项目",
     "mcpServer": "MCP 服务器",

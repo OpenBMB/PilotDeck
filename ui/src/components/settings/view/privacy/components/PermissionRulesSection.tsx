@@ -4,12 +4,14 @@ import { useTranslation } from 'react-i18next';
 import { GeneralSelectControl, GeneralSettingsIcon } from '../../../shared/view/GeneralSettingsPrimitives';
 import type { Decision, Rules } from '../types';
 import { commandPresets, decisions, groups, moreGroups, isKnownTool, tools, type Group } from '../utils/constants';
-import { changeRule, configuredEntries, decisionFor, draftFor, groupRules, isCommand, isFile, toolGroup } from '../utils/permissions';
+import { changeRule, inheritedDecision, configuredEntries, decisionFor, draftFor, groupRules, isCommand, isFile, toolGroup } from '../utils/permissions';
 import { usePermissionCatalog } from '../utils/usePermissionCatalog';
 import RuleEditor from './RuleEditor';
 
 type Props = {
   rules: Rules;
+  globalRules: Rules;
+  autoReview: boolean;
   projectKey: string;
   projectOptions: { value: string; label: string }[];
   onProject: (key: string) => void;
@@ -18,7 +20,7 @@ type Props = {
   onSave: (rules: Rules) => Promise<boolean>;
 };
 
-export default function PermissionRulesSection({ rules, projectKey, projectOptions, onProject, fullAccess, busy, onSave }: Props) {
+export default function PermissionRulesSection({ rules, globalRules, autoReview, projectKey, projectOptions, onProject, fullAccess, busy, onSave }: Props) {
   const { t } = useTranslation('settings');
   const [group, setGroup] = useState<Group>('common');
   const [query, setQuery] = useState('');
@@ -38,7 +40,7 @@ export default function PermissionRulesSection({ rules, projectKey, projectOptio
     const terms = [entry, toolTitle(entry.split(':')[0]), mcp.get(entry)?.server, preset && t('permissions.presets.' + preset)];
     return terms.some(text => text?.toLocaleLowerCase().includes(term));
   } : undefined, available);
-  const options = ['default', ...decisions].map(value => ({ value, label: t('permissions.decision.' + value), hint: t('permissions.decisionHint.' + value) }));
+  const options = decisions.map(value => ({ value, label: t('permissions.decision.' + value), hint: t('permissions.decisionHint.' + value) }));
 
   const saveEditor = async (entry: string, decision: Decision) => {
     if (await onSave(changeRule(rules, entry, decision, editor?.entry || entry))) {
@@ -53,6 +55,11 @@ export default function PermissionRulesSection({ rules, projectKey, projectOptio
     const draft = draftFor(entry);
     const decision = decisionFor(rules, entry);
     const unsupported = child && !isCommand(name) && !isFile(name) && !['domain', 'type'].includes(draft.scope);
+    const inherited = inheritedDecision(entry, rules, globalRules, autoReview, fullAccess);
+    const reset = { value: 'default',
+      label: t('permissions.decision.' + (decision === 'default' ? inherited : 'default')),
+      hint: t('permissions.decisionHint.default'), hidden: decision === 'default' };
+    const choices = unsupported ? [reset, ...options.filter(o => o.value === decision)] : [...options, reset];
     const editable = !unsupported && draft.scope !== 'fingerprint' && (isCommand(name) || isFile(name)
       || name === 'web_fetch' || name === 'agent' || !isKnownTool(name)) && decision !== 'default';
     const path = draft.scope === 'folder' || draft.scope === 'single';
@@ -79,7 +86,7 @@ export default function PermissionRulesSection({ rules, projectKey, projectOptio
         disabled={busy} onClick={() => setEditor({ entry, decision, previous: decision })}><Pencil size={15} /></button>}
       <div className="security-decision" data-policy={decision}>
         <GeneralSelectControl compact value={decision} disabled={busy}
-          options={unsupported ? options.filter(o => o.value === 'default' || o.value === decision) : options}
+          options={choices}
           ariaLabel={t('permissions.choose', { name: child || mcp.has(name) ? entry : label })}
           onChange={value => {
             if (value === 'allowedTools' && draft.scope !== 'fingerprint' && (isCommand(name) || entry.includes('*') || name === 'execute_code')) {

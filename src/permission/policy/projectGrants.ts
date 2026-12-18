@@ -84,6 +84,6 @@ export function saveProjectGrant(projectKey: string, tool: string, input: unknow
     ...current.projectRules,
     [projectKey]: { ...local, allowedTools: [...new Set([...local.allowedTools, ...proposed])] },
   } }, env);
-  context.rules.allow.push(...proposed.map(entry => permissionEntryToRule(entry, "allow")));
+  context.rules.allow.push(...proposed.map(entry => ({ ...permissionEntryToRule(entry, "allow"), projectScoped: true })));
   return true;
 }

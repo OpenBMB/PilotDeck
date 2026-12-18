@@ -742,10 +742,13 @@
       "configured": "Configured"
     },
     "decision": {
-      "default": "Default",
+      "default": "Reset to default",
       "allowedTools": "Allow",
-      "askTools": "Ask first",
-      "disallowedTools": "Block"
+      "askTools": "Always ask",
+      "disallowedTools": "Block",
+      "prompt": "Ask first",
+      "dynamic": "By action",
+      "reviewTools": "Model review"
     },
     "tools": {
       "write_file": "Write files",
@@ -859,7 +862,7 @@
       "domain": "Matches this hostname only, excluding subdomains. Applies to Web Fetch, not shell commands.",
       "type": "Matches only this subagent type."
     },
-    "priority": "Global and project rules apply together. Block takes priority over Ask first, then Allow. Choose Default to remove this rule.",
+    "priority": "More specific rules take priority. Project rules win ties. Command chains use the strictest decision across their steps.",
     "customTitle": "Other tool",
     "invalid": "This rule has changed. Reopen the editor before saving.",
     "presets": {
@@ -878,14 +881,15 @@
     "approvals": "Permission approvals",
     "approvalModel": "Review model",
     "inherit": "Follow the chat model",
-    "modelHint": "In Review for me mode, the provider receives relevant instructions, confirmed plans and answers, action history, and proposed arguments. It may also receive excerpts from related workspace files.",
+    "modelHint": "For Review for me and individual model review rules, the provider receives relevant instructions, confirmed plans and answers, action history and proposed arguments. It may also receive excerpts from related workspace files.",
     "missingModel": "This model is unavailable. You will be asked until you choose another model.",
     "unavailable": "Model unavailable",
     "decisionHint": {
-      "default": "Follow the current access mode and safety policy",
+      "default": "Remove this override and follow inherited rules or the access mode",
       "allowedTools": "Run without asking for approval",
       "askTools": "Require your approval every time",
-      "disallowedTools": "Prevent this action from running"
+      "disallowedTools": "Prevent this action from running",
+      "reviewTools": "Use the review model even in Ask for approval. Ask you if it cannot decide."
     },
     "ruleProject": "Rule scope",
     "mcpServer": "MCP server",

@@ -7,7 +7,7 @@ import {
   Workflow,
 } from 'lucide-react';
 
-export const decisions = ['allowedTools', 'askTools', 'disallowedTools'] as const;
+export const decisions = ['allowedTools', 'reviewTools', 'askTools', 'disallowedTools'] as const;
 export const groups = ['common', 'files', 'commands', 'network', 'other', 'configured'] as const;
 export const moreGroups = ['agents', 'media', 'cron', 'mcp', 'system'] as const;
 export type Group = typeof groups[number] | typeof moreGroups[number];
