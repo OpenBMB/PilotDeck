@@ -528,6 +528,18 @@ it('keeps saved model rules intact across mode changes and unrelated edits', asy
   expect(writes()).toHaveLength(1);
 });
 
+it('keeps the stored reviewer when editing only a command target in manual mode', async () => {
+  Object.assign(permissions, { mode: 'default', reviewTools: ['bash:npm test'] });
+  await open();
+  click('permissions.groups.commands');
+  click('bash:npm test');
+  fireEvent.change(screen.getByLabelText('permissions.command'), { target: { value: 'pnpm test' } });
+  click('permissions.save');
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  expect(permissions.reviewTools).toEqual(['bash:pnpm test']);
+  expect(permissions.askTools).toEqual([]);
+});
+
 it('uses manual prompts for inherited and project review rules and resets only the selected override', async () => {
   const local = { allowedTools: [], askTools: [], reviewTools: ['write_file'], disallowedTools: [] };
   Object.assign(permissions, { mode: 'default', reviewTools: ['read_file'], projectRules: { '/work/demo': local } });

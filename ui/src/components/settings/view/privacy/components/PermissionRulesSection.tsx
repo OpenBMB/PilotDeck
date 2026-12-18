@@ -54,7 +54,10 @@ export default function PermissionRulesSection({ rules, globalRules, autoReview,
       setEditor(null);
       return;
     }
-    if (await onSave(changeRule(rules, entry, decision, editor?.entry || entry))) {
+    // Editing only the target must not persist the manual-mode display value.
+    const policy = editor?.previous === 'reviewTools' && editor.decision === 'reviewTools'
+      ? editor.decision : decision;
+    if (await onSave(changeRule(rules, entry, policy, editor?.entry || entry))) {
       setEditor(null);
       setQuery('');
       setGroup('configured');
