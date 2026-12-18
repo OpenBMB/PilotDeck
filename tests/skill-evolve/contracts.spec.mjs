@@ -189,6 +189,11 @@ test("verify-install enforces evaluated bytes, single-line frontmatter, and allo
   writeFileSync(evaluated, changed);
   assert.equal(verifyInstall({ before, after, evaluated, allowedScope: ["Rules"] }).ok, true);
   assert.equal(verifyInstall({ after, evaluated }).ok, true);
+  const typoDir = join(dir, ".pilotdesk", "skills", "demo");
+  mkdirSync(typoDir, { recursive: true });
+  const typoFile = join(typoDir, "SKILL.md");
+  writeFileSync(typoFile, changed);
+  assert.equal(verifyInstall({ after: typoFile, evaluated }).ok, false);
   writeFileSync(after, "## Rules\nno frontmatter\n");
   writeFileSync(evaluated, "## Rules\nno frontmatter\n");
   assert.equal(verifyInstall({ after, evaluated }).ok, false);

@@ -73,7 +73,7 @@ function validateFrontmatter(frontmatter) {
   return errors;
 }
 
-export function verifyInstall({ before, after, evaluated, allowedScope = [] }) {
+export function verifyInstall({ before, after, evaluated, allowedScope = [], expectedRoot }) {
   const result = {
     ok: true,
     beforeSha256: before ? sha256(before) : null,
@@ -81,6 +81,14 @@ export function verifyInstall({ before, after, evaluated, allowedScope = [] }) {
     evaluatedSha256: sha256(evaluated),
     errors: [],
   };
+  if (/[/\\]\.pilotdesk[/\\]/i.test(after)) {
+    result.ok = false;
+    result.errors.push(`misspelled install directory (.pilotdesk instead of .pilotdeck): ${after}`);
+  }
+  if (expectedRoot && !after.startsWith(expectedRoot)) {
+    result.ok = false;
+    result.errors.push(`after path ${after} is outside expectedRoot ${expectedRoot}`);
+  }
   if (result.afterSha256 !== result.evaluatedSha256) {
     result.ok = false;
     result.errors.push("after does not match the evaluated SKILL.md byte-for-byte");
@@ -142,6 +150,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         after: args.after,
         evaluated: args.evaluated,
         allowedScope: args["allowed-scope"]?.split(",") || [],
+        expectedRoot: args["expected-root"],
       });
       console.log(JSON.stringify(result, null, 2));
       if (!result.ok) process.exitCode = 1;
