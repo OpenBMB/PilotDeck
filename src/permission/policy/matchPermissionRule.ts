@@ -311,8 +311,7 @@ export function personalDecision(tool: string, input: unknown, context: Permissi
   }
   if (!segments.length) return;
   const result = segments.reduce(strictest);
-  if (!missing || severity[result.behavior] >= severity.ask) return result;
-  // A model grant on one part cannot delegate an unmatched manual prompt.
-  if (result.behavior === "review") return context.mode === "autoReview" ? result : { ...result, behavior: "ask" };
-  return undefined;
+  // An allow grant needs full coverage. A prompt or block still applies
+  // to the whole chain, with the approver chosen by the turn's mode.
+  return missing && result.behavior === "allow" ? undefined : result;
 }

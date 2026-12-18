@@ -154,10 +154,14 @@ ${model === undefined ? "" : "approval: { model: '" + model + "' }"}
   assert.deepEqual(await turn({ mode: "default" }), [false, false, 0, 1, "-"]);
   assert.deepEqual(await turn({ mode: "autoReview", canPrompt: false }), [false, false, 0, 0, "-"]);
   writePermissionSettings({ reviewTools: ["write_file"] }, env);
-  assert.deepEqual(await turn({ mode: "default" }), [true, true, 1, 0, "-"]);
+  assert.deepEqual(await turn({ mode: "default" }), [false, false, 0, 1, "-"]);
+  assert.deepEqual(await turn({ mode: "default", allow: true }), [true, false, 0, 1, "-"]);
+  assert.deepEqual(await turn({ mode: "autoReview" }), [true, true, 1, 0, "-"]);
   assert.deepEqual(await turn({ mode: "bypassPermissions" }), [true, false, 0, 0, "-"]);
   answer = '{"decision":"uncertain","reason":"Needs approval."}';
-  assert.deepEqual(await turn({ mode: "default" }), [false, false, 1, 1, "uncertain"]);
+  assert.deepEqual(await turn({ mode: "default" }), [false, false, 0, 1, "-"]);
+  assert.deepEqual(await turn({ mode: "autoReview" }), [false, false, 1, 1, "uncertain"]);
+  assert.deepEqual(readPermissionSettings(env).reviewTools, ["write_file"]);
   answer = '{"decision":"allow","reason":""}';
   writePermissionSettings({ reviewTools: [] }, env);
   assert.deepEqual(await turn({ mode: "default" }), [false, false, 0, 1, "-"]);

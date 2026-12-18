@@ -102,6 +102,26 @@ export default function PrivacySections({ title, projects = [] }: { title: strin
   return (
     <div className="security-page-content">
       <span className="sr-only">{title}</span>
+      {loadState === 'failed' ? (
+        <div className="security-load-error" role="alert">
+          <span>{t('permissions.loadError')}</span>
+          <button className="button compact secondary" type="button"
+            onClick={() => setAttempt(n => n + 1)}>{t('permissions.retry')}</button>
+        </div>
+      ) : !settings && <div className="security-empty" role="status">{t('permissions.loading')}</div>}
+      {saveFailed && <ConfigSaveError error={t('permissions.saveError')} />}
+      {settings && (
+        <PermissionRulesSection key={projectKey} projectKey={projectKey} projectOptions={projectOptions} onProject={setProjectKey}
+          rules={projectKey ? settings.projectRules?.[projectKey] ?? { allowedTools: [], askTools: [], disallowedTools: [] } : settings}
+          globalRules={settings} autoReview={settings.mode === 'autoReview'}
+          fullAccess={settings.skipPermissions} busy={saving || loadState !== 'ready'}
+          onSave={rules => save(async () => {
+            setSettings(await savePilotDeckPermissionSettings(projectKey ? {
+              ...rules, projectKey, previousProjectRules: settings.projectRules?.[projectKey] ?? null,
+            } : rules));
+          })}
+        />
+      )}
       <section aria-labelledby="security-approval-title">
         <h2 id="security-approval-title">{t('permissions.approvals')}</h2>
         <div className="security-card general-card" data-model-reference="approval.model" tabIndex={-1}>
@@ -125,26 +145,6 @@ export default function PrivacySections({ title, projects = [] }: { title: strin
         </div>
       </section>
       <ConfigSaveError error={error} />
-      {loadState === 'failed' ? (
-        <div className="security-load-error" role="alert">
-          <span>{t('permissions.loadError')}</span>
-          <button className="button compact secondary" type="button"
-            onClick={() => setAttempt(n => n + 1)}>{t('permissions.retry')}</button>
-        </div>
-      ) : !settings && <div className="security-empty" role="status">{t('permissions.loading')}</div>}
-      {saveFailed && <ConfigSaveError error={t('permissions.saveError')} />}
-      {settings && (
-        <PermissionRulesSection key={projectKey} projectKey={projectKey} projectOptions={projectOptions} onProject={setProjectKey}
-          rules={projectKey ? settings.projectRules?.[projectKey] ?? { allowedTools: [], askTools: [], disallowedTools: [] } : settings}
-          globalRules={settings} autoReview={settings.mode === 'autoReview'}
-          fullAccess={settings.skipPermissions} busy={saving || loadState !== 'ready'}
-          onSave={rules => save(async () => {
-            setSettings(await savePilotDeckPermissionSettings(projectKey ? {
-              ...rules, projectKey, previousProjectRules: settings.projectRules?.[projectKey] ?? null,
-            } : rules));
-          })}
-        />
-      )}
       <TelemetrySection enabled={readTelemetryEnabled(raw)} loading={loading || savingConfig} onToggle={value => {
         const nextRaw = setTelemetryEnabled(raw, value);
         if (nextRaw) void commitRaw(nextRaw);

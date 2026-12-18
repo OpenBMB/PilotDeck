@@ -6,14 +6,16 @@ import FolderBrowserModal from '../../../../project-creation-wizard/components/F
 import { GeneralSelectControl } from '../../../shared/view/GeneralSettingsPrimitives';
 import type { Decision, Draft, Scope } from '../types';
 import type { PermissionCatalog } from '../utils/usePermissionCatalog';
-import { decisions, isKnownTool } from '../utils/constants';
+import { isKnownTool } from '../utils/constants';
 import { draftError, draftFor, entryFor, isCommand, isFile } from '../utils/permissions';
 
 type Props = {
   catalog: PermissionCatalog;
   original: string;
   stale: boolean;
-  initialDecision: Decision;
+  decision: Decision;
+  onDecision: (decision: Decision) => void;
+  options: { value: Decision; label: string; hint: string }[];
   configured: string[];
   busy: boolean;
   onCancel: () => void;
@@ -23,7 +25,7 @@ type Props = {
 const presets = ['git status', 'git diff', 'git log', 'ls', 'npm test', 'pnpm test', 'pnpm build'];
 const mcpOperation = '@mcp';
 
-export default function RuleEditor({ catalog, original, stale, initialDecision, configured, busy, onCancel, onSave }: Props) {
+export default function RuleEditor({ catalog, original, stale, decision, onDecision, options, configured, busy, onCancel, onSave }: Props) {
   const { t } = useTranslation('settings');
   const [draft, setDraft] = useState<Draft>(() => {
     if (original) return draftFor(original);
@@ -41,7 +43,6 @@ export default function RuleEditor({ catalog, original, stale, initialDecision, 
   const operations = toolNames.map(value => ({ value, label: isKnownTool(value) ? t('permissions.tools.' + value) : value }));
   if (catalog.mcp.length) operations.push({ value: mcpOperation, label: 'MCP' });
   operations.push({ value: 'custom', label: t('permissions.tools.custom') });
-  const [decision, setDecision] = useState<Decision>(initialDecision);
   const [browsing, setBrowsing] = useState(false);
   const entry = entryFor(draft);
   const command = isCommand(draft.tool);
@@ -109,8 +110,8 @@ export default function RuleEditor({ catalog, original, stale, initialDecision, 
         )}
         <label>
           {t('permissions.policy')}
-          <GeneralSelectControl ariaLabel={t('permissions.policy')} value={decision} disabled={busy} onChange={value => setDecision(value as Decision)}
-            options={decisions.map(value => ({ value, label: t('permissions.decision.' + value), hint: t('permissions.decisionHint.' + value) }))} />
+          <GeneralSelectControl ariaLabel={t('permissions.policy')} value={decision} disabled={busy} onChange={value => onDecision(value as Decision)}
+            options={options} />
         </label>
       </div>
       {draft.scope !== 'tool' && (

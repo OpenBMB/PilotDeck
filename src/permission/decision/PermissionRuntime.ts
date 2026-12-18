@@ -51,8 +51,11 @@ export class PermissionRuntime {
     const askRule = findMatchingRule(applicable(permissionContext.rules.ask), tool.name, input, permissionContext)
       ?? (personal?.behavior === "ask" || personal?.behavior === "review" ? personal : undefined);
     if (askRule) {
-      if (full) return askFromRule(tool, input, toolCallId, askRule);
-      return finalizeAsk(askFromRule(tool, input, toolCallId, askRule), permissionContext);
+      // Use the turn's mode without modifying saved or shared rules.
+      const effective = askRule.behavior === "review" && permissionContext.mode !== "autoReview"
+        ? { ...askRule, behavior: "ask" as const } : askRule;
+      const prompt = askFromRule(tool, input, toolCallId, effective);
+      return full ? prompt : finalizeAsk(prompt, permissionContext);
     }
 
     if (sessionAllowRule) {

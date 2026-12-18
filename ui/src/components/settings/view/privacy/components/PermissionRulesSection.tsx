@@ -40,9 +40,20 @@ export default function PermissionRulesSection({ rules, globalRules, autoReview,
     const terms = [entry, toolTitle(entry.split(':')[0]), mcp.get(entry)?.server, preset && t('permissions.presets.' + preset)];
     return terms.some(text => text?.toLocaleLowerCase().includes(term));
   } : undefined, available);
-  const options = decisions.map(value => ({ value, label: t('permissions.decision.' + value), hint: t('permissions.decisionHint.' + value) }));
+  // A saved review rule becomes a manual prompt outside Review for me.
+  // Keep its original value for resets, unrelated edits and mode changes.
+  const effective = (value: Decision) => !autoReview && value === 'reviewTools' ? 'askTools' : value;
+  const labelFor = (value: Decision | 'prompt' | 'dynamic') => t('permissions.decision.' +
+    (!autoReview && (value === 'askTools' || value === 'reviewTools') ? 'prompt' : value));
+  const options = decisions.filter(value => autoReview || value !== 'reviewTools').map(value => ({
+    value, label: labelFor(value), hint: t('permissions.decisionHint.' + value),
+  }));
 
   const saveEditor = async (entry: string, decision: Decision) => {
+    if (editor?.entry === entry && effective(editor.previous) === decision) {
+      setEditor(null);
+      return;
+    }
     if (await onSave(changeRule(rules, entry, decision, editor?.entry || entry))) {
       setEditor(null);
       setQuery('');
@@ -53,11 +64,12 @@ export default function PermissionRulesSection({ rules, globalRules, autoReview,
   const renderRule = (entry: string, child = false) => {
     const name = entry.split(':')[0];
     const draft = draftFor(entry);
-    const decision = decisionFor(rules, entry);
+    const saved = decisionFor(rules, entry);
+    const decision = effective(saved);
     const unsupported = child && !isCommand(name) && !isFile(name) && !['domain', 'type'].includes(draft.scope);
     const inherited = inheritedDecision(entry, rules, globalRules, autoReview, fullAccess);
     const reset = { value: 'default',
-      label: t('permissions.decision.' + (decision === 'default' ? inherited : 'default')),
+      label: labelFor(decision === 'default' ? inherited : 'default'),
       hint: t('permissions.decisionHint.default'), hidden: decision === 'default' };
     const choices = unsupported ? [reset, ...options.filter(o => o.value === decision)] : [...options, reset];
     const editable = !unsupported && draft.scope !== 'fingerprint' && (isCommand(name) || isFile(name)
@@ -83,14 +95,14 @@ export default function PermissionRulesSection({ rules, globalRules, autoReview,
         {unsupported && <span className="security-warning">{t('permissions.errors.unsupported')}</span>}
       </div>
       {editable && <button className="security-edit" type="button" aria-label={t('permissions.edit', { entry })}
-        disabled={busy} onClick={() => setEditor({ entry, decision, previous: decision })}><Pencil size={15} /></button>}
+        disabled={busy} onClick={() => setEditor({ entry, decision: saved, previous: saved })}><Pencil size={15} /></button>}
       <div className="security-decision" data-policy={decision}>
         <GeneralSelectControl compact value={decision} disabled={busy}
           options={choices}
           ariaLabel={t('permissions.choose', { name: child || mcp.has(name) ? entry : label })}
           onChange={value => {
             if (value === 'allowedTools' && draft.scope !== 'fingerprint' && (isCommand(name) || entry.includes('*') || name === 'execute_code')) {
-              setEditor({ entry, decision: 'allowedTools', previous: decision });
+              setEditor({ entry, decision: 'allowedTools', previous: saved });
               return;
             }
             void onSave(changeRule(rules, entry, value as Decision));
@@ -119,8 +131,9 @@ export default function PermissionRulesSection({ rules, globalRules, autoReview,
       {fullAccess && <p className="security-rule-status">{t('permissions.fullHint')}</p>}
       <div className="security-card general-card" aria-busy={busy}>
         {editor ? (
-          <RuleEditor catalog={catalog} original={editor.entry} configured={configured} busy={busy}
-            initialDecision={editor.decision} stale={editor.previous !== decisionFor(rules, editor.entry)}
+          <RuleEditor options={options} catalog={catalog} original={editor.entry} configured={configured} busy={busy}
+            decision={effective(editor.decision)} onDecision={decision => setEditor({ ...editor, decision })}
+            stale={editor.previous !== decisionFor(rules, editor.entry)}
             onSave={saveEditor} onCancel={() => setEditor(null)} />
         ) : (
           <>

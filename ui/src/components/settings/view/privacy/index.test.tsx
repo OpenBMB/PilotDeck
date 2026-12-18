@@ -51,10 +51,11 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it('groups approval, tool rules and privacy under matching section headings', async () => {
+it('puts rules first, then approval and data privacy in Review for me', async () => {
+  Object.assign(permissions, { mode: 'autoReview' });
   await open();
   expect(screen.getAllByRole('heading', { level: 2 }).map(heading => heading.textContent)).toEqual([
-    'permissions.approvals', 'permissions.rules', 'permissions.dataPrivacy',
+    'permissions.rules', 'permissions.approvals', 'permissions.dataPrivacy',
   ]);
   expect(screen.getByRole('region', { name: 'permissions.approvals' }).contains(
     screen.getByRole('combobox', { name: 'permissions.approvalModel' }),
@@ -160,11 +161,12 @@ it('edits saved rules while full access stays on and follows changes from chat',
   expect(writes()).toHaveLength(1);
 });
 
-it.each(['default', 'autoReview', 'bypassPermissions'])('allows choosing a reviewer independently of mode %s', async mode => {
+it.each(['default', 'autoReview', 'bypassPermissions'])('lets users configure the reviewer without leaving %s', async mode => {
   Object.assign(permissions, { mode, skipPermissions: mode === 'bypassPermissions' });
   await open();
   expect(screen.queryByLabelText('permissions.mode')).toBeNull();
   const model = screen.getByRole('combobox', { name: 'permissions.approvalModel' }) as HTMLSelectElement;
+  expect(model.disabled).toBe(false);
   expect(model.value).toBe('inherit');
   select('permissions.approvalModel', 'local/fast/v2');
   expect(writes()).toEqual([]);
@@ -197,8 +199,8 @@ it('does not edit from a stale cache on a failed load, and telemetry remains ind
   request.mockResolvedValueOnce(Response.json({ permissions: {} }));
   render(<PrivacySections title="Privacy" />);
   await screen.findByText('permissions.loadError');
-  select('permissions.approvalModel', 'local/fast/v2');
-  expect(commitRaw).toHaveBeenCalledWith(expect.stringContaining('model: local/fast/v2'));
+  expect(screen.getByLabelText('permissions.approvalModel')).toBeTruthy();
+  expect(commitRaw).not.toHaveBeenCalled();
   expect(screen.queryByText('permissions.newRule')).toBeNull();
   click('permissions.retry');
   await screen.findByText('permissions.newRule');
@@ -268,7 +270,7 @@ it('reloads remote changes from the server and rejects stale drafts', async () =
 });
 
 it('explains all four decisions and resets only the selected project override', async () => {
-  Object.assign(permissions, { allowedTools: ['read_file'], projectRules: {
+  Object.assign(permissions, { mode: 'autoReview', allowedTools: ['read_file'], projectRules: {
     '/work/demo': { allowedTools: [], askTools: ['read_file'], disallowedTools: [] },
   } });
   await open();
@@ -475,7 +477,7 @@ it('loads the selected project catalog and drops global suggestions on a failed 
   expect(writes()).toEqual([]);
 });
 
-it.each(['default', 'autoReview'])('previews inherited defaults in %s and can opt into review without switching modes', async mode => {
+it.each(['default', 'autoReview'])('previews inherited defaults and offers mode-specific choices in %s', async mode => {
   Object.assign(permissions, { mode });
   await open();
   const control = (name: string) => screen.getByRole('combobox', { name: 'permissions.tools.' + name }) as HTMLSelectElement;
@@ -483,6 +485,11 @@ it.each(['default', 'autoReview'])('previews inherited defaults in %s and can op
   expect(control('read_file').selectedOptions[0].textContent).toBe('permissions.decision.allowedTools');
   expect(control('read_file').value).toBe('default');
   expect(writes()).toEqual([]);
+  if (mode === 'default') {
+    expect(Array.from(control('read_file').options).filter(o => !o.hidden).map(o => o.textContent)).toEqual(
+      ['permissions.decision.allowedTools', 'permissions.decision.prompt', 'permissions.decision.disallowedTools']);
+    return;
+  }
   select('permissions.tools.read_file', 'reviewTools');
   await waitFor(() => expect(getPilotDeckSettings().reviewTools).toEqual(['read_file']));
   expect(control('read_file').value).toBe('reviewTools');
@@ -490,4 +497,69 @@ it.each(['default', 'autoReview'])('previews inherited defaults in %s and can op
   await waitFor(() => expect(getPilotDeckSettings().reviewTools).toEqual([]));
   expect(getPilotDeckSettings().mode).toBe(mode);
   expect(control('read_file').value).toBe('default');
+});
+
+it('keeps saved model rules intact across mode changes and unrelated edits', async () => {
+  Object.assign(permissions, { mode: 'default', reviewTools: ['read_file', 'bash:git:*'], askTools: ['edit_file'] });
+  await open();
+  const control = (name: string) => screen.getByRole('combobox', { name }) as HTMLSelectElement;
+  const label = (name: string) => control(name).selectedOptions[0].textContent;
+  expect(label('permissions.tools.read_file')).toBe('permissions.decision.prompt');
+  expect(label('permissions.tools.edit_file')).toBe('permissions.decision.prompt');
+  click('permissions.groups.commands');
+  expect(label('bash:git status:*')).toBe('permissions.decision.prompt');
+  click('bash:git:*');
+  expect(label('permissions.policy')).toBe('permissions.decision.prompt');
+  expect(Array.from(control('permissions.policy').options, o => o.value)).toEqual(['allowedTools', 'askTools', 'disallowedTools']);
+  click('permissions.save');
+  expect(writes()).toEqual([]);
+  click('permissions.groups.common');
+  select('permissions.tools.web_fetch', 'disallowedTools');
+  await waitFor(() => expect(getPilotDeckSettings().disallowedTools).toContain('web_fetch'));
+  Object.assign(permissions, { mode: 'autoReview' });
+  fireEvent(window, new Event('pilotdeck-settings-changed'));
+  await waitFor(() => expect(label('permissions.tools.read_file')).toBe('permissions.decision.reviewTools'));
+  expect(label('permissions.tools.edit_file')).toBe('permissions.decision.askTools');
+  click('permissions.newRule');
+  expect(Array.from(control('permissions.policy').options, o => o.value)).toEqual(
+    ['allowedTools', 'reviewTools', 'askTools', 'disallowedTools']);
+  expect(permissions.reviewTools).toEqual(['read_file', 'bash:git:*']);
+  expect(writes()).toHaveLength(1);
+});
+
+it('uses manual prompts for inherited and project review rules and resets only the selected override', async () => {
+  const local = { allowedTools: [], askTools: [], reviewTools: ['write_file'], disallowedTools: [] };
+  Object.assign(permissions, { mode: 'default', reviewTools: ['read_file'], projectRules: { '/work/demo': local } });
+  await open();
+  select('permissions.ruleProject', '/work/demo');
+  const control = (name: string) => screen.getByRole('combobox', { name: 'permissions.tools.' + name }) as HTMLSelectElement;
+  expect(control('read_file').selectedOptions[0].textContent).toBe('permissions.decision.prompt');
+  expect(control('write_file').value).toBe('askTools');
+  select('permissions.tools.write_file', 'default');
+  await waitFor(() => expect(writes()).toEqual([{
+    projectKey: '/work/demo', previousProjectRules: local, ...local, reviewTools: [],
+  }]));
+});
+
+it('retains the draft when the composer switches from model review to manual approval', async () => {
+  Object.assign(permissions, { mode: 'autoReview' });
+  await open();
+  click('permissions.newRule');
+  fireEvent.change(screen.getByLabelText('permissions.command'), { target: { value: 'npm run build' } });
+  select('permissions.policy', 'reviewTools');
+  Object.assign(permissions, { mode: 'default' });
+  fireEvent(window, new Event('pilotdeck-settings-changed'));
+  await waitFor(() => expect((screen.getByLabelText('permissions.policy') as HTMLSelectElement).value).toBe('askTools'));
+  expect(screen.getByDisplayValue('npm run build')).toBeTruthy();
+  expect(writes()).toEqual([]);
+  click('permissions.save');
+  await waitFor(() => expect(permissions.askTools).toEqual(['bash:npm run build']));
+  expect(permissions.reviewTools).toBeUndefined();
+});
+
+it('gives the model pool link a destination without enabling review', async () => {
+  await open();
+  const model = screen.getByLabelText('permissions.approvalModel');
+  expect(model.closest('[data-model-reference="approval.model"]')).toBeTruthy();
+  expect(writes()).toEqual([]);
 });

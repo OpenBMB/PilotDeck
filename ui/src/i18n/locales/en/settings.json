@@ -225,7 +225,7 @@
       "mcpServers": "Connect local tools and remote services so agents can safely use external capabilities and context.",
       "officePreview": "Choose how Office documents are previewed. PDFs always open in the built-in viewer.",
       "computerUse": "Let PilotDeck view your screen and operate local applications.",
-      "privacy": "Configure the review model, tool rules and data privacy preferences.",
+      "privacy": "Configure tool rules, the review model and data privacy preferences.",
       "advanced": "Manage application retry, service, and environment variable settings.",
       "about": "View the current version and check for updates.",
       "aboutWeb": "View the current version and GitHub Releases."
@@ -881,15 +881,15 @@
     "approvals": "Permission approvals",
     "approvalModel": "Review model",
     "inherit": "Follow the chat model",
-    "modelHint": "For Review for me and individual model review rules, the provider receives relevant instructions, confirmed plans and answers, action history and proposed arguments. It may also receive excerpts from related workspace files.",
-    "missingModel": "This model is unavailable. You will be asked until you choose another model.",
+    "modelHint": "This model is used only in Review for me. Its provider receives relevant instructions, confirmed plans and answers, action history and proposed arguments. It may also receive excerpts from related workspace files.",
+    "missingModel": "This model is unavailable. In Review for me, you’ll be asked to approve actions that need model review.",
     "unavailable": "Model unavailable",
     "decisionHint": {
       "default": "Remove this override and follow inherited rules or the access mode",
       "allowedTools": "Run without asking for approval",
       "askTools": "Require your approval every time",
       "disallowedTools": "Prevent this action from running",
-      "reviewTools": "Use the review model even in Ask for approval. Ask you if it cannot decide."
+      "reviewTools": "Let the model review the action and ask you if it cannot decide."
     },
     "ruleProject": "Rule scope",
     "mcpServer": "MCP server",

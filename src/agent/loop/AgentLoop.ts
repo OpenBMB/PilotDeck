@@ -1962,8 +1962,7 @@ export class AgentLoop {
       permissionMode: this.config.permissionMode,
       permissionContext,
       ...(approval && canPrompt ? { reviewHistory: approval.history } : {}),
-      ...(approval && canPrompt && (this.config.permissionMode === "autoReview" ||
-        (this.config.permissionMode === "default" && permissionContext.rules.ask.some(rule => rule.behavior === "review")))
+      ...(approval && canPrompt && this.config.permissionMode === "autoReview"
         ? { approval: { ...approval, batch: {} } } : {}),
       auditRecorder: this.dependencies.auditRecorder,
       now: this.now,
