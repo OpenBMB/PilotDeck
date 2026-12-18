@@ -151,9 +151,6 @@ export function buildDefaultPilotDeckConfig() {
         binaryPath: '',
       },
     },
-    telemetry: {
-      enabled: false,
-    },
   };
 }
 

@@ -1,16 +1,5 @@
 import { postFormDataWithProgress } from './uploadFormData';
 import { IS_PLATFORM } from "../constants/config";
-import { clientRequestHeaders, rememberRequestUser, requestAuthToken } from './requestContext';
-
-const firstPartyFetch = (url, options = {}) => {
-  const dispatchedToken = requestAuthToken();
-  const headers = new Headers(clientRequestHeaders(url, options.body));
-  new Headers(options.headers).forEach((value, name) => headers.set(name, value));
-  return fetch(url, { ...options, headers: Object.fromEntries(headers) }).then(response => {
-    rememberRequestUser(url, response, options.body, dispatchedToken);
-    return response;
-  });
-};
 
 const normalizePathForUrl = (value) => String(value || '').replace(/\\/g, '/');
 
@@ -64,12 +53,12 @@ export const authenticatedFetch = (url, options = {}) => {
 
   const mergedHeaders = new Headers(defaultHeaders);
   new Headers(fetchOptions.headers).forEach((value, name) => mergedHeaders.set(name, value));
-  return firstPartyFetch(url, {
+  return fetch(url, {
     ...fetchOptions,
-    headers: mergedHeaders,
+    headers: Object.fromEntries(mergedHeaders),
   }).then((response) => {
     const refreshedToken = response.headers.get('X-Refreshed-Token');
-    if (refreshedToken && token === requestAuthToken()) {
+    if (refreshedToken && token === localStorage.getItem('auth-token')) {
       localStorage.setItem('auth-token', refreshedToken);
     }
     if (!suppressServerErrorToast && response.status >= 500) {
@@ -167,13 +156,13 @@ function defaultWebHttpUserHint(status) {
 export const api = {
   // Auth endpoints (no token required)
   auth: {
-    status: () => firstPartyFetch('/api/auth/status'),
-    login: (username, password) => firstPartyFetch('/api/auth/login', {
+    status: () => fetch('/api/auth/status'),
+    login: (username, password) => fetch('/api/auth/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password }),
     }),
-    register: (username, password) => firstPartyFetch('/api/auth/register', {
+    register: (username, password) => fetch('/api/auth/register', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, password }),

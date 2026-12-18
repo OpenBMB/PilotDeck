@@ -342,17 +342,37 @@
     "error": "无法授予本聊天权限。请重试。",
     "openSettings": "打开设置"
   },
+  "decisionQuestion": {
+    "single": "单选",
+    "multiple": "可多选"
+  },
   "permissionBanner": {
-    "title": "需要授权",
-    "titleCount": "需要授权（{{count}}）",
-    "tool": "工具：",
-    "allowRule": "允许规则：",
-    "viewToolInput": "查看工具输入",
-    "viewToolInputs": "查看 {{count}} 个工具输入",
-    "allowOnce": "仅允许一次",
-    "allowRemember": "允许并记住",
-    "allowSaved": "允许（已保存）",
-    "deny": "拒绝"
+    "prompt": {
+      "command": "允许执行这条命令吗？",
+      "edit": "允许修改此文件吗？",
+      "write": "允许写入此文件吗？",
+      "tool": "允许使用 {{tool}} 吗？"
+    },
+    "commands": "允许执行这 {{count}} 条命令吗？",
+    "batch": "允许执行这 {{count}} 项操作吗？",
+    "collapse": "收起",
+    "allowOnce": "允许一次",
+    "allowAlways": "始终允许",
+    "onceOnly": "这次操作只能单次授权。",
+    "allowBatch": "本次全部允许",
+    "deny": "拒绝",
+    "denyAll": "全部拒绝",
+    "review": {
+      "manual": "这类操作需要你亲自确认。",
+      "risk": "审批模型检测到风险，请检查操作。",
+      "scope": "这项操作可能超出你的请求范围。",
+      "uncertain": "审批模型无法确定操作是否安全。",
+      "timeout": "模型审批超时，已转交给你。",
+      "unavailable": "审批模型不可用，已转交给你。",
+      "invalid": "未获得有效的审批结果，请你确认。"
+    },
+    "projectScope": "仅在当前项目记住以下规则",
+    "exactScope": "仅在当前项目允许这条完整命令。命令内容改变时需重新审批。"
   },
   "todo": {
     "updated": "待办列表已成功更新",
@@ -362,13 +382,16 @@
     "viewPlan": "📋 查看实施计划",
     "title": "实施计划",
     "exitMode": {
-      "header": "计划已准备好",
-      "subtitle": "确认后会退出 Plan 模式，并让模型开始按计划执行。",
+      "header": "按这份计划执行吗？",
+      "subtitle": "批准后将退出计划模式并开始执行。",
       "syncingPlan": "计划正文正在同步，请确认是否执行。",
-      "feedbackLabel": "继续讨论时可以补充说明",
+      "feedbackLabel": "修改意见",
       "feedbackPlaceholder": "例如：再补充测试方案，或者先不要改数据库。",
-      "continueButton": "发送继续交流消息",
-      "executeButton": "按计划执行"
+      "continueButton": "提出修改",
+      "executeButton": "批准并执行",
+      "expand": "展开",
+      "sendFeedback": "发送修改意见",
+      "cancel": "取消"
     },
     "approvedCard": {
       "viewPlan": "查看计划"
@@ -451,10 +474,12 @@
     "contextStatusBlocking": "已使用 {{percentLabel}}。已用 {{used}} / {{total}} tokens。已执行压缩，但上下文仍处于保护阈值。",
     "contextStatusUnknown": "上下文用量未知，将在下次模型响应后显示。",
     "permissions": {
-      "default": "默认权限",
-      "defaultDescription": "需要风险操作时先询问",
+      "default": "请求批准",
+      "defaultDescription": "需要批准时询问我",
+      "autoReview": "帮我审批",
+      "autoReviewDescription": "由模型审批，风险或不确定操作仍询问我",
       "bypassPermissions": "完全访问权限",
-      "bypassPermissionsDescription": "跳过确认并允许完全访问",
+      "bypassPermissionsDescription": "跳过个人工具规则和审批",
       "change": "选择权限模式",
       "saveFailed": "权限设置读取或保存失败，请重试后再发送。",
       "retry": "重试"

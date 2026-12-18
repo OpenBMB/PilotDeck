@@ -57,6 +57,13 @@ and reject off locally. Gemini 3 passes only low/medium/high without remapping;
 unsupported levels fail explicitly. Older budget-only Claude/Gemini models keep the
 server default and reject explicit effort. Other invalid choices may be rejected upstream.
 
+## Permission reviews
+
+The independent permission reviewer requests off within its time budget when the
+model has a thinking configuration and the adapter supports disabling reasoning.
+This applies only to the review request. Unconfigured models and server-default
+formats retain their normal behavior. The main conversation's settings are unchanged.
+
 ## Migration
 
 Missing `model.thinking` is equivalent to `state: default`. Legacy request `off`,

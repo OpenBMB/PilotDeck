@@ -24,6 +24,7 @@ import {
   Play,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Square,
   type LucideIcon,
 } from "lucide-react";
@@ -178,14 +179,10 @@ export type ComposerProps = {
     decision: {
       allow?: boolean;
       message?: string;
-      rememberEntry?: string | null;
+      saveRules?: boolean;
       updatedInput?: unknown;
     },
   ) => void;
-  handleGrantToolPermission: (suggestion: {
-    entry: string;
-    toolName: string;
-  }) => { success: boolean };
   permissionMode: PermissionMode;
   onPermissionModeChange: (mode: PermissionMode) => void;
   runMode: ChatRunMode;
@@ -257,9 +254,17 @@ const PERMISSION_MODE_OPTIONS: PermissionModeOption[] = [
     mode: "default",
     Icon: DefaultPermissionIcon as LucideIcon,
     labelKey: "input.permissions.default",
-    defaultLabel: "Default Permissions",
+    defaultLabel: "Ask for approval",
     descriptionKey: "input.permissions.defaultDescription",
     defaultDescription: "Ask before risky operations",
+  },
+  {
+    mode: "autoReview",
+    Icon: ShieldCheck,
+    labelKey: "input.permissions.autoReview",
+    defaultLabel: "Review for me",
+    descriptionKey: "input.permissions.autoReviewDescription",
+    defaultDescription: "Review eligible actions and ask you when necessary",
   },
   {
     mode: "bypassPermissions",
@@ -267,7 +272,7 @@ const PERMISSION_MODE_OPTIONS: PermissionModeOption[] = [
     labelKey: "input.permissions.bypassPermissions",
     defaultLabel: "Full Access",
     descriptionKey: "input.permissions.bypassPermissionsDescription",
-    defaultDescription: "Skip confirmations and allow full access",
+    defaultDescription: "Skip personal rules and approvals",
   },
 ];
 
@@ -530,7 +535,6 @@ export default function Composer({
   onModelSelectionChange,
   pendingPermissionRequests,
   handlePermissionDecision,
-  handleGrantToolPermission,
   permissionMode,
   onPermissionModeChange,
   runMode,
@@ -817,7 +821,6 @@ export default function Composer({
         <PermissionRequestsBanner
           pendingPermissionRequests={pendingPermissionRequests}
           handlePermissionDecision={handlePermissionDecision}
-          handleGrantToolPermission={handleGrantToolPermission}
           onPlanExecutionApproved={onPlanExecutionApproved}
         />
 

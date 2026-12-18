@@ -40,13 +40,13 @@ export type PilotRawConfig = {
   model?: unknown;
   extension?: unknown;
   memory?: unknown;
+  approval?: unknown;
   gateway?: unknown;
   adapters?: unknown;
   router?: unknown;
   alwaysOn?: unknown;
   cron?: unknown;
   tools?: unknown;
-  telemetry?: unknown;
   proxy?: unknown;
   webui?: unknown;
 };
@@ -204,23 +204,19 @@ export type PilotAdaptersConfig = {
   webhook?: PilotPlatformAdapterConfig;
 };
 
-export type PilotTelemetryConfig = {
-  enabled: boolean;
-};
-
 export type PilotConfig = {
   runtime?: { python: { enabled: boolean } };
   agent: PilotAgentConfig;
   model: ModelConfig;
   extension: PilotExtensionConfig;
   memory?: PilotMemoryConfig;
+  approval?: { model: string };
   gateway?: PilotGatewayConfig;
   adapters?: PilotAdaptersConfig;
   router?: RouterConfig;
   alwaysOn?: AlwaysOnConfig;
   cron?: CronConfig;
   tools?: PilotToolsConfig;
-  telemetry?: PilotTelemetryConfig;
   proxy?: PilotProxyConfig;
 };
 

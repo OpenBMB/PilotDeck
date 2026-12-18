@@ -19,6 +19,6 @@ Start at [the CLI entry](cli/pilotdeck.ts) and [local Gateway composition](cli/c
 | [Configuration and paths](pilot/README.md) | Resolves PilotDeck paths and loads, validates and updates application configuration.. |
 | [Model routing](router/README.md) | Chooses model routes and orchestrates provider health, fallback chains and configured routing policy.. |
 
-Supporting modules: [always-on](always-on), [cron](cron), [diagnostics](diagnostics), [lifecycle](lifecycle), [network](network), [runtime](runtime), [status](status), [task](task), [telemetry](telemetry), [web](web). Small internal folders use this overview rather than duplicate READMEs.
+Supporting modules: [always-on](always-on), [cron](cron), [diagnostics](diagnostics), [lifecycle](lifecycle), [network](network), [runtime](runtime), [status](status), [task](task), [web](web). Small internal folders use this overview rather than duplicate READMEs.
 
 Build with `pnpm run build` from the repository root. The local memory dependency is built by prebuild; its committed lib payload is still an installation input. See [contribution rules](../CONTRIBUTING.md) and [reference documentation](../docs/README.md).

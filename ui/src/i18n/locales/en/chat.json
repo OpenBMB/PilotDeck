@@ -351,17 +351,37 @@
     "error": "Unable to grant this chat permission. Please try again.",
     "openSettings": "Open settings"
   },
+  "decisionQuestion": {
+    "single": "Choose one",
+    "multiple": "Select all that apply"
+  },
   "permissionBanner": {
-    "title": "Permission required",
-    "titleCount": "Permission required ({{count}})",
-    "tool": "Tool:",
-    "allowRule": "Allow rule:",
-    "viewToolInput": "View tool input",
-    "viewToolInputs": "View {{count}} tool inputs",
+    "prompt": {
+      "command": "Allow this command to run?",
+      "edit": "Allow changes to this file?",
+      "write": "Allow writing to this file?",
+      "tool": "Allow {{tool}}?"
+    },
+    "commands": "Allow these {{count}} commands?",
+    "batch": "Allow these {{count}} actions?",
+    "collapse": "Collapse",
     "allowOnce": "Allow once",
-    "allowRemember": "Allow & remember",
-    "allowSaved": "Allow (saved)",
-    "deny": "Deny"
+    "allowAlways": "Always allow",
+    "onceOnly": "Only one-time approval is available for this action.",
+    "allowBatch": "Allow all once",
+    "deny": "Deny",
+    "denyAll": "Deny all",
+    "review": {
+      "manual": "This action needs your personal confirmation.",
+      "risk": "The reviewer flagged a risk. Check the action before approving.",
+      "scope": "This action may go beyond your request.",
+      "uncertain": "The reviewer is unsure whether this action is safe.",
+      "timeout": "Review timed out. Please decide.",
+      "unavailable": "The reviewer is unavailable. Please decide.",
+      "invalid": "No valid review was received. Please decide."
+    },
+    "projectScope": "Remember these rules in this project only",
+    "exactScope": "Allow this exact command in this project only. Changes require a new approval."
   },
   "todo": {
     "updated": "Todo list has been updated successfully",
@@ -371,13 +391,16 @@
     "viewPlan": "📋 View implementation plan",
     "title": "Implementation Plan",
     "exitMode": {
-      "header": "Plan is ready",
-      "subtitle": "Confirming will exit Plan mode and let the model execute the plan.",
+      "header": "Proceed with this plan?",
+      "subtitle": "Approval ends plan mode and starts execution.",
       "syncingPlan": "Plan content is syncing, please confirm whether to execute.",
-      "feedbackLabel": "Optional notes for continued discussion",
+      "feedbackLabel": "Requested changes",
       "feedbackPlaceholder": "e.g. Add a test plan, or do not modify the database yet.",
-      "continueButton": "Continue Discussion",
-      "executeButton": "Execute Plan"
+      "continueButton": "Suggest changes",
+      "executeButton": "Approve and run",
+      "expand": "Expand",
+      "sendFeedback": "Send feedback",
+      "cancel": "Cancel"
     },
     "approvedCard": {
       "viewPlan": "View Plan"
@@ -477,10 +500,12 @@
     "contextStatusBlocking": "{{percentLabel}} used. {{used}} tokens used out of {{total}}. Auto compact ran, but the context is still at the protection threshold.",
     "contextStatusUnknown": "Context usage unknown. It will appear after the next model response.",
     "permissions": {
-      "default": "Default Permissions",
-      "defaultDescription": "Ask before risky operations",
+      "default": "Ask for approval",
+      "defaultDescription": "Ask me when approval is needed",
+      "autoReview": "Review for me",
+      "autoReviewDescription": "Ask me about risky or uncertain actions",
       "bypassPermissions": "Full Access",
-      "bypassPermissionsDescription": "Skip confirmations and allow full access",
+      "bypassPermissionsDescription": "Skip personal rules and approvals",
       "change": "Select permission mode",
       "saveFailed": "Unable to load or save permissions. Please retry before sending.",
       "retry": "Retry"

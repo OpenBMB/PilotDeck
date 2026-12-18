@@ -3,19 +3,23 @@ import { dirname, join } from "node:path";
 import { resolvePilotHome } from "../pilot/paths.js";
 import type { PermissionRule, PermissionRuleSet } from "./protocol/types.js";
 
-export type PermissionSettings = {
-  version: 1;
-  allowedTools: string[];
-  askTools: string[];
-  disallowedTools: string[];
+export type PersonalRules = { allowedTools: string[]; askTools: string[]; reviewTools?: string[]; disallowedTools: string[] };
+
+export type PermissionSettings = PersonalRules & {
+  version: 2;
+  legacyRuleKeys?: string[];
+  mode: "default" | "autoReview" | "bypassPermissions";
+  projectRules?: Record<string, PersonalRules>;
   skipPermissions: boolean;
   lastUpdated?: string;
 };
 
 export const DEFAULT_PERMISSION_SETTINGS: PermissionSettings = {
-  version: 1,
+  version: 2,
+  mode: "default",
   allowedTools: [],
   askTools: [],
+  reviewTools: [],
   disallowedTools: [],
   skipPermissions: false,
 };
@@ -39,12 +43,14 @@ export function getPermissionSettingsPath(env: NodeJS.ProcessEnv = process.env):
   return join(resolvePilotHome(env), "permissions.json");
 }
 
-export function readPermissionSettings(env: NodeJS.ProcessEnv = process.env): PermissionSettings {
+export function readPermissionSettings(env: NodeJS.ProcessEnv = process.env, strict = false): PermissionSettings {
   try {
     const raw = readFileSync(getPermissionSettingsPath(env), "utf8");
     const parsed = JSON.parse(raw) as unknown;
-    return normalizePermissionSettings(parsed);
-  } catch {
+    if (strict && !isRecord(parsed)) throw new Error("Invalid permission settings");
+    return normalizePermissionSettings(parsed, true);
+  } catch (error) {
+    if (strict && (error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     return { ...DEFAULT_PERMISSION_SETTINGS };
   }
 }
@@ -54,8 +60,11 @@ export function writePermissionSettings(
   env: NodeJS.ProcessEnv = process.env,
 ): PermissionSettings {
   const next = normalizePermissionSettings({
-    ...readPermissionSettings(env),
+    ...readPermissionSettings(env, true),
     ...settings,
+    ...(settings.mode === undefined && settings.skipPermissions !== undefined
+      ? { mode: settings.skipPermissions ? "bypassPermissions" : "default" }
+      : {}),
     lastUpdated: new Date().toISOString(),
   });
   const filePath = getPermissionSettingsPath(env);
@@ -64,11 +73,23 @@ export function writePermissionSettings(
   return next;
 }
 
-export function permissionSettingsToRuleSet(settings: PermissionSettings): PermissionRuleSet {
+export function permissionSettingsToRuleSet(settings: PermissionSettings, projectKey?: string): PermissionRuleSet {
+  // Project preferences are personal rules. Never load trusted grants from a checkout.
+  const local = projectKey && settings.projectRules && Object.hasOwn(settings.projectRules, projectKey)
+    ? settings.projectRules[projectKey] : undefined;
+  const legacy = new Set(settings.legacyRuleKeys);
+  function collect(key: keyof PersonalRules, behavior: PermissionRule["behavior"]) {
+    const build = (entry: string, project?: string): PermissionRule => ({
+      ...permissionEntryToRule(entry, behavior),
+      ...(project ? { projectScoped: true } : {}),
+      ...(legacy.has(JSON.stringify([project ?? "", key, entry])) ? { legacy: true } : {}),
+    });
+    return [...(settings[key] ?? []).map(entry => build(entry)), ...(local?.[key] ?? []).map(entry => build(entry, projectKey))];
+  }
   return {
-    allow: settings.allowedTools.map((entry) => permissionEntryToRule(entry, "allow")),
-    deny: settings.disallowedTools.map((entry) => permissionEntryToRule(entry, "deny")),
-    ask: settings.askTools.map((entry) => permissionEntryToRule(entry, "ask")),
+    allow: collect("allowedTools", "allow"),
+    deny: collect("disallowedTools", "deny"),
+    ask: [...collect("askTools", "ask"), ...collect("reviewTools", "review")],
   };
 }
 
@@ -85,21 +106,51 @@ export function normalizePermissionEntry(entry: string): string {
   return TOOL_NAME_ALIASES.get(trimmed) ?? trimmed;
 }
 
-export function normalizePermissionSettings(value: unknown): PermissionSettings {
+export function normalizePermissionSettings(value: unknown, fromDisk = false): PermissionSettings {
   const record = isRecord(value) ? value : {};
-  return {
-    version: 1,
+  const mode = record.mode === "autoReview" || record.mode === "bypassPermissions" ? record.mode
+    : record.mode === undefined && record.skipPermissions === true ? "bypassPermissions" : "default";
+  const settings: PermissionSettings = {
+    version: 2,
+    mode,
+    ...(isRecord(record.projectRules) ? {
+      projectRules: Object.fromEntries(Object.entries(record.projectRules).flatMap(([key, value]) =>
+        key && isRecord(value) ? [[key, {
+          allowedTools: normalizeStringArray(value.allowedTools),
+          askTools: normalizeStringArray(value.askTools),
+          ...(Array.isArray(value.reviewTools) && value.reviewTools.length ? { reviewTools: normalizeStringArray(value.reviewTools) } : {}),
+          disallowedTools: normalizeStringArray(value.disallowedTools),
+        }]] : [])),
+    } : {}),
     allowedTools: normalizeStringArray(record.allowedTools),
     askTools: normalizeStringArray(record.askTools),
+    reviewTools: normalizeStringArray(record.reviewTools),
     disallowedTools: normalizeStringArray(record.disallowedTools),
-    skipPermissions: Boolean(record.skipPermissions),
+    skipPermissions: mode === "bypassPermissions",
     lastUpdated: typeof record.lastUpdated === "string" ? record.lastUpdated : undefined,
   };
+  // Only mark pre-upgrade entries. After editing or removing a rule its old
+  // identity disappears, even if it is later recreated.
+  const upgrade = fromDisk && !Array.isArray(record.reviewTools);
+  const old = new Set(Array.isArray(record.legacyRuleKeys) ? record.legacyRuleKeys : []);
+  const keys: string[] = [];
+  if (upgrade || old.size) {
+    for (const [scope, rules] of Object.entries({ ...settings.projectRules, "": settings })) {
+      for (const key of ["allowedTools", "askTools", "disallowedTools"] as const) {
+        for (const entry of rules[key]) {
+          const id = JSON.stringify([scope, key, entry]);
+          if (upgrade || old.has(id)) keys.push(id);
+        }
+      }
+    }
+  }
+  if (keys.length) settings.legacyRuleKeys = keys;
+  return settings;
 }
 
 export function permissionEntryToRule(
   entry: string,
-  behavior: "allow" | "ask" | "deny",
+  behavior: PermissionRule["behavior"],
   source: PermissionRule["source"] = "user",
 ): PermissionRule {
   const normalized = normalizePermissionEntry(entry);

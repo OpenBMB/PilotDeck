@@ -4,7 +4,6 @@ import { isAbsolute, relative, resolve, sep } from "node:path";
 import { homedir } from "node:os";
 import type { SessionConfigOverrides } from "../../always-on/runtime/SessionConfigOverrides.js";
 import type { Gateway } from "../../gateway/index.js";
-import type { TelemetryClient } from "../../telemetry/index.js";
 import type { PilotDeckToolDefinition } from "../../tool/index.js";
 import { resolveProjectIdentityPath } from "../../pilot/paths.js";
 import type { CronConfig } from "../config/parseCronConfig.js";
@@ -43,7 +42,6 @@ export type CreateCronManagerOptions = {
   now?: () => Date;
   uuid?: () => string;
   logger?: CronRuntimeLogger;
-  telemetry?: TelemetryClient;
   onResultDelivery?: CronResultDeliveryHandler;
   onTurnEvent?: CronTurnEventHandler;
   onTaskChange?: (change: CronTaskChange) => void;
@@ -300,7 +298,6 @@ export class CronManager {
       now: this.options.now,
       uuid: this.options.uuid,
       logger: this.options.logger,
-      telemetry: this.options.telemetry,
       onResultDelivery: this.options.onResultDelivery,
       onTurnEvent: this.options.onTurnEvent,
       onTaskChange: this.options.onTaskChange,

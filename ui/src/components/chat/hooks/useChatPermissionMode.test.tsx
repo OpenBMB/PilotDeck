@@ -16,13 +16,39 @@ beforeEach(() => {
   localStorage.clear(); mocks.fetch.mockReset();
   permissions = { skipPermissions: false, allowedTools: ['read_file'], askTools: ['bash'], disallowedTools: ['danger'] };
   mocks.fetch.mockImplementation(async (_url, options) => {
-    if (options?.method === 'PUT') permissions = { ...permissions, ...JSON.parse(options.body) };
+    if (options?.method === 'PUT') {
+      const update = JSON.parse(options.body);
+      permissions = { ...permissions, ...update, mode: update.mode ?? (update.skipPermissions ? 'bypassPermissions' : 'default') };
+    }
     return json({ success: true, permissions: { ...permissions } });
   });
   mocks.store = createGlobalPermissionModeStore();
 });
 afterEach(cleanup);
 describe('global chat permission preference', () => {
+  it('round trips review mode and switches back to manual without changing tool rules', async () => {
+    const hook = setup();
+    await ready(hook);
+    await act(() => hook.result.current.setPermissionMode('autoReview'));
+    expect(permissions).toMatchObject({ mode: 'autoReview', skipPermissions: false, askTools: ['bash'] });
+    hook.unmount();
+    mocks.store = createGlobalPermissionModeStore();
+    const next = setup();
+    await ready(next);
+    expect(next.result.current.permissionMode).toBe('autoReview');
+    await act(() => next.result.current.setPermissionMode('default'));
+    expect(permissions).toMatchObject({ mode: 'default', skipPermissions: false, askTools: ['bash'] });
+  });
+
+  it('reports unsupported review mode if a legacy server ignores the new preference', async () => {
+    const hook = setup();
+    await ready(hook);
+    mocks.fetch.mockResolvedValueOnce(json({ success: true, permissions: { skipPermissions: false } }));
+    await act(async () => { await expect(hook.result.current.setPermissionMode('autoReview')).rejects.toThrow(); });
+    expect(hook.result.current.permissionMode).toBe('default');
+    expect(hook.result.current.isPermissionModeReady).toBe(false);
+  });
+
   it.each([true, false])('reads persisted %s and ignores old session/browser preferences', async (skip) => {
     permissions.skipPermissions = skip;
     localStorage.setItem('permissionMode-default', skip ? 'default' : 'bypassPermissions');
@@ -35,7 +61,7 @@ describe('global chat permission preference', () => {
     const a = setup(), b = setup(); await ready(a); await ready(b);
     await act(() => a.result.current.setPermissionMode('bypassPermissions'));
     expect(b.result.current.permissionMode).toBe('bypassPermissions');
-    expect(permissions).toEqual({ skipPermissions: true, allowedTools: ['read_file'], askTools: ['bash'], disallowedTools: ['danger'] });
+    expect(permissions).toEqual({ mode: 'bypassPermissions', skipPermissions: true, allowedTools: ['read_file'], askTools: ['bash'], disallowedTools: ['danger'] });
     a.unmount(); b.unmount(); mocks.store = createGlobalPermissionModeStore();
     const reopened = setup(); await ready(reopened);
     expect(reopened.result.current.permissionMode).toBe('bypassPermissions');

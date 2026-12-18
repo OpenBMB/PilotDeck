@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { AsyncQueue } from "../util/AsyncQueue.js";
 import { connectSocket, type GatewayConnection } from "./connectSocket.js";
-import { requestAppVersion } from "../../network/requestContext.js";
+import { requestAppVersion } from "../../network/httpHeaders.js";
 import type { GatewayEvent, GatewayTurnOptions } from "../protocol/types.js";
 import type { GatewayWsClientName, WsEventFrame, WsGatewayMethod, WsHelloOk, WsNotificationFrame, WsResponseFrame } from "../protocol/frames.js";
 import { PILOTDECK_GATEWAY_PROTOCOL_VERSION } from "../protocol/version.js";

@@ -54,7 +54,6 @@ assertRequiredPilotDeckEnv();
 console.log('SERVER_PORT from runtime config:', process.env.SERVER_PORT);
 
 import express from 'express';
-import { authenticatedRequestContext, createRequestContextMiddleware } from './middleware/requestContext.js';
 import { requestLimiters } from './middleware/rateLimits.js';
 import searchRoutes from './routes/search.js';
 import { rateLimit } from 'express-rate-limit';
@@ -554,7 +553,7 @@ const wss = new WebSocketServer({
 // Make WebSocket server available to routes
 app.locals.wss = wss;
 
-app.use(cors({ exposedHeaders: ['X-Refreshed-Token', 'x-pilotdeck-request-id', 'x-pilotdeck-version', 'x-pilotdeck-user-id', 'x-pilotdeck-project-id', 'x-pilotdeck-session-id', 'x-pilotdeck-request-headers-mode', 'Retry-After', 'RateLimit', 'RateLimit-Policy'] }));
+app.use(cors({ exposedHeaders: ['X-Refreshed-Token', 'Retry-After', 'RateLimit', 'RateLimit-Policy'] }));
 app.use('/api', createErrorDiagnostics(webRuntimeLogging.logPath));
 app.use('/api', requestLimiters.ingress);
 // Keep the dashboard's guard and protected routes in one mounted chain.
@@ -572,7 +571,6 @@ app.use(express.json({
     }
 }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
-app.use('/api', createRequestContextMiddleware(extractProjectDirectory));
 
 // Public health check endpoint (no authentication required)
 app.get('/health', (req, res) => {
@@ -726,7 +724,7 @@ app.get('/api/agents/runtime-config', authenticateToken, (_req, res) => {
         pilotdeck: { provider: 'pilotdeck' },
         permissions: {
             skipPermissions: permSettings.skipPermissions,
-            effectiveMode: permSettings.skipPermissions ? 'bypassPermissions' : 'default',
+            effectiveMode: permSettings.mode,
         },
     });
 });
@@ -1512,7 +1510,7 @@ app.get('/api/browse-filesystem', authenticateToken, async (req, res) => {
             return res.status(404).json({ error: 'Directory not accessible' });
         }
 
-        const directories = await browseDirectories(resolvedPath, req.query.showHidden === 'true');
+        const directories = await browseDirectories(resolvedPath, req.query.showHidden === 'true', req.query.includeFiles === 'true');
 
         // Add common directories if browsing home directory
         const suggestions = [];
@@ -2477,15 +2475,6 @@ function handleChatConnection(ws, request) {
         try {
             const data = JSON.parse(message);
 
-            // Browser WebSockets cannot set custom HTTP headers. Carry the same
-            // diagnostic context per frame; derive user identity from authenticated ws.
-            const requestContext = authenticatedRequestContext(userId, data.requestContext);
-            if (data.type?.endsWith('-command')) {
-                data.options = { ...data.options, requestContext };
-            } else if (data.type === 'queue-input') {
-                data.item = { ...data.item, options: { ...data.item?.options, requestContext } };
-            }
-
             if (data.type === 'ping') return;
             if (data.type === 'get-session-activity') {
                 ws.__picoProgress = data.companion === true;
@@ -2664,7 +2653,7 @@ function handleChatConnection(ws, request) {
                         data.requestId,
                         data.allow ? 'allow' : 'deny',
                         {
-                            remember: Boolean(data.rememberEntry),
+                            saveRules: data.saveRules === true,
                             reason: data.message,
                         },
                     );

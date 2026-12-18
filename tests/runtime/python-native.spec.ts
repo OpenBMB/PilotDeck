@@ -95,7 +95,7 @@ test('native bundle executes offline data/documents/plots, installs user package
 
   // Exercise the real Gateway reload and context/execution wiring with a deterministic model.
   const configPath = join(home, 'pilotdeck.yaml');
-  const config = (enabled: boolean) => `schemaVersion: 1\nagent: { model: test/model }\nmodel:\n  providers:\n    test:\n      protocol: openai\n      url: https://example.test/v1\n      apiKey: fixture-key\n      models: { model: {} }\nextension:\n  builtinPluginsEnabled: { windows-skills: false, browser-use: false, funasr: false }\ntelemetry: { enabled: false }\nruntime: { python: { enabled: ${enabled} } }\n`;
+  const config = (enabled: boolean) => `schemaVersion: 1\nagent: { model: test/model }\nmodel:\n  providers:\n    test:\n      protocol: openai\n      url: https://example.test/v1\n      apiKey: fixture-key\n      models: { model: {} }\nextension:\n  builtinPluginsEnabled: { windows-skills: false, browser-use: false, funasr: false }\nruntime: { python: { enabled: ${enabled} } }\n`;
   await writeFile(configPath, config(true));
   await writeFile(join(home, 'mcp.json'), JSON.stringify({ mcpServers: { python: { command: 'python', args: [resolve('tests/runtime/fixtures/python-mcp.py')] } } }));
   const entered = deferred(), proceed = deferred();

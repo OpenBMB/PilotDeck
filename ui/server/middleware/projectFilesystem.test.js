@@ -331,7 +331,6 @@ extension:
   builtinPluginsEnabled: { windows-skills: false, browser-use: false, funasr: false }
 runtime: { python: { enabled: false } }
 memory: { enabled: false }
-telemetry: { enabled: false }
 `);
     const sessionOverrides = new SessionConfigOverrides();
     const cron = createCronManager({ config: defaultCronConfig(), pilotHome: home, sessionOverrides });

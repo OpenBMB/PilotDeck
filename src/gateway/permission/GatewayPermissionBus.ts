@@ -14,6 +14,7 @@ export type GatewayPermissionDecision = {
   requestId: string;
   decision: "allow" | "deny";
   remember?: boolean;
+  saveRules?: boolean;
   reason?: string;
 };
 

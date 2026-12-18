@@ -116,7 +116,7 @@ html[data-light-background=image]:not(.dark) .pilotdeck-settings-app :is(
   .mcp-project-server-rail, .mcp-project-workbench, .mcp-detail-panel,
   .mcp-server-editor, .mcp-session-row, .mcp-http-note, .mcp-raw-editor,
   .office-card, .office-status-panel, .office-status-detail, .office-builtin-note,
-  .security-card, .security-tool-empty, .agent-retry-section,
+  .security-card, .agent-retry-section,
   .advanced-settings-card, .detail-test-section, .search-test-footer,
   .model-pool-workspace, .provider-rail, .provider-detail
 ) {
@@ -135,7 +135,7 @@ html[data-light-background=image]:not(.dark) .pilotdeck-settings-app .settings-c
   .integration-setup-choice, .integration-scan-launcher,
   .button.secondary, .test-button:not(.success),
   .search-edit-button, .scheduled-edit-button,
-  .advanced-add-button, .security-add-button, .security-quick-add button,
+  .advanced-add-button,
   .office-path-input button, .office-path-actions .button.secondary,
   .mcp-server-rail > footer button, .mcp-add-row-button
 ) {

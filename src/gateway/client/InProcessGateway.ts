@@ -1,3 +1,4 @@
+import { PermissionHistory } from "../permission/PermissionHistory.js";
 import { turnTiming } from "../../runtime/turnTiming.js";
 import { prepareRemoteAttachments } from "../../runtime/workspace/remoteAttachments.js";
 import type { SshWorkspace } from "../../runtime/workspace/SshWorkspace.js";
@@ -5,7 +6,6 @@ import type { CronReminderListResult, CronReminderListInput, CronReminderDismiss
 import { readCronMessageHistory } from "../../cron/runtime/CronMessageHistory.js";
 import { ActiveTimeline } from "../stream/ActiveTimeline.js";
 import { FileInputProgress } from "../stream/FileInputProgress.js";
-import { withRequestContext } from "../../network/requestContext.js";
 import { normalizeSessionModelSelection } from "../dialog/modelCatalog.js";
 import { randomUUID } from "node:crypto";
 import { mkdir, realpath, stat, writeFile } from "node:fs/promises";
@@ -117,8 +117,6 @@ import type {
   SkillsListResult,
 } from "../../extension/skills/types.js";
 import { createVisibleErrorStatusDetail } from "../../status/agentStatus.js";
-import type { TelemetryClient } from "../../telemetry/index.js";
-import type { TelemetryExecutionKind, TelemetryModule } from "../../telemetry/index.js";
 import { DialogGatewayError } from "../dialog/errors.js";
 import { listProjectFiles } from "../dialog/projectFiles.js";
 
@@ -129,6 +127,8 @@ const DEFAULT_REPLACEMENT_TRANSACTION_TIMEOUT_MS = 60_000;
 const DEFAULT_ABORT_TURN_TIMEOUT_MS = 30_000;
 
 export type InProcessGatewayOptions = {
+  permissionEnv?: NodeJS.ProcessEnv;
+  defaultPermissionMode?: import("../../permission/index.js").PermissionMode;
   resolveRemoteWorkspace?: (projectKey: string) => SshWorkspace | undefined;
   manageCheckpoints?: (input: import("../../session/checkpoints/WorkspaceCheckpoints.js").CheckpointRequest) => Promise<unknown>;
   /** Absolute command used by the model to install bundled FunASR assets. */
@@ -180,6 +180,7 @@ export type InProcessGatewayOptions = {
    */
   reloadConfig?: () => Promise<ReloadConfigResult>;
   getPythonRuntimeStatus?: (input?: import('../../runtime/pythonRuntime.js').PythonRuntimeStatusInput) => Promise<import('../../runtime/pythonRuntime.js').PythonRuntimeStatus>;
+  permissionTools?: (projectKey?: string) => Omit<import("../protocol/types.js").PermissionCatalog, "suggestions">;
   getGitRuntimeStatus?: () => Promise<import('../../runtime/gitRuntime.js').GitRuntimeStatus>;
   prepareWeixinLogin?: () => Promise<PrepareWeixinLoginResult>;
   /**
@@ -227,7 +228,6 @@ export type InProcessGatewayOptions = {
     projectKey?: string;
     runId: string;
   }) => void;
-  telemetry?: TelemetryClient;
 };
 
 const ACTIVE_TURN_EVENT_LIMIT = 500;
@@ -276,6 +276,7 @@ export class InProcessGateway implements Gateway {
    * Web confirmation register here while the host UI shows the banner.
    */
   private readonly permissionBus = new GatewayPermissionBus();
+  readonly permissionHistory = new PermissionHistory();
   private readonly sessionPermissionGrants = new Map<string, PermissionRule[]>();
   /** Execution owns the reservation until it drains, independently of readers. */
   private readonly turnCompletions = new Map<string, Promise<void>>();
@@ -498,7 +499,6 @@ export class InProcessGateway implements Gateway {
       return recorded;
     };
 
-    const telemetryContext = resolveSubmitTurnTelemetry(input);
     let timeoutHandle: NodeJS.Timeout | undefined;
     let timedOut = false;
 
@@ -543,13 +543,7 @@ export class InProcessGateway implements Gateway {
 
     // Background pump: agent events → queue.
     const fileInputProgress = new FileInputProgress(runId);
-    const pump = turnTiming.run({ start: timingStart, stages: timingStages, runId, sessionKey: input.sessionKey }, () => withRequestContext({
-      ...input.requestContext,
-      sessionId: input.sessionKey,
-      turnId: runId,
-      projectPath: input.projectKey,
-      purpose: "conversation",
-    }, async () => {
+    const pump = turnTiming.run({ start: timingStart, stages: timingStages, runId, sessionKey: input.sessionKey }, async () => {
       try {
         if (!input.sessionKey.startsWith("cron:") && input.workspaceCwd && this.options.setSessionCwd) this.options.setSessionCwd(input.sessionKey, input.workspaceCwd);
         if (input.timeoutMs !== undefined && Number.isFinite(input.timeoutMs) && input.timeoutMs > 0) {
@@ -610,29 +604,18 @@ export class InProcessGateway implements Gateway {
         runningSession = session;
         markTiming("sessionMs");
         if (cancelled) return;
-        const permissionSettings = readPermissionSettings();
+        const permissionSettings = readPermissionSettings(this.options.permissionEnv);
         const inputMode = normalizeGatewayModeForLegacyInput((input as { mode?: unknown }).mode);
         const runMode = normalizeGatewayRunMode((input as { runMode?: unknown }).runMode)
           ?? (inputMode === "plan" ? "plan" : "agent");
-        const permissionMode = inputMode ?? (permissionSettings.skipPermissions ? "bypassPermissions" : undefined);
+        const interactive = input.channelKey === "web" && !taskExecution && input.canPrompt !== false;
+        const permissionMode = inputMode ?? (interactive
+          ? this.options.defaultPermissionMode ?? permissionSettings.mode
+          : permissionSettings.skipPermissions ? "bypassPermissions" : undefined);
         const basePermissionMode = normalizeGatewayModeForLegacyInput((input as { basePermissionMode?: unknown }).basePermissionMode);
         const allowPlanModeTools = input.allowPlanModeTools ?? inputMode === "plan";
-        const persistedRules = permissionSettingsToRuleSet(permissionSettings);
+        const persistedRules = permissionSettingsToRuleSet(permissionSettings, input.projectKey);
         const sessionAllowRules = this.sessionPermissionGrants.get(input.sessionKey) ?? [];
-        this.options.telemetry?.trackFeatureLoopStage({
-          module: "session",
-          ownerModule: telemetryContext.ownerModule,
-          executionKind: telemetryContext.executionKind,
-          phase: telemetryContext.phase,
-          loopStage: "loop_start",
-          outcome: "success",
-          sessionId: input.sessionKey,
-          metadata: {
-            runId,
-            channelKey: input.channelKey,
-            permissionMode: permissionMode ?? "default",
-          },
-        });
         // Promote a text-only turn to blocks when the host channel attached
         // files/images. UI uploads come through this path; resolving them here
         // keeps attachment semantics in the gateway for every client.
@@ -694,6 +677,7 @@ export class InProcessGateway implements Gateway {
             basePermissionMode,
             allowPlanModeTools,
             canPrompt: input.canPrompt,
+            ...(interactive ? { interactiveRequest: input.message } : {}),
             allowedReadFiles,
             permissionRules: {
               ...persistedRules,
@@ -719,15 +703,6 @@ export class InProcessGateway implements Gateway {
           if (this.turnCompletions.get(input.sessionKey) !== turnDone) {
             break;
           }
-          emitSessionTelemetry(this.options.telemetry, event, {
-            sessionId: input.sessionKey,
-            runId,
-            channelKey: input.channelKey,
-            permissionMode: permissionMode ?? "default",
-            ownerModule: telemetryContext.ownerModule,
-            executionKind: telemetryContext.executionKind,
-            phase: telemetryContext.phase,
-          });
           if (event.type === "input_accepted") {
             await this.commitAcceptedTurnReplacement(input.sessionKey, runId);
             markTiming("acceptanceMs");
@@ -742,6 +717,10 @@ export class InProcessGateway implements Gateway {
             if (timingStages.firstOutputMs >= 200) console.info("[gateway:turn-timing]", JSON.stringify({
               runId, phase: "first_output", dispatchMs: timingStages.dispatchMs, firstOutputMs: timingStages.firstOutputMs,
             }));
+          }
+          if (interactive && !remote && input.projectKey && event.type === "tool_result"
+              && event.result.type === "success" && event.result.toolName === "web_fetch") {
+            this.permissionHistory.recordFetch(input.projectKey, event.result.data);
           }
           if (event.type === "turn_completed") completedEventAt = performance.now();
           if (event.type === "model_event" && event.event.type === "request_started") actualRequestModel = event.event.model;
@@ -781,19 +760,6 @@ export class InProcessGateway implements Gateway {
           }
         }
       } catch (error) {
-        this.options.telemetry?.trackError(error, {
-          module: "session",
-          ownerModule: telemetryContext.ownerModule,
-          executionKind: telemetryContext.executionKind,
-          phase: telemetryContext.phase,
-          loopStage: "loop_end",
-          errorCategory: "loop_error",
-          sessionId: input.sessionKey,
-          metadata: {
-            runId,
-            channelKey: input.channelKey,
-          },
-        });
         if (!cancelled && this.turnCompletions.get(input.sessionKey) === turnDone) {
           const message = error instanceof Error ? error.message : String(error);
           await emitGatewayFailureStatus(createGatewayFailureStatus({
@@ -828,7 +794,7 @@ export class InProcessGateway implements Gateway {
         }
         try { await finish(); } finally { queue.close(); }
       }
-    }));
+    });
 
     try {
       for await (const event of queue) {
@@ -881,6 +847,7 @@ export class InProcessGateway implements Gateway {
       turnId: input.runId,
       itemId: input.itemId,
       message,
+      interactiveRequest: input.message,
       allowedReadFiles,
     });
   }
@@ -1127,6 +1094,7 @@ export class InProcessGateway implements Gateway {
       requestId: input.requestId,
       decision: input.decision,
       remember: input.remember,
+      saveRules: input.saveRules,
       reason: input.reason,
     });
     return { delivered: true };
@@ -1427,6 +1395,11 @@ export class InProcessGateway implements Gateway {
     return this.options.getPythonRuntimeStatus?.(input) ?? { enabled: true, state: 'unavailable', reason: 'not-installed' };
   }
 
+  async getPermissionCatalog(projectKey?: string) {
+    if (!this.options.permissionTools) throw new Error("Permission catalog unavailable");
+    return { ...this.options.permissionTools(projectKey), suggestions: this.permissionHistory.suggestions(projectKey) };
+  }
+
   async getGitRuntimeStatus(): Promise<import('../../runtime/gitRuntime.js').GitRuntimeStatus> {
     return this.options.getGitRuntimeStatus?.() ?? { state: 'unavailable', source: 'system' };
   }
@@ -1595,32 +1568,6 @@ function withGatewayRunId(event: GatewayEvent, runId: string): GatewayEvent {
   return { ...event, runId };
 }
 
-function resolveSubmitTurnTelemetry(input: GatewaySubmitTurnInput): {
-  ownerModule: TelemetryModule;
-  executionKind: TelemetryExecutionKind;
-  phase?: string;
-} {
-  if (input.telemetry?.ownerModule && input.telemetry.executionKind) {
-    return {
-      ownerModule: input.telemetry.ownerModule,
-      executionKind: input.telemetry.executionKind,
-      phase: input.telemetry.phase,
-    };
-  }
-  if (String(input.channelKey).startsWith("always-on/")) {
-    return {
-      ownerModule: "always_on",
-      executionKind: "always_on",
-      phase: String(input.channelKey).slice("always-on/".length) || input.telemetry?.phase,
-    };
-  }
-  return {
-    ownerModule: input.telemetry?.ownerModule ?? "session",
-    executionKind: input.telemetry?.executionKind ?? "user_session",
-    phase: input.telemetry?.phase,
-  };
-}
-
 function createGatewayFailureStatus(args: {
   event: string;
   code: string;
@@ -1647,7 +1594,7 @@ export function normalizeGatewayModeForLegacyInput(value: unknown): GatewaySubmi
   if (value === undefined || value === null || value === "") {
     return undefined;
   }
-  if (value === "default" || value === "plan" || value === "bypassPermissions") {
+  if (value === "default" || value === "autoReview" || value === "plan" || value === "bypassPermissions") {
     return value;
   }
   return undefined;
@@ -1656,12 +1603,12 @@ export function normalizeGatewayModeForLegacyInput(value: unknown): GatewaySubmi
 function validateGatewayPermissionModes(input: GatewaySubmitTurnInput): string | undefined {
   const mode = (input as { mode?: unknown }).mode;
   if (mode !== undefined && mode !== null && mode !== ""
-    && mode !== "default" && mode !== "plan" && mode !== "bypassPermissions") {
+    && mode !== "default" && mode !== "autoReview" && mode !== "plan" && mode !== "bypassPermissions") {
     return `Invalid mode: ${String(mode)}.`;
   }
   const baseMode = (input as { basePermissionMode?: unknown }).basePermissionMode;
   if (baseMode !== undefined && baseMode !== null && baseMode !== ""
-    && baseMode !== "default" && baseMode !== "bypassPermissions") {
+    && baseMode !== "default" && baseMode !== "autoReview" && baseMode !== "bypassPermissions") {
     return `Invalid basePermissionMode: ${String(baseMode)}.`;
   }
   return undefined;
@@ -1684,352 +1631,6 @@ export function normalizeGatewayRunMode(value: unknown): GatewaySubmitTurnInput[
     return value;
   }
   return "agent";
-}
-
-function emitSessionTelemetry(
-  telemetry: TelemetryClient | undefined,
-  event: AgentEvent,
-  context: {
-    sessionId: string;
-    runId: string;
-    channelKey: string;
-    permissionMode: string;
-    ownerModule: TelemetryModule;
-    executionKind: TelemetryExecutionKind;
-    phase?: string;
-  },
-): void {
-  if (!telemetry) return;
-  switch (event.type) {
-    case "model_request_started":
-      return;
-    case "model_event":
-      if (event.event.type === "request_started") {
-        telemetry.trackFeatureLoopStage({
-          module: "session",
-          ownerModule: context.ownerModule,
-          executionKind: context.executionKind,
-          phase: context.phase,
-          loopStage: "model_request",
-          outcome: "success",
-          sessionId: context.sessionId,
-          metadata: {
-            runId: context.runId,
-            provider: event.event.provider,
-            model: event.event.model,
-            ...(event.event.providerBaseUrl
-              ? { providerBaseUrl: event.event.providerBaseUrl }
-              : {}),
-            permissionMode: context.permissionMode,
-            channelKey: context.channelKey,
-          },
-        });
-        return;
-      }
-      if (event.event.type === "message_end") {
-        telemetry.trackFeatureLoopStage({
-          module: "session",
-          ownerModule: context.ownerModule,
-          executionKind: context.executionKind,
-          phase: context.phase,
-          loopStage: "model_response",
-          outcome: "success",
-          sessionId: context.sessionId,
-          metadata: { runId: context.runId },
-        });
-      }
-      if (event.event.type === "error") {
-        telemetry.trackError(event.event.error, {
-          module: "session",
-          ownerModule: context.ownerModule,
-          executionKind: context.executionKind,
-          phase: context.phase,
-          loopStage: "model_request",
-          errorCategory: "model_request_error",
-          sessionId: context.sessionId,
-          code: event.event.error.code,
-          metadata: {
-            runId: context.runId,
-            provider: event.event.error.provider,
-          },
-        });
-      }
-      return;
-    case "tool_calls_detected":
-      telemetry.trackFeatureLoopStage({
-        module: "session",
-        ownerModule: context.ownerModule,
-        executionKind: context.executionKind,
-        phase: context.phase,
-        loopStage: "tool_prepare",
-        outcome: "success",
-        sessionId: context.sessionId,
-        metadata: {
-          runId: context.runId,
-          toolCount: event.calls.length,
-          toolNames: event.calls.map((call) => call.name),
-        },
-      });
-      return;
-    case "pre_tool_execute":
-      telemetry.trackFeatureLoopStage({
-        module: "session",
-        ownerModule: context.ownerModule,
-        executionKind: context.executionKind,
-        phase: context.phase,
-        loopStage: "tool_call",
-        outcome: "success",
-        sessionId: context.sessionId,
-        metadata: {
-          runId: context.runId,
-          toolName: event.toolName,
-          toolCallId: event.toolCallId,
-        },
-      });
-      return;
-    case "post_tool_execute":
-      telemetry.trackFeatureLoopStage({
-        module: "session",
-        ownerModule: context.ownerModule,
-        executionKind: context.executionKind,
-        phase: context.phase,
-        loopStage: "tool_call",
-        outcome: event.success ? "success" : "failed",
-        errorCategory: event.success ? undefined : "tool_runtime_error",
-        sessionId: context.sessionId,
-        metadata: {
-          runId: context.runId,
-          toolName: event.toolName,
-          toolCallId: event.toolCallId,
-          success: event.success,
-        },
-      });
-      return;
-    case "tool_result":
-      if (event.result.type === "error") {
-        const code = event.result.error.code;
-        telemetry.trackError(event.result.error.message, {
-          module: "session",
-          ownerModule: context.ownerModule,
-          executionKind: context.executionKind,
-          phase: context.phase,
-          loopStage: "tool_call",
-          errorCategory: inferToolErrorCategory(code),
-          sessionId: context.sessionId,
-          code,
-          toolName: event.result.toolName,
-          metadata: {
-            runId: context.runId,
-            toolName: event.result.toolName,
-            toolCallId: event.result.toolCallId,
-          },
-        });
-      }
-      return;
-    case "permission_requested":
-      telemetry.trackFeatureLoopStage({
-        module: "session",
-        ownerModule: context.ownerModule,
-        executionKind: context.executionKind,
-        phase: context.phase,
-        loopStage: "permission_check",
-        outcome: "success",
-        sessionId: context.sessionId,
-        metadata: {
-          runId: context.runId,
-          toolName: event.toolName,
-          toolCallId: event.toolCallId,
-        },
-      });
-      return;
-    case "permission_denied":
-      telemetry.trackError(event.reason, {
-        module: "session",
-        ownerModule: context.ownerModule,
-        executionKind: context.executionKind,
-        phase: context.phase,
-        loopStage: "permission_check",
-        errorCategory: "permission_error",
-        sessionId: context.sessionId,
-        code: "permission_denied",
-        toolName: event.toolName,
-        metadata: {
-          runId: context.runId,
-          toolName: event.toolName,
-        },
-      });
-      return;
-    case "turn_completed":
-      telemetry.trackFeatureLoopStage({
-        module: "session",
-        ownerModule: context.ownerModule,
-        executionKind: context.executionKind,
-        phase: context.phase,
-        loopStage: "loop_end",
-        outcome: "success",
-        sessionId: context.sessionId,
-        metadata: {
-          runId: context.runId,
-          stopReason: event.result.stopReason,
-          turns: event.result.turns,
-        },
-      });
-      return;
-    case "turn_failed":
-      telemetry.trackError(event.error, {
-        module: "session",
-        ownerModule: context.ownerModule,
-        executionKind: context.executionKind,
-        phase: context.phase,
-        loopStage: "loop_end",
-        errorCategory: "loop_error",
-        sessionId: context.sessionId,
-        code: event.error.code,
-        metadata: {
-          runId: context.runId,
-        },
-      });
-      return;
-    case "session_aborted":
-      telemetry.trackFeatureLoopStage({
-        module: "session",
-        ownerModule: context.ownerModule,
-        executionKind: context.executionKind,
-        phase: context.phase,
-        loopStage: "loop_end",
-        outcome: "aborted",
-        sessionId: context.sessionId,
-        metadata: {
-          runId: context.runId,
-          reason: event.reason,
-        },
-      });
-      return;
-    case "subagent_model_event":
-      if (event.event.type === "request_started") {
-        telemetry.trackFeatureLoopStage({
-          module: "session",
-          ownerModule: context.ownerModule,
-          executionKind: "subagent",
-          phase: context.phase,
-          loopStage: "model_request",
-          outcome: "success",
-          sessionId: context.sessionId,
-          metadata: {
-            runId: context.runId,
-            provider: event.event.provider,
-            model: event.event.model,
-            ...(event.event.providerBaseUrl ? { providerBaseUrl: event.event.providerBaseUrl } : {}),
-            subagentId: event.subagentId,
-            subagentType: event.subagentType,
-          },
-        });
-      }
-      if (event.event.type === "message_end") {
-        telemetry.trackFeatureLoopStage({
-          module: "session",
-          ownerModule: context.ownerModule,
-          executionKind: "subagent",
-          phase: context.phase,
-          loopStage: "model_response",
-          outcome: "success",
-          sessionId: context.sessionId,
-          metadata: {
-            runId: context.runId,
-            subagentId: event.subagentId,
-            subagentType: event.subagentType,
-          },
-        });
-      }
-      if (event.event.type === "error") {
-        telemetry.trackError(event.event.error, {
-          module: "session",
-          ownerModule: context.ownerModule,
-          executionKind: "subagent",
-          phase: context.phase,
-          loopStage: "model_request",
-          errorCategory: "model_request_error",
-          sessionId: context.sessionId,
-          code: event.event.error.code,
-          metadata: {
-            runId: context.runId,
-            provider: event.event.error.provider,
-            subagentId: event.subagentId,
-            subagentType: event.subagentType,
-          },
-        });
-      }
-      return;
-    case "subagent_tool_calls_detected":
-      telemetry.trackFeatureLoopStage({
-        module: "session",
-        ownerModule: context.ownerModule,
-        executionKind: "subagent",
-        phase: context.phase,
-        loopStage: "tool_prepare",
-        outcome: "success",
-        sessionId: context.sessionId,
-        metadata: {
-          runId: context.runId,
-          subagentId: event.subagentId,
-          subagentType: event.subagentType,
-          toolCount: event.calls.length,
-          toolNames: event.calls.map((call) => call.name),
-        },
-      });
-      return;
-    case "subagent_tool_result":
-      if (event.result.type === "error") {
-        telemetry.trackError(event.result.error.message, {
-          module: "session",
-          ownerModule: context.ownerModule,
-          executionKind: "subagent",
-          phase: context.phase,
-          loopStage: "tool_call",
-          errorCategory: inferToolErrorCategory(event.result.error.code),
-          sessionId: context.sessionId,
-          code: event.result.error.code,
-          toolName: event.result.toolName,
-          metadata: {
-            runId: context.runId,
-            subagentId: event.subagentId,
-            subagentType: event.subagentType,
-            toolName: event.result.toolName,
-            toolCallId: event.result.toolCallId,
-          },
-        });
-        return;
-      }
-      telemetry.trackFeatureLoopStage({
-        module: "session",
-        ownerModule: context.ownerModule,
-        executionKind: "subagent",
-        phase: context.phase,
-        loopStage: "tool_call",
-        outcome: "success",
-        sessionId: context.sessionId,
-        metadata: {
-          runId: context.runId,
-          subagentId: event.subagentId,
-          subagentType: event.subagentType,
-          toolName: event.result.toolName,
-          toolCallId: event.result.toolCallId,
-        },
-      });
-      return;
-    default:
-      return;
-  }
-}
-
-function inferToolErrorCategory(code: string | undefined):
-  | "tool_param_error"
-  | "tool_runtime_error"
-  | "tool_result_parse_error" {
-  if (!code) return "tool_runtime_error";
-  if (/(invalid|argument|param|schema)/i.test(code)) return "tool_param_error";
-  if (/(parse|json|decode|format)/i.test(code)) return "tool_result_parse_error";
-  return "tool_runtime_error";
 }
 
 export function mapAgentEvent(event: AgentEvent, runId: string): GatewayEvent[] {
@@ -2117,6 +1718,7 @@ function mapAgentEventForTurn(event: AgentEvent, runId: string): GatewayEvent[] 
       return [
         {
           type: "tool_call_finished",
+          ...(event.result.type === "success" && event.result.approvalReview?.reason === "approved" ? { autoApproved: true } : {}),
           toolCallId: event.result.toolCallId,
           ok: event.result.type === "success",
           resultPreview,

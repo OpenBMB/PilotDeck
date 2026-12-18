@@ -213,12 +213,28 @@ test('multi-select answers survive history refresh in a compact full-width quest
     window.streamFixture.beginTurn(); window.streamFixture.askQuestions(questions, 'Final selected route.');
   }, questions);
   const panel = page.locator('[data-question-panel]');
+  const counter = panel.getByRole('button', { name: /[12] \/ 2/ });
+  await counter.click();
+  await expect(counter).toHaveText('2 / 2');
+  await expect(panel.getByRole('button', { name: /Submit/ })).toBeDisabled();
+  await page.keyboard.press('Enter');
+  await expect(counter).toHaveText('1 / 2');
+  await page.keyboard.press('0');
+  await expect(panel.getByRole('textbox')).toBeFocused();
+  await panel.getByRole('button', { name: /Other/ }).click();
   const option = label => panel.getByRole('button', { name: new RegExp(` ${label}$`) });
   await option('A, B').click(); await option('C').click(); await option('D').click(); await option('C').click();
   expect(await option('A, B').evaluate(node => node.getBoundingClientRect().height)).toBeLessThanOrEqual(40);
   await panel.getByRole('button', { name: /Other/ }).click();
   await panel.getByRole('textbox').fill('Custom, answer');
   await panel.getByRole('button', { name: /Next/ }).click(); await option('Summary').click();
+  await counter.click();
+  await expect(panel.getByRole('textbox')).toHaveValue('Custom, answer');
+  await page.keyboard.press('Enter');
+  await expect(counter).toHaveText('2 / 2');
+  await page.keyboard.press('Enter');
+  await expect(counter).toHaveText('1 / 2');
+  await counter.click();
   await panel.getByRole('button', { name: /Back/ }).click();
   await expect(option('A, B')).toHaveAttribute('aria-pressed', 'true');
   await expect(option('D')).toHaveAttribute('aria-pressed', 'true');
@@ -448,4 +464,113 @@ test('model-call gaps show one spinning status between tools and real output', a
   await expect(status).toHaveCount(0);
   await page.evaluate(() => window.streamFixture.complete(5000));
   await expect(status).toHaveCount(0);
+});
+
+test('decision card previews the batch and keeps its controls reachable on narrow screens', async ({ page }) => {
+  await page.goto('/e2e/fixtures/streaming-scroll.html?history=0');
+  await page.evaluate(async () => {
+    window.streamFixture.setAppearance('default');
+    await window.streamFixture.setLanguage('zh-CN');
+    window.streamFixture.showRequests(['beijing', 'shanghai'].map(city => ({
+      requestId: city, toolName: 'bash', context: { proposedRules: ['bash:curl:*'] }, input: { command: 'curl https://example.com/' + city },
+    })));
+  });
+  const panel = page.getByRole('region', { name: /允许执行这 2 条命令/ });
+  await expect(panel.getByText('curl https://example.com/beijing')).toBeVisible();
+  await expect(panel.getByText('curl https://example.com/shanghai')).toBeVisible();
+  await expect(panel.getByRole('checkbox')).toHaveCount(0);
+  await expect(panel.getByRole('button')).toHaveText(['本次全部允许', '始终允许', '全部拒绝']);
+  await expect(panel.getByRole('button', { name: '始终允许' })).toHaveAttribute('title', /bash:curl:/);
+  await panel.screenshot({ path: test.info().outputPath('approval-zh.png') });
+  await page.setViewportSize({ width: 360, height: 560 });
+  await expect(panel.getByRole('button', { name: '始终允许' })).toBeInViewport();
+  await panel.getByRole('button', { name: '全部拒绝' }).click();
+  await expect(panel).toHaveCount(0);
+  await page.evaluate(() => {
+    window.streamFixture.setAppearance('default', true);
+    window.streamFixture.showRequests([{
+      requestId: 'risk', toolName: 'bash', context: { reviewReason: 'risk' },
+      input: { command: 'curl https://example.com/' + 'x'.repeat(1200), description: '查询北京今天的天气' },
+    }]);
+  });
+  const risk = page.getByRole('region', { name: '允许执行这条命令吗？' });
+  await expect(risk.getByRole('button')).toHaveText(['允许一次', '始终允许', '拒绝']);
+  await expect(risk.getByRole('button', { name: '始终允许' })).toBeDisabled();
+  await expect(risk.getByRole('heading', { name: '允许执行这条命令吗？' })).toBeVisible();
+  await expect(risk.getByText('查询北京今天的天气')).toBeVisible();
+  await expect(risk.getByText('详情')).toHaveCount(0);
+  await expect(risk.getByRole('button', { name: '允许一次' })).toBeInViewport();
+  const body = risk.locator('.pd-decision-body');
+  expect(await body.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight > el.clientHeight)).toBe(true);
+  await body.evaluate(el => { el.scrollTop = el.scrollHeight; });
+  await expect(risk.getByRole('button', { name: '拒绝' })).toBeInViewport();
+  await risk.screenshot({ path: test.info().outputPath('risk-zh-dark.png') });
+});
+
+test('decision card fits four described options above the desktop footer and wraps them on mobile', async ({ page }) => {
+  await page.goto('/e2e/fixtures/streaming-scroll.html?history=0');
+  await page.evaluate(async () => {
+    window.streamFixture.setAppearance('default');
+    await window.streamFixture.setLanguage('zh-CN');
+    window.streamFixture.showRequests([{
+      requestId: 'places', toolName: 'AskUserQuestion', input: { questions: [{
+        header: '目的地', question: '周末想去哪些地方？', multiSelect: true,
+        options: ['美术馆', '老街', '咖啡馆', '公园'].map(label => ({
+          label, description: '适合周末散步，沿途有许多值得停下来拍照的地方。',
+        })),
+      }] },
+    }]);
+  });
+  const panel = page.getByRole('region', { name: '周末想去哪些地方？' });
+  const option = panel.getByRole('button', { name: /美术馆/ });
+  const transparent = 'rgba(0, 0, 0, 0)';
+  await expect(option).toHaveCSS('background-color', transparent);
+  await option.hover();
+  await expect(option).not.toHaveCSS('background-color', transparent);
+  await option.click();
+  await page.mouse.move(0, 0);
+  await expect(option).toHaveAttribute('aria-pressed', 'true');
+  await expect(option).not.toHaveCSS('background-color', transparent);
+  await expect(panel.getByRole('button', { name: /老街/ })).toHaveCSS('background-color', transparent);
+  const body = panel.locator('.pd-decision-body');
+  expect(await body.evaluate(el => el.scrollHeight <= el.clientHeight)).toBe(true);
+  const rowHeight = await option.evaluate(el => el.offsetHeight);
+  expect(rowHeight).toBeLessThanOrEqual(40);
+  await panel.screenshot({ path: test.info().outputPath('places.png'), animations: 'disabled' });
+  await page.setViewportSize({ width: 360, height: 560 });
+  expect(await option.evaluate(el => el.offsetHeight)).toBeGreaterThan(rowHeight);
+  expect(await body.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await expect(panel.locator('.pd-decision-button.primary')).toBeInViewport();
+});
+
+test('decision card lets users review a long plan and change their feedback', async ({ page }) => {
+  await page.goto('/e2e/fixtures/streaming-scroll.html?history=0');
+  await page.setViewportSize({ width: 720, height: 720 });
+  await page.evaluate(() => {
+    window.streamFixture.setAppearance('custom');
+    window.streamFixture.showRequests([{
+      requestId: 'plan', toolName: 'ExitPlanModeV2',
+      input: { plan: '# Forecast report\n\n## Steps\n\n1. **Read** the forecast.\n2. Compare the temperatures.\n3. Write the report.\n\n' + 'Additional details.\n\n'.repeat(24) },
+    }]);
+  });
+  const plan = page.getByRole('region', { name: 'Proceed with this plan?' });
+  await expect(plan.getByRole('listitem')).toHaveCount(3);
+  const heading = plan.getByRole('heading', { name: 'Forecast report' });
+  await expect(heading).toHaveCSS('font-size', '14px');
+  await expect(heading).toHaveCSS('font-weight', '500');
+  const section = plan.getByRole('heading', { name: 'Steps' });
+  await expect(section).toHaveCSS('font-size', '13px');
+  await expect(section).toHaveCSS('font-weight', '500');
+  await expect(plan.getByRole('listitem').first()).toHaveCSS('font-weight', '400');
+  await expect(plan.getByText('Read', { exact: true })).toHaveCSS('font-weight', '500');
+  await plan.screenshot({ path: test.info().outputPath('plan.png') });
+  await plan.getByRole('button', { name: 'Suggest changes' }).click();
+  await expect(plan.getByRole('textbox')).toBeFocused();
+  await expect(plan.getByRole('textbox')).toBeInViewport();
+  await plan.getByRole('textbox').fill('Include wind speed');
+  await plan.getByRole('button', { name: 'Cancel' }).click();
+  await plan.getByRole('button', { name: 'Suggest changes' }).click();
+  await expect(plan.getByRole('textbox')).toHaveValue('Include wind speed');
+  await plan.getByRole('button', { name: 'Send feedback' }).click();
+  await expect(plan).toHaveCount(0);
 });

@@ -25,7 +25,7 @@ const original = () => ({
 const pages = [['general','.general-page-content'],['appearance','.appearance-settings'],['models','.model-pool-workspace'],
   ['agent-route','.route-card'],['agent-memory','.general-card'],['agent-resident','.resident-card'],['agent-search','.search-card'],
   ['agent-schedule','.general-card'],['integrations','.integration-gateway-card'],['mcp','.mcp-config-card'],['office','.office-page-content .general-card'],
-  ['privacy','.security-card'],['advanced','.advanced-settings-card'],['about','[data-settings-surface=panel]']];
+  ['privacy','.security-card .security-row'],['advanced','.advanced-settings-card'],['about','[data-settings-surface=panel]']];
 async function exercise(page, platform, resize) {
   let config = original(), revision = 1, conflict = false;
   const errors = [], mutations = [];
@@ -62,7 +62,7 @@ async function exercise(page, platform, resize) {
     else if(p.includes('tasks')) body={tasks:[]};
     else if(p.includes('cron')) body={jobs:[]};
     else if(p.includes('sessions')) body={sessions:[],hasMore:false,total:0};
-    else if(p.includes('permissions')) body={allowedTools:[],askTools:[],disallowedTools:[]};
+    else if(p.includes('permissions')) body={success:true,permissions:{allowedTools:[],askTools:[],disallowedTools:[],skipPermissions:false}};
     await route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
   });
   await page.routeWebSocket('**/ws**', socket=>socket.onMessage(()=>{}));

@@ -13,16 +13,6 @@ export type CronActiveRun = {
   stopRequested: boolean;
 };
 
-export type CronPhaseEventCallback = (event: {
-  phase: "cron_started" | "cron_completed" | "cron_failed";
-  runId: string;
-  taskId: string;
-  projectKey?: string;
-  timestamp: string;
-  title?: string;
-  error?: { code: string; message: string };
-}) => void;
-
 export type CronTurnEventHandler = (sessionKey: string, channelKey: string, event: GatewayEvent) => void;
 
 export type CronFireDependencies = {
@@ -40,7 +30,6 @@ export type CronFireDependencies = {
   logger?: {
     warn: (message: string, data?: Record<string, unknown>) => void;
   };
-  onPhaseEvent?: CronPhaseEventCallback;
   prepareRun?: (task: CronTask, runId: string, sessionKey: string) => Promise<string | undefined>;
   releaseRun?: (task: CronTask, sessionKey: string) => Promise<void>;
   onFinished?: () => void;
@@ -95,7 +84,6 @@ export class CronFire {
       if (executionStarted) return;
       executionStarted = true;
       await this.deps.store.appendRun(record());
-      this.phase(task, runId, "cron_started", startedAt.toISOString());
       try { if (showInput) this.deps.onTurnEvent?.(sessionKey, "cron", { type: "agent_status", event: "cron_input", runId,
         detail: { message: task.message, projectKey: task.projectKey, taskId: task.taskId, trigger, scheduledAt: snapshot.nextRunAt } }); }
       catch (caught) { this.warn("cron turn event delivery failed", caught, task.taskId, runId); }
@@ -214,7 +202,6 @@ export class CronFire {
             output: output.trim().slice(-100_000), artifacts, error, deliveryStatus: "pending" };
           // Persist execution before delivery; an unavailable channel must not erase a result.
           await this.deps.store.appendRun(terminal).catch((caught) => this.warn("cron run terminal record write failed", caught, task.taskId, runId));
-          this.phase(task, runId, outcome === "completed" ? "cron_completed" : "cron_failed", finishedAt.toISOString(), error);
           terminal = await this.deliverResult(task, terminal);
           await this.deps.store.appendRun(terminal).catch((caught) => this.warn("cron delivery record write failed", caught, task.taskId, runId));
           await this.finishTask(task, snapshot, terminal, trigger).catch((caught) => this.warn("cron task post-run update failed", caught, task.taskId, runId));
@@ -292,12 +279,6 @@ export class CronFire {
         nextRunAt, lastRun: run, statusDetail: run.error?.message,
         revision: (current.revision ?? 0) + 1, updatedAt: run.finishedAt! };
     });
-  }
-
-  private phase(task: CronTask, runId: string, phase: "cron_started" | "cron_completed" | "cron_failed", timestamp: string, error?: CronRunRecord["error"]): void {
-    try {
-      this.deps.onPhaseEvent?.({ phase, runId, taskId: task.taskId, projectKey: task.projectKey, timestamp, title: task.name ?? task.message.slice(0, 120), error });
-    } catch (caught) { this.warn("cron phase notification failed", caught, task.taskId, runId); }
   }
 
   private warn(message: string, error: unknown, taskId: string, runId: string): void {

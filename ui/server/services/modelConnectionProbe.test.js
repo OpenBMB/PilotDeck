@@ -40,6 +40,7 @@ describe('model connection probe request formats', () => {
     it(`uses the ${protocol} image request shape`, async () => {
       let requestBody;
       vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
+        expect([...new Headers(options.headers).keys()].filter(name => name.startsWith('x-pilotdeck-'))).toEqual([]);
         requestBody = JSON.parse(options.body);
         return { ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify(response) };
       }));

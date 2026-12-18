@@ -32,7 +32,6 @@ model:
 runtime: { python: { enabled: false } }
 extension:
   builtinPluginsEnabled: { windows-skills: false, browser-use: false, funasr: false }
-telemetry: { enabled: false }
 `);
   let action: TerminalInput = { command: `"${process.execPath}" "${script}"` };
   const local = createLocalGateway({ pilotHome: home, projectRoot: home, builtinSkillsRoot: join(home, "skills"),

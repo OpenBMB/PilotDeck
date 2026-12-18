@@ -5,7 +5,7 @@ import { WEB_SEARCH_ENDPOINTS, isWebSearchProvider, isSerpApiEngine } from "../.
 import { getWebSearchProviderConfig, migrateWebSearchProviderConfigs, resolveWebSearchConfig } from "../../../src/pilot/config/webSearchConfig.js";
 import { additionalSearchRequest, additionalSearchResults, isAdditionalSearchProvider, redactSearchError } from "../../../src/tool/builtin/additionalWebSearch.js";
 import express from 'express';
-import { mergeRequestHeaders, requestContextHeaders } from '../../../src/network/requestContext.js';
+import { providerHeaders } from '../../../src/network/httpHeaders.js';
 import { createConnectionTestTasks } from '../services/connectionTestTasks.js';
 import fsPromises from 'fs/promises';
 import path from 'path';
@@ -71,6 +71,17 @@ async function notifyGatewayConfigReload() {
 }
 
 const router = express.Router();
+
+router.get('/permission-catalog', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const gateway = await getPilotDeckGateway();
+    const project = typeof req.query.projectKey === 'string' ? req.query.projectKey : undefined;
+    res.json(await gateway.getPermissionCatalog(project));
+  } catch {
+    res.status(503).json({ error: 'Permission catalog unavailable' });
+  }
+});
 
 router.get('/python-runtime', async (_req, res) => {
   try {
@@ -703,7 +714,7 @@ function isNetworkTimeout(error) {
 async function fetchWithEndpointFallback(urls, options, isExpectedOkBody = null) {
   let lastResult = null;
   for (const url of urls) {
-    const response = await networkFetch(url, { ...options, headers: mergeRequestHeaders(requestContextHeaders({ purpose: 'model-discovery' }), options.headers) }, {
+    const response = await networkFetch(url, { ...options, headers: providerHeaders(options.headers) }, {
       signal: options?.signal,
       fetchImpl: fetch,
       retry: {

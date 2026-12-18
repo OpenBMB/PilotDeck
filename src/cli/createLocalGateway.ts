@@ -95,6 +95,7 @@ import type { PilotAgentModelSelection, PilotConfigSnapshot } from "../pilot/con
 import { DEFAULT_JUDGE_TIMEOUT_MS, DEFAULT_ALLOWED_TOOLS, DEFAULT_TRIGGER_TIERS, type RouterConfig } from "../router/config/schema.js";
 import { createAgentProjectSessionStorage, listProjectSessions, readTranscript, replayTranscriptEntries, resumeAgentSession } from "../session/index.js";
 import { sanitizeSessionIdForPath } from "../session/storage/ProjectSessionStorage.js";
+import { createApprovalReviewer } from "../permission/review/ApprovalReviewer.js";
 import { createSessionTitleGenerator } from "../session/title/SessionTitleGenerator.js";
 import { readWebSessionMessages, readSubagentWebMessages } from "../web/server/readSessionMessages.js";
 import { forkWebSession } from "../web/server/forkSession.js";
@@ -106,6 +107,7 @@ import {
 import { createRegisteredWebProjectResolver, describeWebProject, listRegisteredWebProjects, listWebProjects } from "../web/server/listProjects.js";
 import { BackgroundTaskRuntime, type BackgroundTaskCompletionEvent } from "../task/runtime/BackgroundTaskRuntime.js";
 import { PersistentTerminalRuntime } from "../runtime/terminal/PersistentTerminalRuntime.js";
+import { listSubagentDefinitionIds } from "../agent/sub/builtinSubagentTypes.js";
 import { createTerminalTool } from "../tool/builtin/terminal.js";
 import { createBuiltinRegistry, createPlanFileManager, filterAvailableTools } from "../tool/index.js";
 import type {
@@ -123,7 +125,6 @@ import { SkillManager, migrateLegacyBundledSkillCopies } from "../extension/skil
 import { getPilotDeckInstallCommand, patchProjectScopedMcpSpec } from "../mcp/runtime/projectMcpSpec.js";
 import { createMcpToolCatalogRefresher } from "../mcp/runtime/McpToolRegistryBinding.js";
 import { ExtensionWatchManager, type ExtensionWatchEvent } from "./ExtensionWatchManager.js";
-import { createTelemetryCollector, type TelemetryClient } from "../telemetry/index.js";
 import { UploadStore } from "../gateway/dialog/UploadStore.js";
 import { DialogGatewayError } from "../gateway/dialog/errors.js";
 import { listModelCatalog, normalizeSessionModelSelection, restoreSessionModelSelection, validateExplicitModelSelection, validateModelSelection } from "../gateway/dialog/modelCatalog.js";
@@ -170,7 +171,6 @@ export type CreateLocalGatewayOptions = {
    * benchmark / headless runs where no interactive user is present.
    */
   autoElicitation?: boolean;
-  telemetry?: TelemetryClient;
 };
 
 export type SubsystemUpdate = {
@@ -256,8 +256,6 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     console.warn(`[pilotdeck] Could not migrate legacy skill '${failure.slug}': ${failure.message}`);
   }
   const now = () => new Date();
-  const telemetry = options.telemetry ?? createTelemetryCollector({ env, pilotHome });
-  const ownsTelemetry = !options.telemetry;
   let registry!: ProjectRuntimeRegistry;
   let router: SessionRouter | undefined;
   const extensionWatchManager = new ExtensionWatchManager({
@@ -287,7 +285,6 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     additionalWorkingDirectories: options.additionalWorkingDirectories,
     modelFactory: options.__testModelFactory,
     autoElicitation: options.autoElicitation,
-    telemetry,
     onProjectActivated: (activeProjectRoot) => extensionWatchManager.watchProject(activeProjectRoot),
   });
   const defaultRuntime = registry.resolve();
@@ -411,12 +408,13 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     };
   };
   const gateway = new InProcessGateway(router, {
+    permissionEnv: env,
+    defaultPermissionMode: options.permissionMode,
     resolveRemoteWorkspace: key => remoteWorkspaceFor(key, pilotHome),
     activeBackgroundTaskCount: () => registry.activeBackgroundTaskCount(),
     funasrInstallCommand: getPilotDeckInstallCommand(),
     now,
     serverInfo: { mode: "in_process", projectKey: projectRoot },
-    telemetry,
     toolResultsDir: resolve(tmpdir(), "pilotdeck-tool-output", process.pid.toString()),
     cron: options.cron,
     skillManager,
@@ -661,6 +659,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       }
       return { reloaded: true, changedPaths };
     },
+    permissionTools: key => registry.permissionTools(key),
     getGitRuntimeStatus: () => getGitRuntimeStatus({ env }),
     async getPythonRuntimeStatus(input) {
       if (input?.initialize === false) return registry.inspectPython(configStore.getSnapshot().config.runtime?.python.enabled ?? true);
@@ -749,9 +748,6 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       stopConfigWatching();
       stopExtensionWatching();
       if (managedMcpPath) unwatchFile(managedMcpPath, refreshManagedMcp);
-      if (ownsTelemetry) {
-        void telemetry.shutdown();
-      }
     },
     bindServer: (server) => { boundServer = server; },
     isProjectBusy: (projectKey: string) => router!.hasActiveUserTurn(projectKey),
@@ -796,7 +792,6 @@ type ProjectRuntimeRegistryOptions = {
   /** @internal Test hook from `CreateLocalGatewayOptions.__testModelFactory`. */
   modelFactory?: (snapshot: PilotConfigSnapshot) => ModelRuntime;
   autoElicitation?: boolean;
-  telemetry: TelemetryClient;
   onProjectActivated?: (projectRoot: string) => void;
 };
 
@@ -828,6 +823,7 @@ type ProjectRuntime = {
    * Only contains non-`perSession` servers (shared across sessions).
    */
   mcpRuntime?: McpRuntime;
+  permissionSessions?: Set<{ tools: ToolRegistry; mcp?: McpRuntime }>;
   /** Tracks the in-flight `ensureMcpReady` promise so concurrent sessions share it. */
   mcpReady?: Promise<void>;
   /**
@@ -841,6 +837,10 @@ type ProjectRuntime = {
 
 // Both shared and per-session discovery run concurrently at request boundaries.
 const MCP_CATALOG_WAIT_MS = 750;
+function visibleMcpTool(name: string) {
+  return !/^mcp__pilotdeck-computer-use__(check_for_update|install_extension|install_ffmpeg|set_config|get_config|replay_trajectory)$/.test(name);
+}
+
 function createGatewayMcp(servers: McpRuntime["servers"], runtime: ProjectRuntime): McpRuntime {
   return new McpRuntime(servers, {
     catalogWaitMs: MCP_CATALOG_WAIT_MS,
@@ -922,6 +922,34 @@ class ProjectRuntimeRegistry {
 
   setGateway(gateway: InProcessGateway): void {
     this.gateway = gateway;
+  }
+
+  // Only inspect initialized runtimes. A settings request must never activate
+  // an arbitrary path, start a new MCP server or execute an extension.
+  permissionTools(projectKey?: string) {
+    const selected = projectKey ? this.runtimes.get(resolve(projectKey)) : undefined;
+    const runtimes = selected ? [selected] : projectKey ? [] : [...this.runtimes.values()];
+    const activeMcp = new Set(this.sessionMcpRuntimes.values());
+    const names = new Set<string>();
+    const mcp = new Map<string, { name: string; server: string; tool: string }>();
+    for (const runtime of runtimes.length ? runtimes : [this.resolve()]) {
+      const sessions = projectKey && !selected ? [] : [...runtime.permissionSessions ?? []];
+      const registries = sessions.length ? sessions.map(s => s.tools) : [runtime.tools];
+      for (const registry of registries) {
+        for (const tool of registry.list()) {
+          if (!tool.name.startsWith("always_on_") && tool.name !== "wait_for_mcp_tools" && tool.kind !== "mcp") names.add(tool.name);
+        }
+      }
+      if (!sessions.length) names.add("terminal");
+      if (projectKey && !selected) continue;
+      for (const source of new Set([runtime.mcpRuntime, ...sessions.map(s => s.mcp)])) {
+        if (!source || (source !== runtime.mcpRuntime && !activeMcp.has(source))) continue;
+        for (const spec of source.currentCatalog()) {
+          if (visibleMcpTool(spec.wireName)) mcp.set(spec.wireName, { name: spec.wireName, server: spec.serverId, tool: spec.toolName });
+        }
+      }
+    }
+    return { tools: [...names].sort(), agents: listSubagentDefinitionIds(), mcp: [...mcp.values()] };
   }
 
   activeBackgroundTaskCount(): number {
@@ -1125,7 +1153,7 @@ class ProjectRuntimeRegistry {
     const snapshot = loadPilotConfig({ projectRoot, env: this.options.env });
     const baseModel = this.options.modelFactory
       ? this.options.modelFactory(snapshot)
-      : createModelRuntime(snapshot.config.model, { requestContext: { projectPath: projectRoot } });
+      : createModelRuntime(snapshot.config.model);
     this.usageCounter ??= new UsageCounter(this.options.pilotHome, this.options.now);
     const model = withUsageCounter(baseModel, this.usageCounter);
     const tokenAccounting = new TokenAccountingRuntime({
@@ -1150,7 +1178,6 @@ class ProjectRuntimeRegistry {
       customRouterRegistry: pluginRuntime,
       loadSkillPrompt: (extensionId) => pluginRuntime.loadSkillPrompt(extensionId),
       events: this.buildRouterEventBus(),
-      telemetry: this.options.telemetry,
     });
     const backgroundTasks = new BackgroundTaskRuntime({
       now: this.options.now,
@@ -1204,7 +1231,6 @@ class ProjectRuntimeRegistry {
       agentModel: snapshot.config.agent.model.id,
       projectRoot,
       now: this.options.now,
-      telemetry: this.options.telemetry,
     });
 
     const runtime: ProjectRuntime = {
@@ -1239,27 +1265,7 @@ class ProjectRuntimeRegistry {
         runtime.memoryMaintenanceRequested = false;
         try {
           await service.runDueScheduledMaintenance("scheduled");
-          this.options.telemetry.trackFeatureLoopStage({
-            module: "memory",
-            ownerModule: "memory",
-            executionKind: "memory",
-            phase: "maintenance",
-            loopStage: "module_event",
-            outcome: "success",
-            metadata: {
-              phase: "maintenance_completed",
-            },
-          });
         } catch (error) {
-          this.options.telemetry.trackError(error, {
-            module: "memory",
-            ownerModule: "memory",
-            executionKind: "memory",
-            phase: "maintenance",
-            loopStage: "loop_end",
-            errorCategory: "loop_error",
-            code: error instanceof Error ? error.name : "UnknownError",
-          });
           // eslint-disable-next-line no-console
           console.warn(
             `[pilotdeck] memory maintenance failed for project ${runtime.projectRoot}:`,
@@ -1509,7 +1515,13 @@ class ProjectRuntimeRegistry {
     const excludedTools = new Set(override?.excludeTools ?? []);
     const catalog = createMcpToolCatalogRefresher([runtime.mcpRuntime, sessionMcp].filter((mcp): mcp is McpRuntime => mcp !== undefined),
       tool => !excludedTools.has(tool.name) && !(tool.aliases ?? []).some(alias => excludedTools.has(alias))
-        && !/^mcp__pilotdeck-computer-use__(check_for_update|install_extension|install_ffmpeg|set_config|get_config|replay_trajectory)$/.test(tool.name));
+        && visibleMcpTool(tool.name));
+    if (context.channelKey === "web") {
+      const sessions = runtime.permissionSessions ??= new Set();
+      const entry = { tools: sessionTools, mcp: sessionMcp };
+      sessions.add(entry);
+      ownResource(() => sessions.delete(entry));
+    }
     ownResource(() => catalog.dispose());
 
     // Inject the gateway's interactive permission hook so the agent's
@@ -1551,8 +1563,16 @@ class ProjectRuntimeRegistry {
         createGatewayPermissionHook({
           sessionKey: context.sessionKey,
           bus: gw.getPermissionBus(),
+          reviewer: remoteWorkspace ? undefined : createApprovalReviewer({
+            model: runtime.model,
+            modelRef: () => loadPilotConfig({ projectRoot: runtime.projectRoot, env: this.options.env }).config.approval?.model,
+          }),
           emit: (event) => gw.emitForSession(context.sessionKey, event),
           permissionRules: liveRuleSet.allow,
+          project: !remoteWorkspace && context.projectKey ? {
+            key: context.projectKey, env: this.options.env,
+            onApproved: rules => gw.permissionHistory.recordApproval(context.projectKey!, rules),
+          } : undefined,
         }),
       );
     }

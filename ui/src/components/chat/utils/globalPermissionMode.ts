@@ -2,7 +2,7 @@ import { authenticatedFetch } from '../../../utils/api';
 import type { PermissionMode } from '../types/types';
 import { PILOTDECK_SETTINGS_KEY, getPilotDeckSettings, safeLocalStorage } from './chatStorage';
 
-type GlobalPermissionMode = Extract<PermissionMode, 'default' | 'bypassPermissions'>;
+type GlobalPermissionMode = Extract<PermissionMode, 'default' | 'autoReview' | 'bypassPermissions'>;
 type State = { mode: GlobalPermissionMode; loading: boolean; error: string | null };
 export const PERMISSION_PREFERENCE_CHANGED = 'pilotdeck:permission-preference-changed';
 
@@ -25,13 +25,14 @@ export function createGlobalPermissionModeStore(request = authenticatedFetch) {
     publish({ loading: true, error: null, ...(mode ? { mode } : {}) });
     const operation = tail.then(async () => {
       const response = await request('/api/settings/permissions', mode ? {
-        method: 'PUT', body: JSON.stringify({ skipPermissions: mode === 'bypassPermissions' }),
+        method: 'PUT', body: JSON.stringify(mode === 'autoReview' ? { mode, skipPermissions: false } : { skipPermissions: mode === 'bypassPermissions' }),
       } : undefined);
       const data = await response.json();
       if (!response.ok || data?.success === false || typeof data?.permissions?.skipPermissions !== 'boolean') {
         throw new Error(data?.error || 'Unable to read or save the global permission preference.');
       }
-      confirmed = data.permissions.skipPermissions ? 'bypassPermissions' : 'default';
+      confirmed = data.permissions.mode === 'autoReview' ? 'autoReview' : data.permissions.skipPermissions ? 'bypassPermissions' : 'default';
+      if (mode === 'autoReview' && confirmed !== mode) throw new Error('This server does not support automatic review.');
       loaded = true;
       // This cache is for rule editors only; it never initializes the global preference.
       safeLocalStorage.setItem(PILOTDECK_SETTINGS_KEY, JSON.stringify({ ...getPilotDeckSettings(), ...data.permissions }));
@@ -63,7 +64,7 @@ export function createGlobalPermissionModeStore(request = authenticatedFetch) {
     },
     select: (mode: PermissionMode): Promise<void> => {
       // Plan is a per-turn override, never a persistent preference.
-      if (mode !== 'default' && mode !== 'bypassPermissions') return Promise.reject(new Error('Invalid global permission mode.'));
+      if (mode !== 'default' && mode !== 'autoReview' && mode !== 'bypassPermissions') return Promise.reject(new Error('Invalid global permission mode.'));
       return perform(mode);
     },
   };

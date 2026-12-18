@@ -73,7 +73,9 @@ A selection is `{ mode: 'auto' }` or `{ mode: 'model', provider, model, reasonin
 
 ## Permissions and submission
 
-Permission modes are default (normal tool approval), bypassPermissions (Full Access), and plan (execution mode only). basePermissionMode represents the underlying default/Full Access choice. In plan mode use that base permission without escalating it. Outside plan, explicit mode wins, then basePermissionMode, then the system preference. Validate caller capabilities and policy before running a model. Record the effective mode in turn metadata; temporary overrides do not persist to the next turn.
+Web and Desktop capture the global access preference when submitting or queuing a turn. The supported preferences are `default`, `autoReview` and `bypassPermissions`. The `plan` override preserves the underlying preference in `basePermissionMode`. Validate caller capabilities and policy before running a model. Record the effective mode in turn metadata. Temporary overrides do not persist to the next turn.
+
+`GET /api/settings/permissions` and `PUT /api/settings/permissions` return `{ success, permissions }`. The v2 object includes `mode`, a compatibility `skipPermissions` flag, `allowedTools`, `askTools` and `disallowedTools`. Rule-only writes preserve the mode. See the [permission contract](../src/permission/README.md) for review eligibility and data sharing. A successful tool result can report `tool_call_finished.autoApproved`. A deferred `permission_request` can include `reviewReason` with one of `manual`, `scope`, `risk`, `uncertain`, `timeout`, `unavailable` or `invalid`. Each deferred request requires its own decision.
 
 Permission requests use permission_request events and permission_decide RPC. Text IM channels queue requests FIFO and apply each 1/2/0 answer only to the displayed request. Keep the queue locked until prompt delivery succeeds. If permission_decide returns delivered=false, discard the stale request and prompt the next one without retrying the same ID. Turn cleanup waits for the current acknowledgement delivery.
 
@@ -87,8 +89,8 @@ type SubmitTurnRequest = {
   sessionKey: string; channelKey: string; message: string; projectKey?: string;
   attachments?: WebChannelAttachment[];
   uploadedAttachments?: Array<{ uploadId: string; attachmentIds?: string[] }>;
-  mode?: 'default' | 'plan' | 'bypassPermissions';
-  basePermissionMode?: 'default' | 'plan' | 'bypassPermissions';
+  mode?: 'default' | 'autoReview' | 'plan' | 'bypassPermissions';
+  basePermissionMode?: 'default' | 'autoReview' | 'bypassPermissions';
   modelOverride?: Exclude<SessionModelSelection, { mode: 'auto' }>;
   modelSelection?: SessionModelSelection; runId?: string;
 };

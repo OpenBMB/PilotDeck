@@ -201,6 +201,8 @@ function formatPermissionMode(mode: string): string {
       return "Permission mode: default — write/shell tools require explicit approval.";
     case "plan":
       return "Permission mode: plan — read-only planning mode; implementation changes are blocked at tool runtime.";
+    case "autoReview":
+      return "Permission mode: autoReview — a separate reviewer can approve eligible requests. Always respect user scope and confirmations.";
     case "bypassPermissions":
       return "Permission mode: bypassPermissions — all tools are auto-approved; act conservatively.";
     default:
