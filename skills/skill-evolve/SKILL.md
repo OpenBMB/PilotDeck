@@ -11,7 +11,7 @@ Extract durable, high-leverage skills from past conversations. Resolve both **co
 - Anchor skills around **recurring mid-task stages** defined by **observable entry states** (never hindsight root causes).
 - Use **deterministic read-log attribution** to decouple trigger updates (`REVISE_TRIGGER`) from body updates (`REVISE_BODY`).
 - Maintain a **student capability profile** (read by authors, never by diagnosis) to keep cues and steps within the executing model's reach.
-- Eliminate library bloat via explicit matching, deduplication, and a hard cap of **1–3 strongly orthogonal skills** (never split one subsystem into overlapping catalog entries).
+- Eliminate library bloat via explicit matching, deduplication, and **strong orthogonality** (never split one subsystem into overlapping catalog entries).
 - Verify both **Recall/Precision** and **Adherence** through a two-phase cascading `mock-eval` (Catalog Routing Probe + Natural-First Executable Sandbox) without statistical deadlocks.
 
 ```bash
@@ -70,7 +70,7 @@ Run `subskills/profile-student/SKILL.md`.
 ### Step 4: Skill Library Matching & Attribution Decision
 Run `subskills/attribute-decision/SKILL.md`.
 - Compare stage entry states against existing `<available-skills>`.
-- **Anti-Over-Generalization & Orthogonality Gate (1–3 Skills Hard Cap)**: **NEVER** emit generic coding-hygiene slugs (e.g., `env-probe`, `code-navigate`, `contract-check`) and **NEVER** `MERGE_DEDUP` domain-mechanism failures into a broad coding-style skill (like `karpathy-guidelines`). Keep the total evolved library to **1–3 strongly orthogonal skills** — **NEVER** split one technical subsystem across multiple overlapping skills (consolidate same-subsystem lifecycle, ordering, and routing into one cohesive skill so natural catalog triggers are never diluted). Route pure coding hygiene to `global-conventions.md` or fold it into step 1 of domain skills.
+- **Anti-Over-Generalization & Strong Orthogonality Gate**: **NEVER** emit generic coding-hygiene slugs (e.g., `env-probe`, `code-navigate`, `contract-check`) and **NEVER** `MERGE_DEDUP` domain-mechanism failures into a broad coding-style skill (like `karpathy-guidelines`). Every skill in the evolved library MUST be **strongly orthogonal** — **NEVER** split one technical subsystem across multiple overlapping skills (consolidate same-subsystem lifecycle, ordering, and routing into one cohesive skill so natural catalog triggers are never diluted). Route pure coding hygiene to `global-conventions.md` or fold it into step 1 of domain skills.
 - Apply deterministic routing based on read logs strictly before $t^*$:
   - No existing skill -> **`NEW`**
   - Exists, not opened before $t^*$ -> **`REVISE_TRIGGER`** (freeze body, rewrite `description` / `When to use`)
@@ -90,7 +90,7 @@ Run `subskills/draft-evolve/SKILL.md`.
 ### Step 6: Two-Phase Mock Evaluation (Recall + Adherence)
 Run `subskills/mock-eval/SKILL.md`.
 - **No `N/A` Exemptions**: EVERY skill created or modified in this run (`NEW`, `REVISE_*`, `MERGE_DEDUP`) MUST pass BOTH Phase A and Phase B — never mark a merged/updated skill `N/A`.
-- **Phase A (Catalog Routing Probe — Synthetic + Real-Entry Replay)**: Test BOTH synthetic `pos-*`/`neg-*` cases AND **Track 2 Library-Level Real-Entry Replay (`real-1..N`)** using de-polluted real pre-$t^*$ user entry requests directly from `<work>/evidence/*.md` against the full candidate catalog (`name` + `description` only, no bodies, no path hints). Any unhit real failure cluster fails Phase A.
+- **Phase A (Catalog Routing Probe — Synthetic + Real-Entry Replay + Cross-Sibling Orthogonality)**: Test synthetic `pos-*`/`neg-*` cases, **Track 2 Library-Level Real-Entry Replay (`real-1..N`)** from `<work>/evidence/*.md`, AND **Track 3 Cross-Sibling Orthogonality** (every skill's `pos-*` acts as a negative case for all siblings, and every `real-*` must route to at most 1 primary skill with zero sibling double-hits; colliding siblings route to `MERGE_DEDUP`).
 - **Phase B (Natural-First Executable Sandbox)**: Run realistic prompts in an isolated sandbox with the skill installed in `.pilotdeck/skills/` (no forced path prompt) and a **frozen evaluation oracle**; verify natural opening, environment probing before edits, **real non-zero code edits that flip the fail-before-fix test to PASS** (zero-edit or explanation-only replies automatically FAIL Adherence and trigger `REVISE_BODY`), frozen oracle integrity (restored before scoring), paired same-case non-regression gate, and zero leakage.
 - Apply deterministic single-part bounded revision (`REVISE_TRIGGER` on recall miss; `REVISE_BODY` on adherence/oracle failure; update `<work>/<slug>/issues.md`; pass immediately if `v1` succeeds, at most 1 revision `v1 -> v2` per failing candidate).
 - Output `<work>/<slug>/eval-report.md`.

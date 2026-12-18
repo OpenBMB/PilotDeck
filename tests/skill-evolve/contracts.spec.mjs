@@ -43,10 +43,11 @@ test("each stage documents single-line frontmatter and the 7-step Markdown hando
   }
 });
 
-test("mock-eval enforces two-phase catalog recall/precision, real-entry replay, no N/A exemptions, and natural-first sandbox adherence", () => {
+test("mock-eval enforces two-phase catalog recall/precision, real-entry replay, cross-sibling orthogonality, no N/A exemptions, and natural-first sandbox adherence", () => {
   const mockEval = readFileSync(join(root, "subskills", "mock-eval", "SKILL.md"), "utf8");
   assert.match(mockEval, /Phase A/);
   assert.match(mockEval, /Real-Entry Replay/);
+  assert.match(mockEval, /Cross-Sibling Orthogonality/);
   assert.match(mockEval, /No `N\/A` exemptions/i);
   assert.match(mockEval, /Negative Exclusion/);
   assert.match(mockEval, /Phase B/);
@@ -61,15 +62,16 @@ test("mock-eval enforces two-phase catalog recall/precision, real-entry replay, 
   assert.match(mockEval, /Zero-Edit Paralysis/i);
 });
 
-test("attribute-decision and top-level SKILL enforce anti-over-generalization, 1-3 orthogonality cap, and action-oriented gates", () => {
+test("attribute-decision and top-level SKILL enforce anti-over-generalization, strong orthogonality, and action-oriented gates", () => {
   const main = readFileSync(orchestrator, "utf8");
   const decision = readFileSync(join(root, "subskills", "attribute-decision", "SKILL.md"), "utf8");
   assert.match(main, /Anti-Over-Generalization/);
-  assert.match(main, /1–3 strongly orthogonal skills/);
+  assert.match(main, /strongly orthogonal/i);
+  assert.match(main, /Cross-Sibling Orthogonality/);
   assert.match(main, /Real-Entry Replay/);
   assert.match(main, /Action-Oriented Skill Rule/);
   assert.match(decision, /Anti-Over-Generalization Gate/);
-  assert.match(decision, /1–3 strongly orthogonal skills/);
+  assert.match(decision, /Strong Orthogonality Rule/);
 });
 
 test("segment-sessions enforces 100% chunk reading before extract-stages-evidence", () => {
