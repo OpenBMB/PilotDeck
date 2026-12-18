@@ -5,7 +5,9 @@ description: Partition selected session transcripts into capability-coherent mid
 
 # Extract Stages & Evidence
 
-Read the selected raw session transcripts from `<work>/candidates.md` in lossless turn chunks via `node "$SESSIONS" read <sessionId> --source auto --chunk-size 25 --chunk <k> --tool-chars 1200` (or narrow slices via `--turns <start>-<end>`). **Never** write custom Python/Node transcript-parsing scripts. While scanning raw chunks, systematically track: (1) **verbatim user prompts & corrections**, (2) **exact skill read logs** (`read_skill` / `SKILL.md` opens strictly before $t^*$), (3) **tool errors, non-zero exits, and failed checks**, and (4) **recovery actions & accepted outcomes**. Extract recurring subtasks, partition them into capability-coherent stages anchored by observable entry states, diagnose failures, and package structured evidence.
+Read `<work>/segments.md` (produced after 100% full-chunk reading of all selected sessions). Verify every selected session shows `N/N` chunks read (`Complete? = YES`); if any session is incomplete, finish reading its remaining chunks via `segment-sessions` first. When you need exact tool arguments or raw outputs around a candidate failing turn $t^*$, zoom into that narrow slice via `node "$SESSIONS" read <sessionId> --source auto --turns <start>-<end> --tool-chars 1200`. **Never** write custom Python/Node transcript-parsing scripts.
+
+Across **all segments from all sessions** (especially middle and late segments where user corrections and implementation defects occur), extract recurring domain-mechanism subtasks, diagnose failures, and package structured evidence.
 
 **Diagnosis Isolation Rule**: Do NOT read `student-profile.md` during this step so each round's diagnosis stays independent of prior profiles.
 

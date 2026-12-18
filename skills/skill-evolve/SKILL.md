@@ -47,12 +47,19 @@ Run `subskills/select-sessions/SKILL.md`.
 - Score candidate sessions by user corrections (+3), task recurrence (+3), and input recoverability (+2).
 - Produce `<work>/candidates.md`. In interactive mode, ask for quick confirmation; in headless auto mode, proceed directly.
 
-### Step 2: Extract Stages & Diagnostic Evidence
+### Step 2a: Full-Transcript Reading & Segmentation
+Run `subskills/segment-sessions/SKILL.md`.
+- For **every** selected session in `<work>/candidates.md`, read **ALL chunks `1/N` through `N/N`** via `node "$SESSIONS" read <sessionId> --source auto --chunk-size 25 --chunk <k> --tool-chars 1200` (**NEVER** stop at `chunk 1/N`).
+- Partition each complete trajectory `1..T` into contiguous segments capturing subsystem/topic, user prompts & corrections, exact skill read logs, errors/retries, and outcomes.
+- **Diagnosis Isolation**: Do NOT read `student-profile.md` during Step 2a.
+- Output `<work>/segments.md` with a Coverage Ledger proving `N/N` chunks read for every selected session.
+
+### Step 2b: Extract Stages & Diagnostic Evidence
 Run `subskills/extract-stages-evidence/SKILL.md`.
-- Read raw transcripts sequentially in turn chunks via `node "$SESSIONS" read <sessionId> --source auto --chunk-size 25 --chunk <k>` (or `--turns <start>-<end> --tool-chars 1200`).
-- Segment conversation trajectories into at most 5 capability-coherent **domain-mechanism mid-task stages** anchored by **observable entry states** (preserve technical domain terms; never over-abstract into generic coding hygiene).
+- Read `<work>/segments.md` across all sessions (zooming into decisive turns via `node "$SESSIONS" read <sessionId> --source auto --turns <start>-<end> --tool-chars 1200` as needed).
+- Distill at most 5 capability-coherent **domain-mechanism mid-task stages** anchored by **observable entry states** (preserve technical domain terms; never over-abstract into generic coding hygiene or opening-turn orientation).
 - Locate the decisive failing step $t^*$ and inspect read logs strictly before $t^*$.
-- **Diagnosis Isolation**: Do NOT read `student-profile.md` during Step 2.
+- **Diagnosis Isolation**: Do NOT read `student-profile.md` during Step 2b.
 - Output `<work>/stages.md` and `<work>/evidence/<slug>.md`.
 
 ### Step 3: Maintain Student Capability Profile

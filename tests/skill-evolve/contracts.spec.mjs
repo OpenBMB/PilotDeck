@@ -23,6 +23,7 @@ test("skill-evolve exposes the 7-step paper pipeline and excludes deprecated 12-
     "install-skill",
     "mock-eval",
     "profile-student",
+    "segment-sessions",
     "select-sessions",
   ]);
   assert.equal(subskills.every((path) => existsSync(path)), true);
@@ -37,7 +38,7 @@ test("each stage documents single-line frontmatter and the 7-step Markdown hando
   }
   const main = readFileSync(orchestrator, "utf8");
   assert.match(main, /pipeline:\s*7-step-paper/);
-  for (const artifact of ["candidates.md", "stages.md", "evidence", "student-profile.md", "decision.md", "eval-report.md", "install-report.md"]) {
+  for (const artifact of ["candidates.md", "segments.md", "stages.md", "evidence", "student-profile.md", "decision.md", "eval-report.md", "install-report.md"]) {
     assert.match(main, new RegExp(artifact.replace(".", "\\.")));
   }
 });
@@ -69,8 +70,13 @@ test("attribute-decision and top-level SKILL enforce anti-over-generalization an
   assert.match(decision, /Anti-Over-Generalization Gate/);
 });
 
-test("extract-stages-evidence enforces domain-mechanism abstraction floor and de-pollution without de-domaining", () => {
+test("segment-sessions enforces 100% chunk reading before extract-stages-evidence", () => {
+  const segment = readFileSync(join(root, "subskills", "segment-sessions", "SKILL.md"), "utf8");
   const extract = readFileSync(join(root, "subskills", "extract-stages-evidence", "SKILL.md"), "utf8");
+  assert.match(segment, /chunk 1\/N/i);
+  assert.match(segment, /segments\.md/);
+  assert.match(segment, /Coverage Ledger/);
+  assert.match(extract, /segments\.md/);
   assert.match(extract, /Abstraction Floor/i);
   assert.match(extract, /Domain-Mechanism/i);
   assert.match(extract, /De-Pollution ≠ De-Domain/);
