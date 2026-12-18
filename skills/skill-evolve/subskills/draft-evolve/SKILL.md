@@ -26,9 +26,9 @@ Produce or update skill candidates in `<work>/<slug>/v{k}/SKILL.md` along with t
 5. **Four-Part Step Contract & Step Budget**:
    - Restrict `Steps` to 3–7 high-signal steps (typically 150–350 words total body).
    - Every operational step follows: **"When `<observable condition>`, do `<action>`; verify `<signal>`; if it fails, `<fallback>`."**
-6. **Action-First Anti-Paralysis Rule**:
+6. **Action-First Anti-Paralysis & Action-Oriented Skill Rule**:
    - **NEVER** write a rule that tells the agent to stop at zero edits merely because an external layer, host repo, or sibling service is absent from the current workspace.
-   - When local editable code and local tests exist for an actionable request, always instruct the agent to implement the smallest viable local change, run local verification, and record external-layer boundaries as a follow-up note.
+   - **NEVER** turn a code/config/behavior-change stage into a read-only "Diagnose and explain / Present findings" skill. Whenever local editable code and tests exist for an actionable request, every operational skill MUST end with implementing the smallest viable local edit against existing interfaces and running existing local verification (recording any external-layer boundary as a follow-up note).
 7. **Evolving Issue Tracker (EIT) & Bounded Patch Budget**:
    - Maintain a lightweight `<work>/<slug>/issues.md` recording `(issue_id, failure_pattern, status, prior_attempts_and_outcomes)` across revisions so known issues are refined rather than overwritten or oscillating.
    - When evolving an existing skill (`REVISE_TRIGGER` / `REVISE_BODY`), apply **bounded minimal logical hunks (1–3 hunks)** rather than full-file rewrites; if the previous revision caused regression or volatility, tighten the edit budget to **1 focused hunk**.

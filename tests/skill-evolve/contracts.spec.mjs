@@ -42,10 +42,11 @@ test("each stage documents single-line frontmatter and the 7-step Markdown hando
   }
 });
 
-test("mock-eval enforces two-phase catalog recall/precision and natural-first sandbox adherence", () => {
+test("mock-eval enforces two-phase catalog recall/precision, real-entry replay, no N/A exemptions, and natural-first sandbox adherence", () => {
   const mockEval = readFileSync(join(root, "subskills", "mock-eval", "SKILL.md"), "utf8");
   assert.match(mockEval, /Phase A/);
-  assert.match(mockEval, /Catalog Recall/);
+  assert.match(mockEval, /Real-Entry Replay/);
+  assert.match(mockEval, /No `N\/A` exemptions/i);
   assert.match(mockEval, /Negative Exclusion/);
   assert.match(mockEval, /Phase B/);
   assert.match(mockEval, /Natural-First/);
@@ -57,6 +58,15 @@ test("mock-eval enforces two-phase catalog recall/precision and natural-first sa
   assert.match(mockEval, /REVISE_TRIGGER/);
   assert.match(mockEval, /REVISE_BODY/);
   assert.match(mockEval, /Zero-Edit Paralysis/i);
+});
+
+test("attribute-decision and top-level SKILL enforce anti-over-generalization and action-oriented gates", () => {
+  const main = readFileSync(orchestrator, "utf8");
+  const decision = readFileSync(join(root, "subskills", "attribute-decision", "SKILL.md"), "utf8");
+  assert.match(main, /Anti-Over-Generalization Gate/);
+  assert.match(main, /Real-Entry Replay/);
+  assert.match(main, /Action-Oriented Skill Rule/);
+  assert.match(decision, /Anti-Over-Generalization Gate/);
 });
 
 test("extract-stages-evidence enforces domain-mechanism abstraction floor and de-pollution without de-domaining", () => {

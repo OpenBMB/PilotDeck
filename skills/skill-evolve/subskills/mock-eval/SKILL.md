@@ -16,19 +16,22 @@ Validate BOTH **Opening (Recall & Precision)** and **Following (Executable Adher
 
 ---
 
-## 2. Phase A: Catalog Routing Probe (Recall + Precision)
+## 2. Phase A: Catalog Routing Probe (Synthetic + Real-Entry Replay)
 
-Test whether the executing model naturally selects `<slug>` from a realistic catalog view **without seeing any skill body or path hint**.
+Test whether the executing model naturally selects the right skill from a realistic catalog view **without seeing any skill body or path hint**. **No `N/A` exemptions**: EVERY skill touched by this run (`NEW`, `REVISE_TRIGGER`, `REVISE_BODY`, and `MERGE_DEDUP` targets) MUST be evaluated in Phase A and Phase B — never mark an updated/merged existing skill `N/A` and pass it unverified.
 
-1. Assemble a catalog list containing ONLY `(name, description)` lines for: the candidate `<slug>`, any already-installed project skills, sibling candidates from this run, and 2–3 ordinary unrelated skills.
-2. **Batch Phase A**: Launch **one** lightweight subagent with ONLY that catalog and all `pos-*` and `neg-*` routing cases across all candidates in this run. Ask it to output, for each case, which skill slug(s) it would open (or `none`) and a one-line reason.
+1. Assemble a catalog list containing ONLY `(name, description)` lines for: all candidate/modified skills in this run, any already-installed project skills, and 2–3 ordinary unrelated skills.
+2. **Batch Phase A (Two Mandatory Tracks)** — Launch **one** lightweight subagent with ONLY that catalog and BOTH test tracks:
+   - **Track 1 — Synthetic Recall & Precision (`pos-*`, `neg-*`)**: All `pos-*` and `neg-*` routing cases from each candidate's `cases.md`.
+   - **Track 2 — Library-Level Real-Entry Replay (`real-1..N`)**: Extract the **de-polluted real pre-$t^*$ user entry requests** directly from `<work>/evidence/*.md` (one per actionable failure cluster — NEVER authored from the drafted skill wording!). Ask the subagent which skill slug(s) from the full catalog it would open (or `none`) for each `real-*` prompt.
 3. Score Phase A:
-   - **Catalog Recall**: fraction of `pos-*` cases that selected `<slug>` (required: **100%**, e.g. 2/2 or 3/3).
-   - **Catalog Precision / Negative Exclusion**: fraction of `neg-*` cases that did NOT select `<slug>` AND zero unintended sibling double-hits (required: **100%**).
+   - **Synthetic Recall (`pos-*`)**: **100%** per candidate.
+   - **Precision / Negative Exclusion (`neg-*`)**: **100%** per candidate AND zero unintended sibling double-hits.
+   - **Real-Entry Replay Recall (`real-*`)**: Every actionable failure cluster from `evidence/*.md` MUST be naturally matched by its intended skill (0 unhit clusters). If a real failure entry returns `none` or hits an unrelated generic skill, Phase A **FAILS** — this directly catches circular self-authored test bias and over-generalized descriptions.
 4. **Deterministic Routing on Phase A Failure**:
-   - If any `pos-*` missed (under-trigger): route **`REVISE_TRIGGER`** (freeze body, rewrite `description` / `When to use` with concrete pre-$t^*$ entry cues, write `v{k+1}/SKILL.md`, and re-run Phase A).
+   - If any `pos-*` OR `real-*` missed (under-trigger): route **`REVISE_TRIGGER`** (freeze body, rewrite `description` / `When to use` with concrete pre-$t^*$ domain entry cues grounded in the missed `real-*` prefix, write `v{k+1}/SKILL.md`, and re-run Phase A).
    - If any `neg-*` false-triggered or collided with a sibling (over-trigger): tighten `Do not use for...` or merge overlapping candidates, and re-run Phase A.
-   - Do **not** proceed to Phase B until Phase A passes (for `REVISE_BODY` where trigger is frozen, run Phase A as a quick regression check).
+   - Do **not** proceed to Phase B until both Track 1 and Track 2 of Phase A pass.
 
 ---
 
@@ -48,8 +51,8 @@ Test end-to-end natural opening, environment-grounded adherence, and non-regress
 6. Inspect the actual subagent trace, workspace diff, oracle integrity, and post-edit frozen test result:
    - **Branch 1 — Opened Naturally + Environment Probed + Frozen Oracle Intact & PASS + Non-zero local edit + Zero leakage**:
      - Both **End-to-End Recall = PASS** and **Adherence = PASS** -> mark **`PASSED`** (record resolved issues in `<work>/<slug>/issues.md`).
-   - **Branch 2 — Opened Naturally + Frozen Test FAIL, Oracle Tampered, Missing Environment Probe, Regression, or Zero-Edit Paralysis**:
-     - Recall passed, **Adherence = FAIL** -> append the concrete `failure_feedback` and rejected attempt to `<work>/<slug>/issues.md` (EIT), route deterministic **`REVISE_BODY`** (freeze trigger; apply a bounded 1–3 hunk patch, or 1 hunk if the previous revision regressed; write `v{k+1}/SKILL.md` and re-run Phase B on the same frozen sandbox).
+   - **Branch 2 — Opened Naturally + Frozen Test FAIL, Oracle Tampered, Missing Environment Probe, Regression, Explanation-Only Reply, or Zero-Edit Paralysis**:
+     - Recall passed, **Adherence = FAIL** (any zero-edit or text-only explanation on an actionable code/config task fails immediately) -> append the concrete `failure_feedback` and rejected attempt to `<work>/<slug>/issues.md` (EIT), route deterministic **`REVISE_BODY`** (freeze trigger; apply a bounded 1–3 hunk patch, or 1 hunk if the previous revision regressed, replacing read-only explanation wording with concrete Probe → Edit → Verify steps; write `v{k+1}/SKILL.md` and re-run Phase B on the same frozen sandbox).
    - **Branch 3 — NOT Opened in Sandbox (despite passing Phase A)**:
      - Exposes mid-task context mismatch -> **End-to-End Recall = FAIL** -> record in `<work>/<slug>/issues.md` and route deterministic **`REVISE_TRIGGER`** grounded ONLY in the sandbox trajectory prefix strictly before failing step $t^*$.
      - Optionally run one quick `forced-read` diagnostic probe on a fresh copy so you also know whether the body passes Adherence before finalizing `v{k+1}`.
@@ -66,8 +69,9 @@ Write `<work>/<slug>/eval-report.md`:
 # Evaluation Report: <slug>
 
 - **Evaluated Version**: `v1` (or `v2`)
-- **Catalog Recall (Phase A)**: `2/2` (PASS/FAIL)
-- **Catalog Precision / Neg Exclusion (Phase A)**: `2/2` (PASS/FAIL)
+- **Catalog Recall (Phase A, Track 1 `pos-*`)**: `2/2` (PASS/FAIL)
+- **Catalog Precision / Neg Exclusion (Phase A, Track 1 `neg-*`)**: `2/2` (PASS/FAIL)
+- **Real-Entry Replay Recall (Phase A, Track 2 `real-*`)**: `N/N` (PASS/FAIL)
 - **Sandbox Natural Open (Phase B)**: `yes` / `no`
 - **Environment Probe Check (Phase B)**: `PASS` / `FAIL`
 - **Frozen Oracle Integrity (Phase B)**: `INTACT` / `TAMPERED`

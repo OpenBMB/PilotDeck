@@ -9,12 +9,15 @@ Read `<work>/evidence/*.md`, `<work>/stages.md`, and the existing skills listed 
 
 Decide the exact evolution action for each stage. Enforce a run-wide cap of at most 5 resulting high-leverage skills (prefer 1–3 sharp engineering skills; reject generic reporting/checklist fluff).
 
-## 1. Skill Library Matching & Overlap Check
+## 1. Skill Library Matching, Overlap Check & Anti-Over-Generalization Gate
 
 For each candidate stage, compare its `Observable Entry State` and `Goal` against all existing skills in `<available-skills>`:
 - **No Match**: No existing skill covers this entry state or problem domain.
 - **Direct Match**: An existing skill already targets this entry state.
 - **Partial Overlap / Variant**: An existing skill covers a closely related domain, but lacks this specific subcase or user preference.
+- **Anti-Over-Generalization Gate**:
+  - **NEVER** create a generic coding-hygiene skill whose slug/description lacks a concrete technical subsystem or domain mechanism (e.g., `env-probe`, `code-navigate`, `contract-check`, `surgical-edit`).
+  - **NEVER** `MERGE_DEDUP` a domain-mechanism failure cluster into a broad general coding-style skill (e.g., `karpathy-guidelines`) — broad style skills do not trigger reliably on concrete domain entry states. Keep domain-mechanism skills anchored in their own concrete domain terms, and fold pure coding hygiene into existing steps or `global-conventions.md`.
 
 ## 2. Deterministic Attribution Routing (Read-Log Based)
 

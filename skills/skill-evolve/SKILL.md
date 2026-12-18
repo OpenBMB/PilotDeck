@@ -63,6 +63,7 @@ Run `subskills/profile-student/SKILL.md`.
 ### Step 4: Skill Library Matching & Attribution Decision
 Run `subskills/attribute-decision/SKILL.md`.
 - Compare stage entry states against existing `<available-skills>`.
+- **Anti-Over-Generalization Gate**: **NEVER** emit generic coding-hygiene slugs (e.g., `env-probe`, `code-navigate`, `contract-check`) and **NEVER** `MERGE_DEDUP` domain-mechanism failures into a broad coding-style skill (like `karpathy-guidelines`). Every `NEW` skill's slug and `description` MUST anchor on a concrete technical subsystem or domain mechanism; route pure coding hygiene to `global-conventions.md` or fold it into step 1 of domain skills.
 - Apply deterministic routing based on read logs strictly before $t^*$:
   - No existing skill -> **`NEW`**
   - Exists, not opened before $t^*$ -> **`REVISE_TRIGGER`** (freeze body, rewrite `description` / `When to use`)
@@ -76,13 +77,14 @@ Run `subskills/attribute-decision/SKILL.md`.
 Run `subskills/draft-evolve/SKILL.md`.
 - Condition on `<work>/student-profile.md`.
 - **Mandatory Single-Line Frontmatter**: Every `v{k}/SKILL.md` MUST begin with `---\nname: <slug>\ndescription: <single-line text>\n---` (PilotDeck ignores missing or multi-line YAML; **NEVER** use `>-`, `>`, `|-`, `|`, or indented continuation lines). Every core entry cue in `## When to use` must appear in `description`.
-- Enforce prefix-grounded observable triggers (no hindsight root causes), **De-Pollution ≠ De-Domain** (strip private session quotes/repo names/internal IDs, preserve technical domain terms), **Environment-First Grounding** (probe live workspace/interfaces before editing), the Four-Part Step Contract, the **Action-First Anti-Paralysis** rule, and **Evolving Issue Tracker (`issues.md`) + Bounded Patch Hunks (1–3 hunks)**.
+- Enforce prefix-grounded observable triggers (no hindsight root causes), **De-Pollution ≠ De-Domain** (strip private session quotes/repo names/internal IDs, preserve technical domain terms), **Environment-First Grounding** (probe live workspace/interfaces before editing), **Action-Oriented Skill Rule** (whenever session evidence involves code/config/behavior changes, draft an executable **Probe → Edit local code → Run existing tests** workflow — NEVER turn an implementation stage into a read-only "Diagnose and explain / Present findings" report template), the Four-Part Step Contract, the **Action-First Anti-Paralysis** rule, and **Evolving Issue Tracker (`issues.md`) + Bounded Patch Hunks (1–3 hunks)**.
 - Write `<work>/<slug>/v{k}/SKILL.md` and `<work>/<slug>/cases.md` (containing BOTH Positive Recall / Negative Exclusion routing cases and 1 minimal `exec-1` Natural-First execution case with frozen primary + boundary/regression checks and `failure_feedback`).
 
 ### Step 6: Two-Phase Mock Evaluation (Recall + Adherence)
 Run `subskills/mock-eval/SKILL.md`.
-- **Phase A (Catalog Routing Probe)**: Test Positive Recall and Negative Exclusion against the real catalog view (`name` + `description` only, no bodies, no path hints).
-- **Phase B (Natural-First Executable Sandbox)**: Run realistic prompts in an isolated sandbox with the skill installed in `.pilotdeck/skills/` (no forced path prompt) and a **frozen evaluation oracle**; verify natural opening, environment probing before edits, frozen oracle integrity (restored before scoring), paired same-case non-regression gate, zero-edit paralysis check, and zero leakage.
+- **No `N/A` Exemptions**: EVERY skill created or modified in this run (`NEW`, `REVISE_*`, `MERGE_DEDUP`) MUST pass BOTH Phase A and Phase B — never mark a merged/updated skill `N/A`.
+- **Phase A (Catalog Routing Probe — Synthetic + Real-Entry Replay)**: Test BOTH synthetic `pos-*`/`neg-*` cases AND **Track 2 Library-Level Real-Entry Replay (`real-1..N`)** using de-polluted real pre-$t^*$ user entry requests directly from `<work>/evidence/*.md` against the full candidate catalog (`name` + `description` only, no bodies, no path hints). Any unhit real failure cluster fails Phase A.
+- **Phase B (Natural-First Executable Sandbox)**: Run realistic prompts in an isolated sandbox with the skill installed in `.pilotdeck/skills/` (no forced path prompt) and a **frozen evaluation oracle**; verify natural opening, environment probing before edits, **real non-zero code edits that flip the fail-before-fix test to PASS** (zero-edit or explanation-only replies automatically FAIL Adherence and trigger `REVISE_BODY`), frozen oracle integrity (restored before scoring), paired same-case non-regression gate, and zero leakage.
 - Apply deterministic single-part bounded revision (`REVISE_TRIGGER` on recall miss; `REVISE_BODY` on adherence/oracle failure; update `<work>/<slug>/issues.md`; pass immediately if `v1` succeeds, at most 1 revision `v1 -> v2` per failing candidate).
 - Output `<work>/<slug>/eval-report.md`.
 
