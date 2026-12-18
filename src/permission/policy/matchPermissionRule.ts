@@ -97,7 +97,10 @@ function matchBashPattern(rule: PermissionRule, input: unknown): boolean {
       && ((parsed.simpleChain && rule.pattern === command && !rule.pattern.includes("*"))
         || parsed.commands.every((part) => pattern.test(part)));
   }
-  return pattern.test(command) || (parsed?.commands.some((part) => pattern.test(part)) ?? false);
+  return pattern.test(command) || (parsed?.commands.some(part => {
+    const target = parsed.restrictionTargets.get(part);
+    return pattern.test(part) || (target !== undefined && pattern.test(target));
+  }) ?? false);
 }
 
 export function commandFingerprint(command: string) {
@@ -301,7 +304,9 @@ export function personalDecision(tool: string, input: unknown, context: Permissi
   const segments: PermissionRule[] = [];
   let missing = false;
   for (const part of new Set(parsed.commands)) {
-    const matching = patterns.filter(({ rule, pattern }) => !rule.pattern || pattern?.test(part)).map(({ rule }) => rule);
+    const target = parsed.restrictionTargets.get(part);
+    const matching = patterns.filter(({ rule, pattern }) => !rule.pattern || pattern?.test(part)
+      || (rule.behavior !== "allow" && target && pattern?.test(target))).map(({ rule }) => rule);
     // An exact grant for the entire chain cannot erase a restriction on a segment.
     const segment = winner(matching);
     const selected = segment?.pattern && segment.behavior !== "allow"

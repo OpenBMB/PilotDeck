@@ -57,6 +57,8 @@ export function buildReviewInput(request: ReviewInput) {
   const serialized = JSON.stringify(payload);
   if (serialized.length > 8000 || sensitive(serialized)) return;
   const history = request.history?.snapshot();
+  // A withheld steer, answer or plan may have narrowed the original request.
+  if (history?.withheldThisTurn) return;
   return { workspace: sensitive(basename(cwd)) ? undefined : basename(cwd), platform: process.platform,
     history: history?.entries ?? [], incompleteHistory: history?.incomplete ?? false, userIntent: intent, ...payload };
 }

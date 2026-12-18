@@ -213,6 +213,26 @@ test("review history is bounded, independent of model labels and never replays d
   assert.equal(history.snapshot().incomplete, true);
 });
 
+test("withheld user updates cannot leave earlier authority in force for the same turn", async t => {
+  const { scope } = await workspace(t);
+  const history = new ApprovalHistory();
+  scope.request.history = history;
+  scope.request.intent = "Write a report";
+  scope.request.input = { command: "echo report" };
+  let calls = 0;
+  const review = reviewer(async () => { calls++; return reply(allow); });
+  history.begin("1", scope.request.intent);
+  history.confirm("user", "Do not write files. password=fixture");
+  assert.equal((await review(scope)).reason, "manual");
+  history.begin("2", scope.request.intent);
+  history.confirm("user_answer", "Only print the report. " + "abc".repeat(2100));
+  assert.equal((await review(scope)).reason, "manual");
+  assert.equal(calls, 0);
+  history.begin("3", scope.request.intent);
+  assert.equal((await review(scope)).reason, "approved");
+  assert.equal(calls, 1);
+});
+
 test("batch review matches unique IDs in any order and fails closed for malformed groups", async t => {
   const { scope } = await workspace(t);
   const batch = {};

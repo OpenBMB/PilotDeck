@@ -12,10 +12,12 @@ export class ApprovalHistory {
   private blocked = new Map<string, string>();
   private denials = 0;
   private incomplete = false;
+  private withheldThisTurn = false;
 
   begin(turn: string, text: string) {
     if (this.turn === turn) return;
     this.turn = turn;
+    this.withheldThisTurn = false;
     this.confirm("user", text);
   }
 
@@ -25,6 +27,7 @@ export class ApprovalHistory {
     if (!value.trim()) return;
     if (sensitive(value) || value.length > 6000) {
       this.incomplete = true;
+      this.withheldThisTurn = true;
       return;
     }
     this.add({ source, value });
@@ -55,7 +58,7 @@ export class ApprovalHistory {
   }
 
   snapshot() {
-    return { entries: [...this.entries], incomplete: this.incomplete };
+    return { entries: [...this.entries], incomplete: this.incomplete, withheldThisTurn: this.withheldThisTurn };
   }
 
   refused(key: string) {

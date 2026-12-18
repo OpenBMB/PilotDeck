@@ -212,6 +212,22 @@ test("prefix boundaries and complex commands preserve unrelated restrictions", a
   assert.equal(await decide("git status && echo data > output"), "deny");
 });
 
+test("command restrictions still apply with environment assignments and adjacent redirection", async () => {
+  const { context, decide } = fixture("bash");
+  context.rules.deny.push(permissionEntryToRule("bash:git push:*", "deny"));
+  context.rules.ask.push(permissionEntryToRule("bash:npm test:*", "ask"));
+  assert.equal(await decide("git push>push.log"), "deny");
+  assert.equal(await decide("git status && git   push origin main"), "deny");
+  assert.equal(await decide("CI=1 npm test"), "ask");
+  assert.equal(await decide("CI=1 npm test --silent > log"), "ask");
+  assert.equal(await decide("git pushx>push.log"), "allow");
+  assert.equal(await decide("echo 'git push'"), "allow");
+  // The argument view is only for restrictions, never new grants.
+  const exact = fixture("bash:npm test");
+  assert.equal(await exact.decide("CI=1 npm test"), "ask");
+  assert.equal(await exact.decide("npm test>test.log"), "ask");
+});
+
 test("upgrading existing overlapping preferences keeps their old restriction until edited", async () => {
   const { context, decide } = fixture();
   const old = normalizePermissionSettings({ disallowedTools: ["bash"], allowedTools: ["bash:git status"] }, true);

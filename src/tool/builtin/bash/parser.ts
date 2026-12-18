@@ -40,6 +40,8 @@ export function parseBash(command: string): Tree | undefined {
 export interface BashCommandList {
   /** Source text of every simple command, including ones nested in substitutions, subshells, and control flow. */
   commands: string[];
+  /** Command names and arguments alone. Never use these to grant permission. */
+  restrictionTargets: Map<string, string>;
   hasError: boolean;
   /** Only literal commands linked by ordinary list and pipeline operators. */
   simpleChain: boolean;
@@ -60,10 +62,20 @@ export function splitBashCommands(command: string): BashCommandList | undefined 
     return undefined;
   }
   try {
-    const commands = tree.rootNode
-      .descendantsOfType("command")
-      .filter((node): node is Node => node !== null)
-      .map(bashCommandSource);
+    const commands: string[] = [];
+    const restrictionTargets = new Map<string, string>();
+    for (const node of tree.rootNode.descendantsOfType("command")) {
+      if (!node) continue;
+      const source = bashCommandSource(node);
+      commands.push(source);
+      // Environment assignments and redirects are not part of the command
+      // name or arguments. Keep quoting and whitespace inside each argument.
+      const name = node.childForFieldName("name");
+      if (!name) continue;
+      const args = node.childrenForFieldName("argument").flatMap(arg => arg ? [arg.text] : []);
+      const target = [name.text, ...args].join(" ");
+      if (target !== source) restrictionTargets.set(source, target);
+    }
     // Redirections can execute without a simple command, or apply to a whole
     // compound statement. Those effects must also be covered by allow rules.
     for (const node of tree.rootNode.descendantsOfType("redirected_statement")) {
@@ -81,7 +93,7 @@ export function splitBashCommands(command: string): BashCommandList | undefined 
       }
     }
     const simpleChain = isSimpleChain(tree.rootNode);
-    return { commands, hasError: tree.rootNode.hasError, simpleChain };
+    return { commands, restrictionTargets, hasError: tree.rootNode.hasError, simpleChain };
   } finally {
     tree.delete();
   }
