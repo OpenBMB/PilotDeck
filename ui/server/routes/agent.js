@@ -192,6 +192,7 @@ function validateBranchName(branchName) {
 
   // Git branch name rules
   const invalidPatterns = [
+    { pattern: /^-/, message: 'Branch name cannot start with a hyphen' },
     { pattern: /^\./, message: 'Branch name cannot start with a dot' },
     { pattern: /\.$/, message: 'Branch name cannot end with a dot' },
     { pattern: /\.\./, message: 'Branch name cannot contain consecutive dots (..)' },
