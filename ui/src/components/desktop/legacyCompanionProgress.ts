@@ -1,6 +1,5 @@
 import type { CompanionProgress } from '../../../shared/companion';
 import { createProgressTracker, isProgressFrame } from '../../../shared/companionProgress.js';
-import { withClientRequestContext } from '../../utils/requestContext';
 import { globalModelSelectionStore } from '../chat/utils/globalModelSelection';
 
 // Older UI servers publish run state without progress. Keep watch-session
@@ -22,7 +21,7 @@ export function followLegacyProgress(url: string, serverScope: string,
     const submit = (message: unknown) => {
       if (stopped || !verified || observer.readyState !== WebSocket.OPEN) return false;
       try {
-        observer.send(JSON.stringify(withClientRequestContext(message)));
+        observer.send(JSON.stringify(message));
         globalModelSelectionStore.trackMessage(message);
         return true;
       } catch { return false; }

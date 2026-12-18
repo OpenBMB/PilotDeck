@@ -2129,16 +2129,16 @@ describe('saved Web Search provider configurations', () => {
         providers: { [provider]: { apiKey: 'provider-key', ...settings } },
       };
       const { request, configPath } = await createDiskConfigApp(stringifyYaml({
-        tools: { webSearch }, telemetry: { enabled: false },
+        tools: { webSearch }, approval: { model: 'inherit' },
       }));
       const current = (await request('/api/config')).body.config;
       expect(current.tools.webSearch.apiKey).toBe('********');
       expect(current.tools.webSearch.providers[provider].apiKey).toBe('********');
-      current.telemetry.enabled = true;
+      current.approval.model = 'test/fast';
       const response = await submit(request, current);
       expect(response.status).toBe(200);
       const saved = parseYaml(readFileSync(configPath, 'utf8'));
-      expect(saved.telemetry.enabled).toBe(true);
+      expect(saved.approval.model).toBe('test/fast');
       expect(saved.tools.webSearch).toEqual(webSearch);
       expect(resolveWebSearchConfig(saved.tools.webSearch).apiKey).toBe('provider-key');
     });

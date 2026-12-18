@@ -6164,7 +6164,7 @@
 @media (max-width: 767px) {
   :where(.pilotdeck-settings-app) .office-service-grid { grid-template-columns: minmax(0, 1fr); }
 }
-/* Security & privacy */
+/* Permissions */
 :where(.pilotdeck-settings-app) .settings-page.security-settings-page .page-header {
   padding-bottom: 18px;
 }

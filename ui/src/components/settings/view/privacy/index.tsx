@@ -14,9 +14,7 @@ import { ConfigSaveError } from '../../shared/view';
 import { GeneralSelectControl, GeneralSettingRow, GeneralSettingsIcon } from '../../shared/view/GeneralSettingsPrimitives';
 import { showSettingsSuccess } from '../../shared/SettingsSuccessToast';
 import { configToYamlString, safeParseYaml } from '../modelPool/utils/configYaml';
-import { readTelemetryEnabled, setTelemetryEnabled } from './utils/telemetry';
 import PermissionRulesSection from './components/PermissionRulesSection';
-import TelemetrySection from './components/TelemetrySection';
 import './privacy.css';
 
 export default function PrivacySections({ title, projects = [] }: { title: string; projects?: SettingsProject[] }) {
@@ -145,10 +143,6 @@ export default function PrivacySections({ title, projects = [] }: { title: strin
         </div>
       </section>
       <ConfigSaveError error={error} />
-      <TelemetrySection enabled={readTelemetryEnabled(raw)} loading={loading || savingConfig} onToggle={value => {
-        const nextRaw = setTelemetryEnabled(raw, value);
-        if (nextRaw) void commitRaw(nextRaw);
-      }} />
     </div>
   );
 }

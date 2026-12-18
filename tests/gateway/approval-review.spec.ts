@@ -46,7 +46,6 @@ model:
 runtime: { python: { enabled: false } }
 extension:
   builtinPluginsEnabled: { windows-skills: false, browser-use: false, funasr: false }
-telemetry: { enabled: false }
 ${model === undefined ? "" : "approval: { model: '" + model + "' }"}
 `);
   await configure();

@@ -21,7 +21,7 @@ class Socket extends EventTarget {
   onclose: (() => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
   constructor() { super(); Socket.instances.push(this); }
-  send() {}
+  send = vi.fn<(data: string) => void>();
   receive(message: unknown) { this.onmessage?.({ data: JSON.stringify(message) }); }
   close() { this.dispatchEvent(new Event('close')); this.onclose?.(); }
 }
@@ -44,6 +44,23 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup(); vi.unstubAllGlobals(); vi.clearAllMocks(); Socket.instances = []; localStorage.clear();
+});
+
+it('sends queued and live frames without adding client attribution', () => {
+  let send!: ReturnType<typeof useWebSocket>['sendMessage'];
+  function Sender() {
+    send = useWebSocket().sendMessage;
+    return null;
+  }
+  render(<WebSocketProvider><Sender /></WebSocketProvider>);
+  const socket = Socket.instances[0];
+  const queued = { type: 'check-session-status', sessionId: 'session-a' };
+  const live = { type: 'queue-input', item: { options: { sessionId: 'session-b' } } };
+  expect(send(queued)).toBe(true);
+  act(() => socket.onopen?.());
+  expect(send(live)).toBe(true);
+  expect(socket.send.mock.calls.map(([frame]) => JSON.parse(frame))).toEqual([queued, live]);
+  expect(localStorage.getItem('pilotdeck-device-id')).toBeNull();
 });
 
 it('delivers every frame in order without rerendering transport-only consumers', () => {

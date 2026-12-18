@@ -58,7 +58,6 @@ model:
 runtime: { python: { enabled: false } }
 extension:
   builtinPluginsEnabled: { windows-skills: false, browser-use: false, funasr: false }
-telemetry: { enabled: false }
 `);
   for (const [index, project] of projects.entries()) {
     await mkdir(join(project, '.pilotdeck'), { recursive: true });

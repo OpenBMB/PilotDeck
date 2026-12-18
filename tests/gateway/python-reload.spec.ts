@@ -81,7 +81,7 @@ test('retrying an unavailable Python installation keeps sessions until the envir
   const { PythonRuntimeManager } = await import('../../src/runtime/pythonRuntime.js');
   const home = await mkdtemp(join(tmpdir(), 'pilotdeck-python-retry-'));
   const configPath = join(home, 'pilotdeck.yaml');
-  await writeFile(configPath, 'agent: { model: test/model }\nmodel: { providers: { test: { protocol: openai, url: "https://example.test/v1", apiKey: fixture, models: { model: {} } } } }\ntelemetry: { enabled: false }\n');
+  await writeFile(configPath, 'agent: { model: test/model }\nmodel: { providers: { test: { protocol: openai, url: "https://example.test/v1", apiKey: fixture, models: { model: {} } } } }\n');
   const env = { PILOT_HOME: home, PILOTDECK_CONFIG_PATH: configPath, PILOTDECK_PYTHON_ROOT: home };
   let repaired = false;
   t.mock.method(PythonRuntimeManager.prototype as unknown as { prepare(): Promise<unknown> }, 'prepare', async () => {
@@ -122,7 +122,6 @@ model:
       models: { model: {} }
 extension:
   builtinPluginsEnabled: { windows-skills: false, browser-use: false, funasr: false }
-telemetry: { enabled: false }
 `);
   const env = { PATH: process.env.PATH, PILOT_HOME: home, PILOTDECK_CONFIG_PATH: configPath, PILOTDECK_PYTHON_ROOT: home };
   let release!: () => void, launched!: () => void;

@@ -18,7 +18,6 @@ import type {
   CronUpdateResult,
 } from "../../cron/protocol/types.js";
 import type { CanonicalMessage, CanonicalUsage } from "../../model/index.js";
-import type { TelemetryExecutionKind, TelemetryModule } from "../../telemetry/index.js";
 import type { SessionInfo as ProjectSessionInfo } from "../../session/index.js";
 import type {
   PilotDeckElicitationAnswer,
@@ -97,9 +96,6 @@ export type TurnUsage = CanonicalUsage;
 export type GatewayTurnOptions = { signal?: AbortSignal };
 
 export type GatewaySubmitTurnInput = {
-  /** Opaque diagnostics supplied by an authenticated host; never authorization. */
-  requestContext?: Pick<import("../../network/requestContext.js").RequestContext,
-    "userId" | "deviceId" | "clientVersion" | "parentRequestId">;
   sessionKey: string;
   channelKey: GatewayChannelKey;
   message: string;
@@ -128,11 +124,6 @@ export type GatewaySubmitTurnInput = {
   maxTurns?: number;
   /** Hard wall-clock limit for this turn. The gateway aborts and closes the session when exceeded. */
   timeoutMs?: number;
-  telemetry?: {
-    ownerModule?: TelemetryModule;
-    executionKind?: TelemetryExecutionKind;
-    phase?: string;
-  };
   /**
    * Channel-specific synthetic messages appended to the turn input.
    * These are stored in the transcript with `metadata.synthetic: true`

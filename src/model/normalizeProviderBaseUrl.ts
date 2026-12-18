@@ -1,5 +1,5 @@
 /**
- * Normalize provider API base URL for telemetry (no credentials, query, or fragment).
+ * Normalize provider API base URL (no credentials, query, or fragment).
  */
 export function normalizeProviderBaseUrl(raw: string): string | undefined {
   const trimmed = raw.trim();

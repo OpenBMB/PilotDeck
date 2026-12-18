@@ -33,7 +33,6 @@ import { computeNextRunAt, CRON_SCHEDULE_COMPUTATION_VERSION, isValidCalendarSch
 import { CronScheduler } from "./CronScheduler.js";
 import { prepareCronWorkspace } from "./CronWorkspace.js";
 import { createCronTools } from "../tool/createCronTools.js";
-import type { TelemetryClient } from "../../telemetry/index.js";
 import type { CronTaskDetails, CronTaskDetailsMode } from "./CronTaskDetails.js";
 
 export type CronRuntimeLogger = {
@@ -49,7 +48,6 @@ export type CreateCronRuntimeOptions = {
   uuid?: () => string;
   logger?: CronRuntimeLogger;
   store?: CronTaskStore;
-  telemetry?: TelemetryClient;
   sessionOverrides?: SessionConfigOverrides;
   activeRunCount?: () => number;
   skipToolCreation?: boolean;
@@ -77,7 +75,6 @@ export class CronRuntime {
   private readonly now: () => Date;
   private readonly uuid: () => string;
   private readonly logger: CronRuntimeLogger;
-  private readonly telemetry?: TelemetryClient;
   private readonly onResultDelivery?: CronResultDeliveryHandler;
   private readonly onTurnEvent?: CronTurnEventHandler;
   private readonly onReminder?: CreateCronRuntimeOptions["onReminder"];
@@ -101,7 +98,6 @@ export class CronRuntime {
     this.now = options.now ?? (() => new Date());
     this.uuid = options.uuid ?? randomUUID;
     this.logger = options.logger ?? NOOP_LOGGER;
-    this.telemetry = options.telemetry;
     this.onResultDelivery = options.onResultDelivery;
     this.onTurnEvent = options.onTurnEvent;
     this.onReminder = options.onReminder;
@@ -141,33 +137,6 @@ export class CronRuntime {
       onResultDelivery: this.onResultDelivery,
       onTurnEvent: this.onTurnEvent,
       onReminder: this.onReminder,
-      onPhaseEvent: (event) => {
-        this.telemetry?.trackFeatureLoopStage({
-          module: "cron_job",
-          loopStage: "module_event",
-          outcome: event.phase === "cron_failed" ? "failed" : "success",
-          sessionId: event.runId,
-          metadata: {
-            phase: event.phase,
-            runId: event.runId,
-            taskId: event.taskId,
-            title: event.title,
-          },
-        });
-        if (event.error) {
-          this.telemetry?.trackError(event.error.message, {
-            module: "cron_job",
-            loopStage: "loop_end",
-            errorCategory: "loop_error",
-            code: event.error.code,
-            sessionId: event.runId,
-            metadata: {
-              taskId: event.taskId,
-              phase: event.phase,
-            },
-          });
-        }
-      },
     });
     this.scheduler = new CronScheduler({
       config: this.config,
@@ -301,17 +270,6 @@ export class CronRuntime {
       await this.releaseTaskSession(task);
       throw error;
     }
-    this.telemetry?.trackFeatureLoopStage({
-      module: "cron_job",
-      loopStage: "module_event",
-      outcome: "success",
-      sessionId: sessionKey,
-      metadata: {
-        phase: "task_created",
-        taskId,
-        scheduleType: schedule.type,
-      },
-    });
     this.scheduler?.poke();
     if (!input.name && input.generateInstructions !== true) this.scheduleTitle(task);
     return { task, nextRuns: previewCronSchedule(schedule, savedAt, timezone) };

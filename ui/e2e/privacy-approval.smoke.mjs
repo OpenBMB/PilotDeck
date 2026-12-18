@@ -139,6 +139,10 @@ for (const [lang, mode] of [
     };
     try {
       await expect(rows).toHaveCount(6, { timeout: 18000 });
+      await expect(root.locator('h2')).toHaveText(
+        lang === 'zh-CN' ? ['工具规则', '权限审批'] : ['Tool rules', 'Permission approvals'],
+      );
+      await expect(root.getByRole('switch')).toHaveCount(0);
       const project = root.locator('.security-heading select');
       await expect(project.locator('option')).toHaveText(
         lang === 'zh-CN' ? ['所有项目', '通用对话'] : ['All projects', 'General conversations'],

@@ -83,11 +83,6 @@ export function buildOpenAIResponsesRequest(
       ? mapSpeedToOpenAIServiceTier(request.speed)
       : undefined,
     stream: request.stream,
-    metadata: request.metadata
-      ? Object.fromEntries(
-          Object.entries(request.metadata).map(([key, value]) => [key, String(value)]),
-        )
-      : undefined,
     store: false,
   };
 

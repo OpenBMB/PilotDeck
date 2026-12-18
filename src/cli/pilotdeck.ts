@@ -19,7 +19,6 @@ import { createLocalGateway } from "./createLocalGateway.js";
 import { bindWeixinLogin, startPilotDeckServer } from "./pilotdeckServer.js";
 import { installGlobalProxy, reinstallGlobalProxy } from "./proxy.js";
 import { createShutdownAndExit } from "./shutdownCoordinator.js";
-import { createTelemetryCollector } from "../telemetry/index.js";
 
 await installGlobalProxy();
 
@@ -31,11 +30,6 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
     const pilotHome = resolvePilotHome(env);
     const snapshot = loadPilotConfig({ projectRoot, env });
     registerDiagnosticSecrets(snapshot.config);
-    const telemetry = createTelemetryCollector({
-      env, pilotHome,
-      enabled: snapshot.config.telemetry?.enabled,
-    });
-
     // Apply proxy from config (env-based proxy from top-level installGlobalProxy
     // takes precedence; this fills in when only pilotdeck.yaml has a proxy).
     if (snapshot.config.proxy?.url) {
@@ -69,7 +63,6 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
         pilotHome,
         sessionOverrides,
         logger: alwaysOnLogger,
-        telemetry,
         onWorktreeCreated: (runId, cwd) => {
           deferredBroadcast?.("worktree_created", { runId, cwd });
         },
@@ -89,7 +82,6 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
         pilotHome,
         sessionOverrides,
         logger: cronLogger,
-        telemetry,
         onTurnEvent: (sessionKey, channelKey, event) => {
           deferredBroadcast?.("always-on:turn-event", { sessionKey, channelKey, event });
         },
@@ -113,7 +105,6 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       extraTools: [...(alwaysOn?.getTools() ?? []), ...(cron?.getTools() ?? [])],
       sessionOverrides,
       cron,
-      telemetry,
     });
 
     const standaloneApply = createApplyHandler({
@@ -121,7 +112,6 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       pilotHome,
       sessionOverrides,
       alwaysOnConfig: snapshot.config.alwaysOn,
-      telemetry,
       onTurnEvent: (sessionKey, channelKey, event) => {
         deferredBroadcast?.("always-on:turn-event", { sessionKey, channelKey, event });
       },
@@ -152,10 +142,6 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
     let reloadChain = Promise.resolve();
 
     configStore.subscribe((event) => {
-      if (event.changedPaths.some((p) => p.startsWith("telemetry.") || p === "telemetry")) {
-        telemetry.setEnabled(event.nextSnapshot.config.telemetry?.enabled ?? false);
-      }
-
       const aoChanged = event.changedPaths.some((p) => p.startsWith("alwaysOn.") || p === "alwaysOn");
       const cronChanged = event.changedPaths.some((p) => p.startsWith("cron.") || p === "cron");
       const proxyChanged = event.changedPaths.some((p) => p.startsWith("proxy.") || p === "proxy");
@@ -214,7 +200,6 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
         pilotHome,
         sessionOverrides,
         alwaysOnConfig: config.alwaysOn,
-        telemetry,
         onTurnEvent: (sessionKey, channelKey, event) => {
           deferredBroadcast?.("always-on:turn-event", { sessionKey, channelKey, event });
         },
@@ -448,11 +433,9 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
     const stop = async () => {
       try {
         await channelStatePersistence.flush();
-        console.log(`[telemetry] shutdown snapshot ${JSON.stringify(telemetry.snapshot())}`);
         disposeGateway();
         await alwaysOn?.stop();
         await cron?.stop();
-        await telemetry.shutdown();
       } catch (error) {
         console.warn(`[runtime] stop failed: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -460,12 +443,10 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
     const shutdownAndExit = createShutdownAndExit(stop, (exitCode) => process.exit(exitCode));
     process.on("uncaughtException", (error) => {
       console.error('[runtime] uncaughtException:', error.stack ?? error.message);
-      telemetry.trackError(error, { module: "runtime", metadata: { source: "uncaughtException" } });
       void shutdownAndExit(1);
     });
     process.on("unhandledRejection", (reason) => {
       console.error('[runtime] unhandledRejection:', reason instanceof Error ? reason.stack ?? reason.message : String(reason));
-      telemetry.trackError(reason, { module: "runtime", metadata: { source: "unhandledRejection" } });
       void shutdownAndExit(1);
     });
     process.on("SIGINT", () => {

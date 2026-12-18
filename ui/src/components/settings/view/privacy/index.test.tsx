@@ -51,11 +51,11 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
-it('puts rules first, then approval and data privacy in Review for me', async () => {
+it('shows only rules and approval in Review for me, in that order', async () => {
   Object.assign(permissions, { mode: 'autoReview' });
   await open();
   expect(screen.getAllByRole('heading', { level: 2 }).map(heading => heading.textContent)).toEqual([
-    'permissions.rules', 'permissions.approvals', 'permissions.dataPrivacy',
+    'permissions.rules', 'permissions.approvals',
   ]);
   expect(screen.getByRole('region', { name: 'permissions.approvals' }).contains(
     screen.getByRole('combobox', { name: 'permissions.approvalModel' }),
@@ -194,7 +194,7 @@ it('requires confirmation for blanket shell grants and does not save on cancella
   expect(writes()).toHaveLength(0);
 });
 
-it('does not edit from a stale cache on a failed load, and telemetry remains independent', async () => {
+it('does not edit from a stale cache on a failed load, and review model selection remains independent', async () => {
   localStorage.setItem('pilotdeck-settings', JSON.stringify({ allowedTools: ['stale'] }));
   request.mockResolvedValueOnce(Response.json({ permissions: {} }));
   render(<PrivacySections title="Privacy" />);
@@ -205,8 +205,9 @@ it('does not edit from a stale cache on a failed load, and telemetry remains ind
   click('permissions.retry');
   await screen.findByText('permissions.newRule');
   expect(getPilotDeckSettings().allowedTools).toEqual([]);
-  fireEvent.click(screen.getByRole('switch'));
-  expect(commitRaw).toHaveBeenCalledWith(expect.stringContaining('enabled: true'));
+  expect(screen.queryByRole('switch')).toBeNull();
+  select('permissions.approvalModel', 'local/fast/v2');
+  expect(commitRaw).toHaveBeenCalledWith(expect.stringContaining('model: local/fast/v2'));
   expect(commitRaw).toHaveBeenCalledWith(expect.stringContaining('other: 1'));
   expect(writes()).toEqual([]);
 });

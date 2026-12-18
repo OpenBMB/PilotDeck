@@ -205,7 +205,7 @@
       "mcpServers": "MCP Servers",
       "officePreview": "Office Preview",
       "computerUse": "Computer Use",
-      "privacy": "Security & Privacy",
+      "privacy": "Permissions",
       "advanced": "Advanced",
       "system": "System",
       "about": "About"
@@ -225,7 +225,7 @@
       "mcpServers": "Connect local tools and remote services so agents can safely use external capabilities and context.",
       "officePreview": "Choose how Office documents are previewed. PDFs always open in the built-in viewer.",
       "computerUse": "Let PilotDeck view your screen and operate local applications.",
-      "privacy": "Configure tool rules, the review model and data privacy preferences.",
+      "privacy": "Configure tool rules and the review model.",
       "advanced": "Manage application retry, service, and environment variable settings.",
       "about": "View the current version and check for updates.",
       "aboutWeb": "View the current version and GitHub Releases."
@@ -248,7 +248,7 @@
       "mcpServers": "Extensions / MCP Servers",
       "officePreview": "Extensions / Office Preview",
       "computerUse": "Computer Use",
-      "privacy": "Security & Privacy",
+      "privacy": "Permissions",
       "advanced": "Advanced",
       "about": "About"
     },
@@ -452,10 +452,6 @@
     },
     "permissions": {
       "detail": "Manage allowed and blocked tool rules"
-    },
-    "telemetry": {
-      "title": "Telemetry",
-      "detail": "Send anonymous usage data to help improve the product"
     },
     "gateway": {
       "detail": "Connect Feishu, WeChat, and other IM channels"
@@ -727,7 +723,6 @@
     "path": "Path",
     "preview": "Rule preview",
     "save": "Save rule",
-    "dataPrivacy": "Data and privacy",
     "groups": {
       "common": "Common",
       "files": "Files",
@@ -873,10 +868,6 @@
       "sudo": "Run as another user",
       "removeItem": "Remove items in PowerShell",
       "del": "Delete files recursively"
-    },
-    "telemetry": {
-      "title": "Anonymous usage data",
-      "description": "Send anonymous feature usage and performance data to help improve PilotDeck. Conversations, file contents, and credentials are never included."
     },
     "approvals": "Permission approvals",
     "approvalModel": "Review model",

@@ -23,8 +23,7 @@ import { StreamingCheckpointManager } from "./StreamingCheckpoint.js";
 import { buildLiteLLMContinuationRequest } from "./continuationRequest.js";
 import { requestFingerprint } from "./requestFingerprint.js";
 import { NetworkFetchError, networkFetch } from "../../network/fetch.js";
-import { randomUUID } from "node:crypto";
-import { mergeRequestHeaders, requestContextHeaders, requestHeadersMode, type RequestContext } from "../../network/requestContext.js";
+import { providerHeaders } from "../../network/httpHeaders.js";
 
 export type ModelTransport = typeof fetch;
 
@@ -35,7 +34,6 @@ type StreamEndpointSelection = {
 };
 
 export type ModelRuntimeOptions = {
-  requestContext?: RequestContext;
   fetch?: ModelTransport;
   googleClientFactory?: GoogleClientFactory;
   signal?: AbortSignal;
@@ -84,7 +82,6 @@ export async function complete(
   config: ModelConfig,
   options: ModelRuntimeOptions = {},
 ) {
-  options = { ...options, requestContext: { ...options.requestContext, operationId: randomUUID() } };
   const nonStreamingRequest = { ...request, stream: false };
   const { provider } = validateModelRequest(nonStreamingRequest, config);
   const maxRetries = options.requestMaxRetries ?? provider.retry?.requestMaxRetries ?? DEFAULT_REQUEST_MAX_RETRIES;
@@ -133,7 +130,6 @@ export async function* streamModel(
   config: ModelConfig,
   options: ModelRuntimeOptions = {},
 ): AsyncIterable<CanonicalModelEvent> {
-  options = { ...options, requestContext: { ...options.requestContext, operationId: randomUUID() } };
   const streamingRequest = { ...request, stream: true };
   const { provider } = validateModelRequest(streamingRequest, config);
   const budget = options.retryBudget ?? new StreamRetryBudget();
@@ -169,7 +165,7 @@ export async function* streamModel(
       model: currentRequest.model,
       providerBaseUrl: normalizeProviderBaseUrl(provider.url),
       requestFingerprint: requestFingerprint(currentRequest),
-      metadata: { ...currentRequest.metadata, requestOperationId: options.requestContext?.operationId },
+      metadata: currentRequest.metadata,
     };
     const body = buildModelRequest(currentRequest, config);
     if (process.env.PILOTDECK_DUMP_REQUEST === "1") {
@@ -352,7 +348,7 @@ async function sendGoogleCompleteRequest(
     }) as Record<string, unknown>, options.signal);
     const client = (options.googleClientFactory ?? createGoogleClient)({
       ...provider,
-      headers: mergeRequestHeaders(requestContextHeaders(options.requestContext, { mode: provider.requestHeadersMode }), provider.headers),
+      headers: providerHeaders(provider.headers),
     });
     return await client.models.generateContent(body as unknown as GoogleRequestBody);
   } catch (error) {
@@ -380,7 +376,7 @@ async function* streamGoogleProviderRequest(params: {
       model: currentRequest.model,
       providerBaseUrl: normalizeProviderBaseUrl(params.provider.url),
       requestFingerprint: requestFingerprint(currentRequest),
-      metadata: { ...currentRequest.metadata, requestOperationId: params.options.requestContext?.operationId },
+      metadata: currentRequest.metadata,
     };
     const streamAbort = new AbortController();
     const detachAbort = params.options.signal ? forwardAbort(params.options.signal, streamAbort) : undefined;
@@ -411,7 +407,7 @@ async function* streamGoogleProviderRequest(params: {
       // either the idle timeout or the provider's request timeout here.
       const client = (params.options.googleClientFactory ?? createGoogleClient)({
         ...params.provider,
-        headers: mergeRequestHeaders(requestContextHeaders(params.options.requestContext, { mode: params.provider.requestHeadersMode }), params.provider.headers),
+        headers: providerHeaders(params.provider.headers),
         timeoutMs: undefined,
       });
       const streamIdleTimeoutMs = resolveStreamIdleTimeout(params.provider, params.options);
@@ -760,7 +756,7 @@ async function sendProviderRequest(
   try {
     const fetchOptions: RequestInit = {
       method: "POST",
-      headers: buildProviderHeaders(provider, finalBody, options?.requestContext),
+      headers: buildProviderHeaders(provider, finalBody),
       body: JSON.stringify(finalBody),
       signal: requestSignal,
     };
@@ -829,10 +825,7 @@ async function sendWithEndpointFallback(
   };
   let lastResponse: Response | undefined;
   const dispatch = (endpoint: string, body = fetchOptions.body) => {
-    // Endpoint and parameter fallbacks are distinct wire requests in one operation.
-    const headers = mergeRequestHeaders(fetchOptions.headers as Record<string, string>,
-      requestHeadersMode(provider.requestHeadersMode) === "off" ? {} : { "x-pilotdeck-request-id": randomUUID() });
-    return networkFetch(endpoint, { ...fetchOptions, headers, body }, networkOptions);
+    return networkFetch(endpoint, { ...fetchOptions, body }, networkOptions);
   };
   for (const endpoint of endpoints) {
     if (lastResponse) {
@@ -877,11 +870,8 @@ async function shouldUseEndpointResponse(
   }
 }
 
-export function buildProviderHeaders(provider: ProviderConfig, body?: unknown, context?: RequestContext): HeadersInit {
-  const headers: Record<string, string> = mergeRequestHeaders({
-    "content-type": "application/json",
-    ...requestContextHeaders(context, { mode: provider.requestHeadersMode }),
-  }, provider.headers);
+export function buildProviderHeaders(provider: ProviderConfig, body?: unknown): HeadersInit {
+  const headers = providerHeaders(provider.headers, { "content-type": "application/json" });
 
   // Defensive trim: parseModelConfig already strips whitespace from
   // apiKey, but a programmatic caller could hand a ProviderConfig in

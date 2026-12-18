@@ -44,7 +44,7 @@ export async function generateCronTaskDetails(input: {
       }] }],
       maxOutputTokens: 4096,
       metadata: { purpose, sessionId: input.sessionId, turnId },
-    }, { signal, requestContext: { purpose, sessionId: input.sessionId, turnId } });
+    }, { signal });
     const result = await Promise.race([completion, aborted]);
     signal.throwIfAborted();
     failure = "invalid_response";

@@ -2160,24 +2160,6 @@ function looksLikeEnvVarName(value: string): boolean {
   return /^[A-Z0-9_]+$/.test(value);
 }
 
-type MemoryTelemetryLike = {
-  trackFeatureLoopStage?: (input: Record<string, unknown>) => void;
-  trackError?: (error: unknown, input?: Record<string, unknown>) => void;
-};
-
-function resolveMemoryTelemetry(runtime: Record<string, unknown> | undefined): MemoryTelemetryLike | undefined {
-  const telemetry = runtime?.telemetry;
-  return typeof telemetry === "object" && telemetry !== null ? telemetry as MemoryTelemetryLike : undefined;
-}
-
-function memoryPhaseFromLabel(label: string): "retrieve" | "capture" | "index" | "dream" {
-  const normalized = label.toLowerCase();
-  if (normalized.includes("retrieve") || normalized.includes("retrieval") || normalized.includes("recall")) return "retrieve";
-  if (normalized.includes("dream") || normalized.includes("rewrite")) return "dream";
-  if (normalized.includes("capture") || normalized.includes("extract")) return "capture";
-  return "index";
-}
-
 export class LlmMemoryExtractor {
   constructor(
     private readonly config: Record<string, unknown>,
@@ -2267,21 +2249,6 @@ export class LlmMemoryExtractor {
     if (!selection.baseUrl) {
       throw new Error(`${input.requestLabel} provider "${selection.provider}" does not have a baseUrl`);
     }
-    const telemetry = resolveMemoryTelemetry(this.runtime);
-    telemetry?.trackFeatureLoopStage?.({
-      module: "memory",
-      ownerModule: "memory",
-      executionKind: "memory",
-      phase: memoryPhaseFromLabel(input.requestLabel),
-      loopStage: "model_request",
-      outcome: "success",
-      metadata: {
-        provider: selection.provider,
-        model: selection.model,
-        providerBaseUrl: selection.baseUrl,
-        requestLabel: input.requestLabel,
-      },
-    });
     const apiKey = await this.resolveApiKey(selection.provider);
     const headers = new Headers(selection.headers);
     if (!headers.has("content-type")) headers.set("content-type", "application/json");
@@ -2391,58 +2358,14 @@ export class LlmMemoryExtractor {
     } catch (error) {
       input.signal?.throwIfAborted();
       if (!("response_format" in body)) {
-        telemetry?.trackError?.(error, {
-          module: "memory",
-          ownerModule: "memory",
-          executionKind: "memory",
-          phase: memoryPhaseFromLabel(input.requestLabel),
-          loopStage: "model_request",
-          errorCategory: "model_request_error",
-          metadata: {
-            provider: selection.provider,
-            model: selection.model,
-            providerBaseUrl: selection.baseUrl,
-          },
-        });
         throw error;
       }
       const fallbackBody = { ...body };
       delete fallbackBody.response_format;
-      try {
-        response = await executeWithRetry(fallbackBody);
-      } catch (fallbackError) {
-        telemetry?.trackError?.(fallbackError, {
-          module: "memory",
-          ownerModule: "memory",
-          executionKind: "memory",
-          phase: memoryPhaseFromLabel(input.requestLabel),
-          loopStage: "model_request",
-          errorCategory: "model_request_error",
-          metadata: {
-            provider: selection.provider,
-            model: selection.model,
-            providerBaseUrl: selection.baseUrl,
-          },
-        });
-        throw fallbackError;
-      }
+      response = await executeWithRetry(fallbackBody);
     }
 
     const payload = await response.json();
-    telemetry?.trackFeatureLoopStage?.({
-      module: "memory",
-      ownerModule: "memory",
-      executionKind: "memory",
-      phase: memoryPhaseFromLabel(input.requestLabel),
-      loopStage: "model_response",
-      outcome: "success",
-      metadata: {
-        provider: selection.provider,
-        model: selection.model,
-        providerBaseUrl: selection.baseUrl,
-        requestLabel: input.requestLabel,
-      },
-    });
     if (apiType === "openai-responses" || apiType === "responses") return extractResponsesText(payload);
     if (apiType === "anthropic") return extractAnthropicMessagesText(payload);
     if (apiType === "google") return extractGoogleGenerateContentText(payload);

@@ -28,8 +28,6 @@ extension:
     funasr: false
 memory:
   enabled: false
-telemetry:
-  enabled: false
 model:
   providers:
     alpha:

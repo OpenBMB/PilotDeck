@@ -132,7 +132,7 @@ export function createApprovalReviewer(options: Options): ApprovalReviewer {
           maxOutputTokens: Math.max(512, 128 * jobs.length),
           thinking: { enabled: false, mode: "off" },
           metadata: { purpose: "permission_review" },
-        }, { signal, requestMaxRetries: 0, requestContext: { purpose: "permission-review" } }), signal);
+        }, { signal, requestMaxRetries: 0 }), signal);
         signal.throwIfAborted();
         inputTokens += response.usage?.inputTokens ?? 0;
         outputTokens += response.usage?.outputTokens ?? 0;

@@ -47,7 +47,6 @@ export type PilotRawConfig = {
   alwaysOn?: unknown;
   cron?: unknown;
   tools?: unknown;
-  telemetry?: unknown;
   proxy?: unknown;
   webui?: unknown;
 };
@@ -205,10 +204,6 @@ export type PilotAdaptersConfig = {
   webhook?: PilotPlatformAdapterConfig;
 };
 
-export type PilotTelemetryConfig = {
-  enabled: boolean;
-};
-
 export type PilotConfig = {
   runtime?: { python: { enabled: boolean } };
   agent: PilotAgentConfig;
@@ -222,7 +217,6 @@ export type PilotConfig = {
   alwaysOn?: AlwaysOnConfig;
   cron?: CronConfig;
   tools?: PilotToolsConfig;
-  telemetry?: PilotTelemetryConfig;
   proxy?: PilotProxyConfig;
 };
 

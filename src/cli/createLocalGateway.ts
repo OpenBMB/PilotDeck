@@ -125,7 +125,6 @@ import { SkillManager, migrateLegacyBundledSkillCopies } from "../extension/skil
 import { getPilotDeckInstallCommand, patchProjectScopedMcpSpec } from "../mcp/runtime/projectMcpSpec.js";
 import { createMcpToolCatalogRefresher } from "../mcp/runtime/McpToolRegistryBinding.js";
 import { ExtensionWatchManager, type ExtensionWatchEvent } from "./ExtensionWatchManager.js";
-import { createTelemetryCollector, type TelemetryClient } from "../telemetry/index.js";
 import { UploadStore } from "../gateway/dialog/UploadStore.js";
 import { DialogGatewayError } from "../gateway/dialog/errors.js";
 import { listModelCatalog, normalizeSessionModelSelection, restoreSessionModelSelection, validateExplicitModelSelection, validateModelSelection } from "../gateway/dialog/modelCatalog.js";
@@ -172,7 +171,6 @@ export type CreateLocalGatewayOptions = {
    * benchmark / headless runs where no interactive user is present.
    */
   autoElicitation?: boolean;
-  telemetry?: TelemetryClient;
 };
 
 export type SubsystemUpdate = {
@@ -258,8 +256,6 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     console.warn(`[pilotdeck] Could not migrate legacy skill '${failure.slug}': ${failure.message}`);
   }
   const now = () => new Date();
-  const telemetry = options.telemetry ?? createTelemetryCollector({ env, pilotHome });
-  const ownsTelemetry = !options.telemetry;
   let registry!: ProjectRuntimeRegistry;
   let router: SessionRouter | undefined;
   const extensionWatchManager = new ExtensionWatchManager({
@@ -289,7 +285,6 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     additionalWorkingDirectories: options.additionalWorkingDirectories,
     modelFactory: options.__testModelFactory,
     autoElicitation: options.autoElicitation,
-    telemetry,
     onProjectActivated: (activeProjectRoot) => extensionWatchManager.watchProject(activeProjectRoot),
   });
   const defaultRuntime = registry.resolve();
@@ -420,7 +415,6 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     funasrInstallCommand: getPilotDeckInstallCommand(),
     now,
     serverInfo: { mode: "in_process", projectKey: projectRoot },
-    telemetry,
     toolResultsDir: resolve(tmpdir(), "pilotdeck-tool-output", process.pid.toString()),
     cron: options.cron,
     skillManager,
@@ -754,9 +748,6 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
       stopConfigWatching();
       stopExtensionWatching();
       if (managedMcpPath) unwatchFile(managedMcpPath, refreshManagedMcp);
-      if (ownsTelemetry) {
-        void telemetry.shutdown();
-      }
     },
     bindServer: (server) => { boundServer = server; },
     isProjectBusy: (projectKey: string) => router!.hasActiveUserTurn(projectKey),
@@ -801,7 +792,6 @@ type ProjectRuntimeRegistryOptions = {
   /** @internal Test hook from `CreateLocalGatewayOptions.__testModelFactory`. */
   modelFactory?: (snapshot: PilotConfigSnapshot) => ModelRuntime;
   autoElicitation?: boolean;
-  telemetry: TelemetryClient;
   onProjectActivated?: (projectRoot: string) => void;
 };
 
@@ -1163,7 +1153,7 @@ class ProjectRuntimeRegistry {
     const snapshot = loadPilotConfig({ projectRoot, env: this.options.env });
     const baseModel = this.options.modelFactory
       ? this.options.modelFactory(snapshot)
-      : createModelRuntime(snapshot.config.model, { requestContext: { projectPath: projectRoot } });
+      : createModelRuntime(snapshot.config.model);
     this.usageCounter ??= new UsageCounter(this.options.pilotHome, this.options.now);
     const model = withUsageCounter(baseModel, this.usageCounter);
     const tokenAccounting = new TokenAccountingRuntime({
@@ -1188,7 +1178,6 @@ class ProjectRuntimeRegistry {
       customRouterRegistry: pluginRuntime,
       loadSkillPrompt: (extensionId) => pluginRuntime.loadSkillPrompt(extensionId),
       events: this.buildRouterEventBus(),
-      telemetry: this.options.telemetry,
     });
     const backgroundTasks = new BackgroundTaskRuntime({
       now: this.options.now,
@@ -1242,7 +1231,6 @@ class ProjectRuntimeRegistry {
       agentModel: snapshot.config.agent.model.id,
       projectRoot,
       now: this.options.now,
-      telemetry: this.options.telemetry,
     });
 
     const runtime: ProjectRuntime = {
@@ -1277,27 +1265,7 @@ class ProjectRuntimeRegistry {
         runtime.memoryMaintenanceRequested = false;
         try {
           await service.runDueScheduledMaintenance("scheduled");
-          this.options.telemetry.trackFeatureLoopStage({
-            module: "memory",
-            ownerModule: "memory",
-            executionKind: "memory",
-            phase: "maintenance",
-            loopStage: "module_event",
-            outcome: "success",
-            metadata: {
-              phase: "maintenance_completed",
-            },
-          });
         } catch (error) {
-          this.options.telemetry.trackError(error, {
-            module: "memory",
-            ownerModule: "memory",
-            executionKind: "memory",
-            phase: "maintenance",
-            loopStage: "loop_end",
-            errorCategory: "loop_error",
-            code: error instanceof Error ? error.name : "UnknownError",
-          });
           // eslint-disable-next-line no-console
           console.warn(
             `[pilotdeck] memory maintenance failed for project ${runtime.projectRoot}:`,
