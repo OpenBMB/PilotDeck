@@ -5,9 +5,9 @@ description: Partition selected session transcripts into capability-coherent mid
 
 # Extract Stages & Evidence
 
-Read `<work>/segments.md` (produced after 100% full-chunk reading of all selected sessions). Verify every selected session shows `N/N` chunks read (`Complete? = YES`); if any session is incomplete, finish reading its remaining chunks via `segment-sessions` first. When you need exact tool arguments or raw outputs around a candidate failing turn $t^*$, zoom into that narrow slice via `node "$SESSIONS" read <sessionId> --source auto --turns <start>-<end> --tool-chars 1200`. **Never** write custom Python/Node transcript-parsing scripts.
+Read `<work>/segments.json` and `<work>/segments.md` (already validated by `validate-segments.mjs` with `"ok": true`). When you need exact tool arguments or raw outputs around a candidate failing turn `failing_step`, zoom into that narrow slice via `node "$SESSIONS" read <sessionId> --source auto --turns <start>-<end> --tool-chars 1200`. **Never** write custom Python/Node transcript-parsing scripts.
 
-Across **all segments from all sessions** (especially middle and late segments where user corrections and implementation defects occur), extract recurring domain-mechanism subtasks, diagnose failures, and package structured evidence.
+Across **all segments from all sessions** (especially segments with `success: false` or user corrections), perform strict failure diagnosis, map each segment into an append-only **`SubtaskType` registry (`<work>/subtask-types.md`)**, and package structured evidence.
 
 **Diagnosis Isolation Rule**: Do NOT read `student-profile.md` during this step so each round's diagnosis stays independent of prior profiles.
 
@@ -23,16 +23,19 @@ Do not anchor skills only at the whole-task level (whole-task descriptions only 
 - **Goal**: General technical aim of this sub-procedure without private literals.
 - **Coverage**: Partition the session pool into at most $K=5$ capability-coherent stages.
 
-## 2. Failure Diagnosis & Failing Step ($t^*$)
+## 2. Failure Diagnosis, `failing_step` Localization & `SubtaskType` Registry
 
-For every stage with a user correction or task failure:
-1. Identify the **failure reason** visible in the trajectory.
-2. Locate the **decisive failing step $t^*$**: the earliest step after which success was no longer reachable without undoing prior actions.
-3. Record the **prefix steps strictly before $t^*$** (from stage start to $t^*-1$) separately from post-hoc diagnosis — trigger authors may ONLY use pre-$t^*$ observable cues.
-4. Classify **Scope**:
-   - `stage`: The error belongs to a recurring subtask stage.
-   - `general`: The error belongs to global formatting/reporting conventions. General issues update `<work>/global-conventions.md`, not a specific skill.
-5. Note any demonstrated **student weakness** (for Step 3 `profile-student`).
+For every failed segment (`success: false`) or user correction:
+1. Diagnose with exact fields (from ExpeDistillation `TRIAL_FAILURE_ANALYSIS`):
+   - **`reason`**: concrete observed failure cause;
+   - **`failing_step` ($t^*$)**: single integer turn number (`1..total_turns`) where the trial went decisively wrong (must fall inside one validated segment `[start, end]` in `<work>/segments.json`);
+   - **`scope`**: `subtask` (belongs to a concrete domain-mechanism segment) or `general` (format error, spinning, early give-up — goes ONLY to `student-profile.md` / `global-conventions.md`, **NEVER** a skill card);
+   - **`model_note`** (for Step 3 `profile-student`) and **`playbook_note`** (for `<work>/global-conventions.md`).
+2. Record the **prefix steps strictly before `failing_step`** (from segment `start` to `failing_step - 1`) separately from post-hoc diagnosis — trigger authors may ONLY use pre-$t^*$ observable cues.
+3. **Append-Only `SubtaskType` Registry (`<work>/subtask-types.md`)**:
+   - Map every `scope: subtask` segment into an existing `SubtaskType` (`type/NNN`: `name` + `entry_state`) or append a new `SubtaskType` when no existing type matches.
+   - Because each `SubtaskType` owns **at most ONE skill card** (`skill_id` ↔ `type/NNN`), orthogonality is enforced structurally.
+   - Write `<work>/subtask-types.md` listing every `type/NNN`, its `name`, `entry_state`, and member segments.
 
 ## 3. Evidence Packaging
 

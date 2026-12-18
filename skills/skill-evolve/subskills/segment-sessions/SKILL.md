@@ -22,34 +22,23 @@ For each selected `<sessionId>` in `<work>/candidates.md`:
    - **NEVER** stop after `chunk 1/N` — early chunks mostly contain repo orientation, while decisive user corrections and implementation defects usually occur in middle and late chunks.
    - **NEVER** write ad-hoc Python/Node JSONL parsers; always reuse `$SESSIONS`.
 
-## 2. Lossless Trajectory Segmentation
+## 2. Lossless Trajectory Segmentation & Setup-Folding (D7 Coverage)
 
-While reading chunks `1/N..N/N`, partition each session's full turn range `1..T` into contiguous, non-overlapping segments whenever the user shifts task, subsystem, or phase. For every segment record:
+While reading chunks `1/N..N/N`, partition each session's full turn range `1..T` into at most $K=8$ contiguous, non-overlapping 1-based inclusive segments `[start, end]` with **zero gaps and zero overlaps** (`first.start == 1`, `last.end == T`, `next.start == prev.end + 1`):
 
-- **Turn Range**: `Turn <start>–<end>`
-- **Subsystem / Technical Topic**: Concrete domain mechanism or component touched (never vague labels like "general work")
-- **User Prompts & Corrections**: Verbatim or near-verbatim user requests, redirections, and constraints
-- **Skill Read Log**: Exact `read_skill` / `SKILL.md` opens and the turn numbers where they occurred (or `None`)
-- **Errors & Retries**: Concrete tool/test failures, non-zero exit codes, or rejected attempts
-- **Outcome**: Accepted code/config change, unresolved blocker, or pure Q&A
+- **Setup / Discovery Folding Rule (from ExpeDistillation)**: **NEVER** give repo orientation, directory probing, environment setup, or initial doc discovery their own standalone segment. Fold setup/discovery turns into the nearest real capability segment so turn coverage stays complete (`1..T`) while the segment's `label` and `description` name the **real technical capability**, not the setup.
+- **Zero Dropped User Corrections**: Every non-empty user request or correction MUST fall inside a segment whose `description` and table row capture that user intent (never collapse an entire multi-topic session into one coarse summary block).
+- For every segment record:
+  - `start`, `end` (integers, 1-based inclusive), `label` (short domain-mechanism capability phrase), `description` (observable entry state + general goal), `success` (boolean: whether this segment's own goal succeeded), plus in Markdown: **User Prompts & Corrections**, **Skill Read Log**, **Errors & Retries**, and **Outcome**.
 
-## 3. Output Artifact (`<work>/segments.md`)
+## 3. Output Artifacts (`<work>/segments.json` + `<work>/segments.md`) & D7 Validation
 
-Write `<work>/segments.md` covering **all** selected sessions:
+1. Write `<work>/segments.json` (`{ "sessions": [{ "session_id", "total_turns", "chunks_read", "total_chunks", "segments": [{ "start", "end", "label", "description", "success" }] }] }`).
+2. Run the deterministic D7 validator:
+   ```bash
+   node "$VALIDATE_SEGMENTS" <work>/segments.json
+   ```
+   Confirm `"ok": true` (zero gaps, zero overlaps, `chunks_read == total_chunks` for every session). If `"ok": false`, fix the missing turns or overlaps before proceeding.
+3. Write `<work>/segments.md` covering **all** selected sessions with a Coverage Ledger and per-segment table.
 
-```markdown
-# Full-Session Segmentation
-
-## Coverage Ledger
-| Session ID | Total Turns | Chunks Read | Complete? |
-| :--- | :---: | :---: | :---: |
-| `<sessionId>` | 42 | `2/2` | YES |
-
-## Session: `<sessionId>`
-| Segment | Turns | Subsystem / Topic | User Prompts & Corrections | Skills Read | Errors / Retries | Outcome |
-| :--- | :---: | :--- | :--- | :--- | :--- | :--- |
-| S1-1 | 1–8 | ... | ... | None | ... | ... |
-| S1-2 | 9–24 | ... | ... | ... | ... | ... |
-```
-
-Only proceed to `extract-stages-evidence` once **every** selected session has `Complete? = YES` (`N/N` chunks read) in `<work>/segments.md`.
+Only proceed to `extract-stages-evidence` once `node "$VALIDATE_SEGMENTS" <work>/segments.json` returns `"ok": true`.

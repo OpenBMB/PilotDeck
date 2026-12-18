@@ -5,9 +5,9 @@ description: Compare stage evidence against the existing skill library, deduplic
 
 # Attribute Decision
 
-Read `<work>/evidence/*.md`, `<work>/stages.md`, and the existing skills listed in `<available-skills>` (inspecting names and `description` / `When to use` fields).
+Read `<work>/subtask-types.md`, `<work>/evidence/*.md`, `<work>/stages.md`, and the existing skills listed in `<available-skills>` (inspecting names and `description` / `When to use` fields).
 
-Decide the exact evolution action for each stage. Enforce **strong orthogonality** across the evolved library (do not impose an arbitrary skill count, but reject generic reporting/checklist fluff and **NEVER** split one technical subsystem into multiple overlapping skills — merge same-subsystem concerns such as lifecycle, ordering, and routing into ONE cohesive skill so catalog routing has zero dilution or sibling collision).
+Decide the exact evolution action for each `SubtaskType` (`type/NNN`). Enforce **structural orthogonality (one `SubtaskType` → at most ONE skill)** across the evolved library (do not impose an arbitrary skill count, but reject generic reporting/checklist fluff and **NEVER** split one `SubtaskType` or technical subsystem into multiple overlapping skills — consolidate same-subsystem concerns into ONE cohesive skill so catalog routing has zero dilution or sibling collision).
 
 ## 1. Skill Library Matching, Overlap Check & Anti-Over-Generalization Gate
 

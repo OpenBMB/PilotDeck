@@ -17,6 +17,7 @@ Extract durable, high-leverage skills from past conversations. Resolve both **co
 ```bash
 SKILL_ROOT={{SKILL_ROOT_SHELL}}
 SESSIONS="$SKILL_ROOT/scripts/sessions.mjs"
+VALIDATE_SEGMENTS="$SKILL_ROOT/scripts/validate-segments.mjs"
 VERIFY="$SKILL_ROOT/scripts/verify-install.mjs"
 ```
 
@@ -47,20 +48,20 @@ Run `subskills/select-sessions/SKILL.md`.
 - Score candidate sessions by user corrections (+3), task recurrence (+3), and input recoverability (+2).
 - Produce `<work>/candidates.md`. In interactive mode, ask for quick confirmation; in headless auto mode, proceed directly.
 
-### Step 2a: Full-Transcript Reading & Segmentation
+### Step 2a: Full-Transcript Reading & Segmentation (D7 Validated)
 Run `subskills/segment-sessions/SKILL.md`.
 - For **every** selected session in `<work>/candidates.md`, read **ALL chunks `1/N` through `N/N`** via `node "$SESSIONS" read <sessionId> --source auto --chunk-size 25 --chunk <k> --tool-chars 1200` (**NEVER** stop at `chunk 1/N`).
-- Partition each complete trajectory `1..T` into contiguous segments capturing subsystem/topic, user prompts & corrections, exact skill read logs, errors/retries, and outcomes.
+- Partition each complete trajectory `1..T` into contiguous 1-based inclusive segments `[start, end]` with **zero gaps and zero overlaps**, **folding setup/discovery turns into the nearest real capability segment** (never create standalone `env-probe` / `doc-navigate` setup segments).
 - **Diagnosis Isolation**: Do NOT read `student-profile.md` during Step 2a.
-- Output `<work>/segments.md` with a Coverage Ledger proving `N/N` chunks read for every selected session.
+- Output `<work>/segments.json` + `<work>/segments.md` and validate via `node "$VALIDATE_SEGMENTS" <work>/segments.json` (`"ok": true`).
 
-### Step 2b: Extract Stages & Diagnostic Evidence
+### Step 2b: Extract `SubtaskType`s & Diagnostic Evidence
 Run `subskills/extract-stages-evidence/SKILL.md`.
-- Read `<work>/segments.md` across all sessions (zooming into decisive turns via `node "$SESSIONS" read <sessionId> --source auto --turns <start>-<end> --tool-chars 1200` as needed).
-- Distill at most 5 capability-coherent **domain-mechanism mid-task stages** anchored by **observable entry states** (preserve technical domain terms; never over-abstract into generic coding hygiene or opening-turn orientation).
-- Locate the decisive failing step $t^*$ and inspect read logs strictly before $t^*$.
+- Read `<work>/segments.json` and `<work>/segments.md` across all sessions (zooming into decisive turns via `node "$SESSIONS" read <sessionId> --source auto --turns <start>-<end> --tool-chars 1200` as needed).
+- For every failure/correction, output exact integer `failing_step` ($t^*$ inside a validated segment), `scope: subtask | general` (`general` goes ONLY to `student-profile.md` / `global-conventions.md`, never a skill), `reason`, `model_note`, and `playbook_note`.
+- Map every `scope: subtask` segment into the append-only **`SubtaskType` registry (`<work>/subtask-types.md`, one `type/NNN` → at most ONE skill)**; preserve technical domain terms and never over-abstract into generic coding hygiene.
 - **Diagnosis Isolation**: Do NOT read `student-profile.md` during Step 2b.
-- Output `<work>/stages.md` and `<work>/evidence/<slug>.md`.
+- Output `<work>/subtask-types.md`, `<work>/stages.md`, and `<work>/evidence/<slug>.md`.
 
 ### Step 3: Maintain Student Capability Profile
 Run `subskills/profile-student/SKILL.md`.
@@ -91,7 +92,7 @@ Run `subskills/draft-evolve/SKILL.md`.
 Run `subskills/mock-eval/SKILL.md`.
 - **No `N/A` Exemptions**: EVERY skill created or modified in this run (`NEW`, `REVISE_*`, `MERGE_DEDUP`) MUST pass BOTH Phase A and Phase B — never mark a merged/updated skill `N/A`.
 - **Phase A (Catalog Routing Probe — Synthetic + Real-Entry Replay + Cross-Sibling Orthogonality)**: Test synthetic `pos-*`/`neg-*` cases, **Track 2 Library-Level Real-Entry Replay (`real-1..N`)** from `<work>/evidence/*.md`, AND **Track 3 Cross-Sibling Orthogonality** (every skill's `pos-*` acts as a negative case for all siblings, and every `real-*` must route to at most 1 primary skill with zero sibling double-hits; colliding siblings route to `MERGE_DEDUP`).
-- **Phase B (Natural-First Executable Sandbox)**: Run realistic prompts in an isolated sandbox with the skill installed in `.pilotdeck/skills/` (no forced path prompt) and a **frozen evaluation oracle**; verify natural opening, environment probing before edits, **real non-zero code edits that flip the fail-before-fix test to PASS** (zero-edit or explanation-only replies automatically FAIL Adherence and trigger `REVISE_BODY`), frozen oracle integrity (restored before scoring), paired same-case non-regression gate, and zero leakage.
+- **Phase B (Real Interactive Sandbox Extracted From Failing Trajectory)**: Materialize a minimal real workspace fixture derived from the failing segment's environment into `<work>/sandbox/<slug>/exec-1/` with the skill installed in `.pilotdeck/skills/` (no forced path prompt) and a **frozen evaluation oracle**; run a real write-capable subagent where `read_skill` competes with live environment actions, verifying natural opening, environment probing before edits, **real non-zero code edits that flip the fail-before-fix test to PASS** (zero-edit or explanation-only replies automatically FAIL Adherence and trigger `REVISE_BODY`), frozen oracle integrity (restored before scoring), paired same-case non-regression gate, and zero leakage.
 - Apply deterministic single-part bounded revision (`REVISE_TRIGGER` on recall miss; `REVISE_BODY` on adherence/oracle failure; update `<work>/<slug>/issues.md`; pass immediately if `v1` succeeds, at most 1 revision `v1 -> v2` per failing candidate).
 - Output `<work>/<slug>/eval-report.md`.
 

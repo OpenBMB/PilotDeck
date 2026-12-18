@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import test from "node:test";
 import { verifyInstall } from "../../skills/skill-evolve/scripts/verify-install.mjs";
+import { validateSegmentsFile } from "../../skills/skill-evolve/scripts/validate-segments.mjs";
 
 const root = join(process.cwd(), "skills", "skill-evolve");
 const orchestrator = join(root, "SKILL.md");
@@ -38,7 +39,7 @@ test("each stage documents single-line frontmatter and the 7-step Markdown hando
   }
   const main = readFileSync(orchestrator, "utf8");
   assert.match(main, /pipeline:\s*7-step-paper/);
-  for (const artifact of ["candidates.md", "segments.md", "stages.md", "evidence", "student-profile.md", "decision.md", "eval-report.md", "install-report.md"]) {
+  for (const artifact of ["candidates.md", "segments.json", "segments.md", "subtask-types.md", "stages.md", "evidence", "student-profile.md", "decision.md", "eval-report.md", "install-report.md"]) {
     assert.match(main, new RegExp(artifact.replace(".", "\\.")));
   }
 });
@@ -74,16 +75,64 @@ test("attribute-decision and top-level SKILL enforce anti-over-generalization, s
   assert.match(decision, /Strong Orthogonality Rule/);
 });
 
-test("segment-sessions enforces 100% chunk reading before extract-stages-evidence", () => {
+test("segment-sessions enforces D7 100% chunk reading, setup folding, and SubtaskType registry before attribution", () => {
   const segment = readFileSync(join(root, "subskills", "segment-sessions", "SKILL.md"), "utf8");
   const extract = readFileSync(join(root, "subskills", "extract-stages-evidence", "SKILL.md"), "utf8");
   assert.match(segment, /chunk 1\/N/i);
-  assert.match(segment, /segments\.md/);
-  assert.match(segment, /Coverage Ledger/);
-  assert.match(extract, /segments\.md/);
+  assert.match(segment, /segments\.json/);
+  assert.match(segment, /VALIDATE_SEGMENTS/);
+  assert.match(segment, /Setup \/ Discovery Folding Rule/);
+  assert.match(extract, /segments\.json/);
+  assert.match(extract, /subtask-types\.md/);
+  assert.match(extract, /failing_step/);
   assert.match(extract, /Abstraction Floor/i);
   assert.match(extract, /Domain-Mechanism/i);
   assert.match(extract, /De-Pollution ≠ De-Domain/);
+});
+
+test("validate-segments enforces exact D7 turn coverage, zero gaps/overlaps, and complete chunks", () => {
+  const dir = mkdtempSync(join(tmpdir(), "skill-evolve-seg-"));
+  const validPath = join(dir, "valid.json");
+  writeFileSync(validPath, JSON.stringify({
+    sessions: [{
+      session_id: "s1",
+      total_turns: 10,
+      chunks_read: 2,
+      total_chunks: 2,
+      segments: [
+        { start: 1, end: 4, label: "cap-a", description: "Entry A -> Goal A", success: true },
+        { start: 5, end: 10, label: "cap-b", description: "Entry B -> Goal B", success: false },
+      ],
+    }],
+  }));
+  assert.equal(validateSegmentsFile(validPath).ok, true);
+
+  const gapPath = join(dir, "gap.json");
+  writeFileSync(gapPath, JSON.stringify({
+    sessions: [{
+      session_id: "s1",
+      total_turns: 10,
+      chunks_read: 2,
+      total_chunks: 2,
+      segments: [
+        { start: 1, end: 4, label: "cap-a", description: "Entry A", success: true },
+        { start: 6, end: 10, label: "cap-b", description: "Entry B", success: false },
+      ],
+    }],
+  }));
+  assert.equal(validateSegmentsFile(gapPath).ok, false);
+
+  const incompletePath = join(dir, "incomplete.json");
+  writeFileSync(incompletePath, JSON.stringify({
+    sessions: [{
+      session_id: "s1",
+      total_turns: 4,
+      chunks_read: 1,
+      total_chunks: 2,
+      segments: [{ start: 1, end: 4, label: "cap-a", description: "Entry A", success: true }],
+    }],
+  }));
+  assert.equal(validateSegmentsFile(incompletePath).ok, false);
 });
 
 test("draft-evolve enforces prefix-grounded triggers, description completeness, environment-first grounding, EIT/bounded patches, and routing cases", () => {
