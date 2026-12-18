@@ -61,13 +61,15 @@ test("mock-eval enforces two-phase catalog recall/precision, real-entry replay, 
   assert.match(mockEval, /Zero-Edit Paralysis/i);
 });
 
-test("attribute-decision and top-level SKILL enforce anti-over-generalization and action-oriented gates", () => {
+test("attribute-decision and top-level SKILL enforce anti-over-generalization, 1-3 orthogonality cap, and action-oriented gates", () => {
   const main = readFileSync(orchestrator, "utf8");
   const decision = readFileSync(join(root, "subskills", "attribute-decision", "SKILL.md"), "utf8");
-  assert.match(main, /Anti-Over-Generalization Gate/);
+  assert.match(main, /Anti-Over-Generalization/);
+  assert.match(main, /1–3 strongly orthogonal skills/);
   assert.match(main, /Real-Entry Replay/);
   assert.match(main, /Action-Oriented Skill Rule/);
   assert.match(decision, /Anti-Over-Generalization Gate/);
+  assert.match(decision, /1–3 strongly orthogonal skills/);
 });
 
 test("segment-sessions enforces 100% chunk reading before extract-stages-evidence", () => {

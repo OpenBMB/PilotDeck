@@ -7,7 +7,7 @@ description: Compare stage evidence against the existing skill library, deduplic
 
 Read `<work>/evidence/*.md`, `<work>/stages.md`, and the existing skills listed in `<available-skills>` (inspecting names and `description` / `When to use` fields).
 
-Decide the exact evolution action for each stage. Enforce a run-wide cap of at most 5 resulting high-leverage skills (prefer 1–3 sharp engineering skills; reject generic reporting/checklist fluff).
+Decide the exact evolution action for each stage. Enforce a **hard cap of 1–3 strongly orthogonal skills** across the evolved library (reject generic reporting/checklist fluff, and **NEVER** split one technical subsystem into multiple overlapping skills — merge same-subsystem concerns such as lifecycle, ordering, and routing into ONE cohesive skill so catalog routing has zero dilution or sibling collision).
 
 ## 1. Skill Library Matching, Overlap Check & Anti-Over-Generalization Gate
 
@@ -18,6 +18,7 @@ For each candidate stage, compare its `Observable Entry State` and `Goal` agains
 - **Anti-Over-Generalization Gate**:
   - **NEVER** create a generic coding-hygiene skill whose slug/description lacks a concrete technical subsystem or domain mechanism (e.g., `env-probe`, `code-navigate`, `contract-check`, `surgical-edit`).
   - **NEVER** `MERGE_DEDUP` a domain-mechanism failure cluster into a broad general coding-style skill (e.g., `karpathy-guidelines`) — broad style skills do not trigger reliably on concrete domain entry states. Keep domain-mechanism skills anchored in their own concrete domain terms, and fold pure coding hygiene into existing steps or `global-conventions.md`.
+  - **Orthogonality Rule (1–3 Skills Hard Cap)**: Every resulting skill MUST target a distinct subsystem or workflow with non-overlapping catalog triggers. If two candidate stages touch the same technical subsystem, **consolidate them into one skill** (max 3 skills total) rather than emitting competing catalog entries.
 
 ## 2. Deterministic Attribution Routing (Read-Log Based)
 

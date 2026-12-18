@@ -11,7 +11,7 @@ Extract durable, high-leverage skills from past conversations. Resolve both **co
 - Anchor skills around **recurring mid-task stages** defined by **observable entry states** (never hindsight root causes).
 - Use **deterministic read-log attribution** to decouple trigger updates (`REVISE_TRIGGER`) from body updates (`REVISE_BODY`).
 - Maintain a **student capability profile** (read by authors, never by diagnosis) to keep cues and steps within the executing model's reach.
-- Eliminate library bloat via explicit matching, deduplication, and a run-wide cap of 1–5 high-precision skills.
+- Eliminate library bloat via explicit matching, deduplication, and a hard cap of **1–3 strongly orthogonal skills** (never split one subsystem into overlapping catalog entries).
 - Verify both **Recall/Precision** and **Adherence** through a two-phase cascading `mock-eval` (Catalog Routing Probe + Natural-First Executable Sandbox) without statistical deadlocks.
 
 ```bash
@@ -70,7 +70,7 @@ Run `subskills/profile-student/SKILL.md`.
 ### Step 4: Skill Library Matching & Attribution Decision
 Run `subskills/attribute-decision/SKILL.md`.
 - Compare stage entry states against existing `<available-skills>`.
-- **Anti-Over-Generalization Gate**: **NEVER** emit generic coding-hygiene slugs (e.g., `env-probe`, `code-navigate`, `contract-check`) and **NEVER** `MERGE_DEDUP` domain-mechanism failures into a broad coding-style skill (like `karpathy-guidelines`). Every `NEW` skill's slug and `description` MUST anchor on a concrete technical subsystem or domain mechanism; route pure coding hygiene to `global-conventions.md` or fold it into step 1 of domain skills.
+- **Anti-Over-Generalization & Orthogonality Gate (1–3 Skills Hard Cap)**: **NEVER** emit generic coding-hygiene slugs (e.g., `env-probe`, `code-navigate`, `contract-check`) and **NEVER** `MERGE_DEDUP` domain-mechanism failures into a broad coding-style skill (like `karpathy-guidelines`). Keep the total evolved library to **1–3 strongly orthogonal skills** — **NEVER** split one technical subsystem across multiple overlapping skills (consolidate same-subsystem lifecycle, ordering, and routing into one cohesive skill so natural catalog triggers are never diluted). Route pure coding hygiene to `global-conventions.md` or fold it into step 1 of domain skills.
 - Apply deterministic routing based on read logs strictly before $t^*$:
   - No existing skill -> **`NEW`**
   - Exists, not opened before $t^*$ -> **`REVISE_TRIGGER`** (freeze body, rewrite `description` / `When to use`)
