@@ -73,6 +73,17 @@ function validateFrontmatter(frontmatter) {
   return errors;
 }
 
+function validateBodyHygiene(rawText) {
+  const errors = [];
+  if (/(?:\/Users\/|\/home\/|\/private\/tmp\/)/.test(rawText)) {
+    errors.push("skill body must not contain hardcoded machine/session absolute paths (/Users/, /home/, /private/tmp/)");
+  }
+  if (/\b(?:commit|baseline|HEAD|ref|TS)\s+[0-9a-f]{7,40}\b/i.test(rawText)) {
+    errors.push("skill body must not contain hardcoded historical commit hashes");
+  }
+  return errors;
+}
+
 export function verifyInstall({ before, after, evaluated, allowedScope = [], expectedRoot }) {
   const result = {
     ok: true,
@@ -95,6 +106,10 @@ export function verifyInstall({ before, after, evaluated, allowedScope = [], exp
   }
   const newDoc = parseDocument(after);
   for (const err of validateFrontmatter(newDoc.frontmatter)) {
+    result.ok = false;
+    result.errors.push(err);
+  }
+  for (const err of validateBodyHygiene(readFileSync(after, "utf8"))) {
     result.ok = false;
     result.errors.push(err);
   }

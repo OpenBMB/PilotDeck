@@ -143,6 +143,8 @@ test("draft-evolve enforces prefix-grounded triggers, description completeness, 
   assert.match(draft, /Description Completeness/i);
   assert.match(draft, /De-Pollution ≠ De-Domain/);
   assert.match(draft, /Environment-First Grounding/i);
+  assert.match(draft, /Workspace-Relative/i);
+  assert.match(draft, /Mandatory Final Edit-and-Verify Step/i);
   assert.match(draft, /Anti-Paralysis/i);
   assert.match(draft, /Evolving Issue Tracker/i);
   assert.match(draft, /Bounded Patch/i);
@@ -245,6 +247,14 @@ test("verify-install enforces evaluated bytes, single-line frontmatter, and allo
   const typoFile = join(typoDir, "SKILL.md");
   writeFileSync(typoFile, changed);
   assert.equal(verifyInstall({ after: typoFile, evaluated }).ok, false);
+  const absPathSkill = `${changed}\nRun \`rg foo /Users/a1/project\`\n`;
+  writeFileSync(after, absPathSkill);
+  writeFileSync(evaluated, absPathSkill);
+  assert.equal(verifyInstall({ after, evaluated }).ok, false);
+  const hashSkill = `${changed}\nCheck against TS d141e1dd baseline\n`;
+  writeFileSync(after, hashSkill);
+  writeFileSync(evaluated, hashSkill);
+  assert.equal(verifyInstall({ after, evaluated }).ok, false);
   writeFileSync(after, "## Rules\nno frontmatter\n");
   writeFileSync(evaluated, "## Rules\nno frontmatter\n");
   assert.equal(verifyInstall({ after, evaluated }).ok, false);

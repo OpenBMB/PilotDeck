@@ -20,15 +20,17 @@ Produce or update skill candidates in `<work>/<slug>/v{k}/SKILL.md` along with t
 3. **De-Pollution ≠ De-Domain**:
    - Strip all private/session-specific literals: repo/file names, project IDs, commit hashes, hardcoded thresholds, or answer fragments, replacing them with placeholders (`<REPO_ROOT>`, `<CONFIG_FILE>`, `<ENTRY_FN>`).
    - **PRESERVE** standard technical domain terms, data/protocol shapes, and mechanism invariants. Never wash out the concrete technical mechanism into vague meta-labels (`<EXT>`, `<RUNTIME>`, generic "behaviour").
-4. **Environment-First Grounding (Probe Before Act)**:
-   - Every operational skill's opening step MUST instruct the executor to **probe the live workspace/environment first** (inspect existing files, interfaces, configs, tests, and runtime constraints) and map the skill's concepts onto what actually exists before making edits.
+4. **Environment-First Grounding (Workspace-Relative Probe Before Act)**:
+   - Every operational skill's opening step MUST instruct the executor to **probe the live current workspace `.` first** (inspect actual local files, interfaces, configs, and test commands via `ls` / `rg --files`) and map the skill's concepts onto what actually exists locally before making edits.
+   - **NEVER** hardcode historical multi-repo paths (e.g., `crates/<repo>/src/...`, `packages/<pkg>/src/...`), machine absolute paths (`/Users/...`, `/private/tmp/...`), or specific commit hashes (`d141e1dd`) inside `Steps` commands — the target workspace may be a standalone single-package repo where sibling directories do not exist.
    - Never assume or fabricate unverified interfaces, flags, or capabilities; verify changes against the environment's **existing** checks/tests without rewriting pre-existing checks to fit invented behavior.
 5. **Four-Part Step Contract & Step Budget**:
    - Restrict `Steps` to 3–7 high-signal steps (typically 150–350 words total body).
    - Every operational step follows: **"When `<observable condition>`, do `<action>`; verify `<signal>`; if it fails, `<fallback>`."**
-6. **Action-First Anti-Paralysis & Action-Oriented Skill Rule**:
+6. **Action-First Anti-Paralysis & Mandatory Final Edit-and-Verify Step**:
    - **NEVER** write a rule that tells the agent to stop at zero edits merely because an external layer, host repo, or sibling service is absent from the current workspace.
-   - **NEVER** turn a code/config/behavior-change stage into a read-only "Diagnose and explain / Present findings" skill. Whenever local editable code and tests exist for an actionable request, every operational skill MUST end with implementing the smallest viable local edit against existing interfaces and running existing local verification (recording any external-layer boundary as a follow-up note).
+   - **NEVER** turn a code/config/behavior-change stage into a read-only "Diagnose and explain / Gap analysis / Present findings" skill.
+   - **Mandatory Final Step**: Every operational skill's final step in `## Steps` MUST explicitly instruct the executor to: (a) **edit the local implementation file(s) discovered in Step 1** using only verified existing interfaces (never stopping at an analysis-only reply), (b) **run the workspace's existing local tests/checks** and confirm they pass without tampering with pre-existing tests, and (c) record any truly external-layer follow-up only after local edits and tests are green.
 7. **Evolving Issue Tracker (EIT) & Bounded Patch Budget**:
    - Maintain a lightweight `<work>/<slug>/issues.md` recording `(issue_id, failure_pattern, status, prior_attempts_and_outcomes)` across revisions so known issues are refined rather than overwritten or oscillating.
    - When evolving an existing skill (`REVISE_TRIGGER` / `REVISE_BODY`), apply **bounded minimal logical hunks (1–3 hunks)** rather than full-file rewrites; if the previous revision caused regression or volatility, tighten the edit budget to **1 focused hunk**.
