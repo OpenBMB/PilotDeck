@@ -32,9 +32,10 @@ For every failed segment (`success: false`) or user correction:
    - **`scope`**: `subtask` (belongs to a concrete domain-mechanism segment) or `general` (format error, spinning, early give-up — goes ONLY to `student-profile.md` / `global-conventions.md`, **NEVER** a skill card);
    - **`model_note`** (for Step 3 `profile-student`) and **`playbook_note`** (for `<work>/global-conventions.md`).
 2. Record the **prefix steps strictly before `failing_step`** (from segment `start` to `failing_step - 1`) separately from post-hoc diagnosis — trigger authors may ONLY use pre-$t^*$ observable cues.
-3. **Append-Only `SubtaskType` Registry (`<work>/subtask-types.md`)**:
+3. **Append-Only `SubtaskType` Registry (`<work>/subtask-types.md`) — Subsystem-Level Granularity**:
    - Map every `scope: subtask` segment into an existing `SubtaskType` (`type/NNN`: `name` + `entry_state`) or append a new `SubtaskType` when no existing type matches.
-   - Because each `SubtaskType` owns **at most ONE skill card** (`skill_id` ↔ `type/NNN`), orthogonality is enforced structurally.
+   - **Subsystem-Level Granularity Rule**: Anchor each `SubtaskType` at the **subsystem / workflow level**, NOT at single-bug, single-file, or single-tier granularity. Group multiple failure modes belonging to the same technical subsystem (e.g., unit/validation bounds, admission gating, phase ordering, payload transformation, or wiring within one subsystem) into **ONE cohesive `SubtaskType`** instead of spawning fragmented micro-types with shared prefixes.
+   - Because each `SubtaskType` owns **at most ONE skill card** (`skill_id` ↔ `type/NNN`), subsystem-level granularity prevents catalog dilution structurally.
    - Write `<work>/subtask-types.md` listing every `type/NNN`, its `name`, `entry_state`, and member segments.
 
 ## 3. Evidence Packaging

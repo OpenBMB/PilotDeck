@@ -84,6 +84,7 @@ test("segment-sessions enforces D7 100% chunk reading, setup folding, and Subtas
   assert.match(segment, /Setup \/ Discovery Folding Rule/);
   assert.match(extract, /segments\.json/);
   assert.match(extract, /subtask-types\.md/);
+  assert.match(extract, /Subsystem-Level Granularity/i);
   assert.match(extract, /failing_step/);
   assert.match(extract, /Abstraction Floor/i);
   assert.match(extract, /Domain-Mechanism/i);
@@ -138,6 +139,7 @@ test("validate-segments enforces exact D7 turn coverage, zero gaps/overlaps, and
 test("draft-evolve enforces prefix-grounded triggers, description completeness, environment-first grounding, EIT/bounded patches, and routing cases", () => {
   const draft = readFileSync(join(root, "subskills", "draft-evolve", "SKILL.md"), "utf8");
   assert.match(draft, /Prefix-Grounded/i);
+  assert.match(draft, /direct operational entry state/i);
   assert.match(draft, /Description Completeness/i);
   assert.match(draft, /De-Pollution ≠ De-Domain/);
   assert.match(draft, /Environment-First Grounding/i);

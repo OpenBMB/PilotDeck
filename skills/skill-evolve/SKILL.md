@@ -59,7 +59,7 @@ Run `subskills/segment-sessions/SKILL.md`.
 Run `subskills/extract-stages-evidence/SKILL.md`.
 - Read `<work>/segments.json` and `<work>/segments.md` across all sessions (zooming into decisive turns via `node "$SESSIONS" read <sessionId> --source auto --turns <start>-<end> --tool-chars 1200` as needed).
 - For every failure/correction, output exact integer `failing_step` ($t^*$ inside a validated segment), `scope: subtask | general` (`general` goes ONLY to `student-profile.md` / `global-conventions.md`, never a skill), `reason`, `model_note`, and `playbook_note`.
-- Map every `scope: subtask` segment into the append-only **`SubtaskType` registry (`<work>/subtask-types.md`, one `type/NNN` → at most ONE skill)**; preserve technical domain terms and never over-abstract into generic coding hygiene.
+- Map every `scope: subtask` segment into the append-only **`SubtaskType` registry (`<work>/subtask-types.md`, one `type/NNN` → at most ONE skill)** at **subsystem-level granularity** (consolidate multiple failure modes of the same technical subsystem into ONE `SubtaskType` rather than splitting into fragmented single-bug micro-types); preserve technical domain terms and never over-abstract into generic coding hygiene.
 - **Diagnosis Isolation**: Do NOT read `student-profile.md` during Step 2b.
 - Output `<work>/subtask-types.md`, `<work>/stages.md`, and `<work>/evidence/<slug>.md`.
 
@@ -84,7 +84,7 @@ Run `subskills/attribute-decision/SKILL.md`.
 ### Step 5: Draft & Evolve Skills
 Run `subskills/draft-evolve/SKILL.md`.
 - Condition on `<work>/student-profile.md`.
-- **Mandatory Single-Line Frontmatter**: Every `v{k}/SKILL.md` MUST begin with `---\nname: <slug>\ndescription: <single-line text>\n---` (PilotDeck ignores missing or multi-line YAML; **NEVER** use `>-`, `>`, `|-`, `|`, or indented continuation lines). Every core entry cue in `## When to use` must appear in `description`.
+- **Mandatory Single-Line Frontmatter & Operational Entry Framing**: Every `v{k}/SKILL.md` MUST begin with `---\nname: <slug>\ndescription: <single-line text>\n---` (PilotDeck ignores missing or multi-line YAML; **NEVER** use `>-`, `>`, `|-`, `|`, or indented continuation lines). Lead `description` with a **direct operational entry state (`Use when changing/implementing/fixing <subsystem>...`)**, NEVER passive analysis framing (`Perform gap analysis...`, `Diagnose and explain...`), and ensure every core entry cue in `## When to use` appears in `description`.
 - Enforce prefix-grounded observable triggers (no hindsight root causes), **De-Pollution ≠ De-Domain** (strip private session quotes/repo names/internal IDs, preserve technical domain terms), **Environment-First Grounding** (probe live workspace/interfaces before editing), **Action-Oriented Skill Rule** (whenever session evidence involves code/config/behavior changes, draft an executable **Probe → Edit local code → Run existing tests** workflow — NEVER turn an implementation stage into a read-only "Diagnose and explain / Present findings" report template), the Four-Part Step Contract, the **Action-First Anti-Paralysis** rule, and **Evolving Issue Tracker (`issues.md`) + Bounded Patch Hunks (1–3 hunks)**.
 - Write `<work>/<slug>/v{k}/SKILL.md` and `<work>/<slug>/cases.md` (containing BOTH Positive Recall / Negative Exclusion routing cases and 1 minimal `exec-1` Natural-First execution case with frozen primary + boundary/regression checks and `failure_feedback`).
 
