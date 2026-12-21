@@ -90,7 +90,8 @@ test("segment-sessions enforces D7 100% chunk reading, setup folding, and Subtas
   assert.match(extract, /failing_step/);
   assert.match(extract, /Abstraction Floor/i);
   assert.match(extract, /Domain-Mechanism/i);
-  assert.match(extract, /Mock-Eval Contract Fixtures/i);
+  assert.match(extract, /Mock-Eval & External-Protocol Contract Fixtures/i);
+  assert.doesNotMatch(extract, /at most \$K=5\$/);
   assert.match(extract, /De-Pollution ≠ De-Domain/);
 });
 
@@ -142,9 +143,10 @@ test("validate-segments enforces exact D7 turn coverage, zero gaps/overlaps, and
 test("draft-evolve enforces prefix-grounded triggers, description completeness, environment-first grounding, EIT/bounded patches, and routing cases", () => {
   const draft = readFileSync(join(root, "subskills", "draft-evolve", "SKILL.md"), "utf8");
   assert.match(draft, /Intent-Based Prefix-Grounded/i);
+  assert.match(draft, /Session-Language Alignment/i);
   assert.match(draft, /question-proposal intents/i);
   assert.match(draft, /Description Completeness/i);
-  assert.match(draft, /Portable Body \(No Hardcoded Contract Symbols\)/i);
+  assert.match(draft, /Portable Main `SKILL\.md` \+ `references\/` Protocol & Pattern Separation/i);
   assert.match(draft, /references\//);
   assert.match(draft, /Environment-First Grounding/i);
   assert.match(draft, /Workspace-Relative/i);

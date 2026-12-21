@@ -17,11 +17,11 @@ Do not anchor skills only at the whole-task level (whole-task descriptions only 
 
 - **Abstraction Floor (Domain-Mechanism vs. Generic Hygiene)**:
   - Every `stage` MUST anchor on a **concrete, recurring technical mechanism, data/state transformation, or operational workflow** (carrying standard domain terminology and observable structural cues).
-  - **NEVER** over-abstract a technical failure into generic coding hygiene or meta-discipline (e.g., "how to edit large files", "how to read interfaces", "how to debug layers") — those lack concrete entry cues, fail natural catalog recall, and belong in `student-profile.md` or `global-conventions.md` (`scope: general`), NOT as standalone skills.
+  - **NEVER** over-abstract a technical failure into generic coding hygiene, codebase navigation, or meta-discipline (e.g., "how to edit large files", "deep codebase navigation / grep across repos", "how to read interfaces", "how to debug layers") — those lack concrete domain entry cues, crowd out real domain subsystems, and belong strictly in `student-profile.md` or `global-conventions.md` (`scope: general`), NOT as standalone skills.
 - **De-Pollution ≠ De-Domain**: Strip private/session literals (repo names, absolute paths, commit hashes, project IDs, ticket numbers), but **PRESERVE** standard technical domain terms, data shapes, and mechanism invariants so catalog triggers remain recognizable.
 - **Observable Entry State**: Define each stage strictly by what the agent sees BEFORE the failing step $t^*$ (e.g., visible code/data/API shapes, config surfaces, CLI errors, or concrete user request verbs). Never use time markers ("at task start"), private project names, or post-hoc root causes.
 - **Goal**: General technical aim of this sub-procedure without private literals.
-- **Coverage**: Partition the session pool into at most $K=5$ capability-coherent stages.
+- **Coverage**: Cover every distinct domain-mechanism subsystem evidenced in the session pool without an arbitrary fixed count cap, enforcing **strong orthogonality** (one cohesive `SubtaskType` per technical subsystem; never duplicate the same subsystem across two overlapping stages).
 
 ## 2. Failure Diagnosis, `failing_step` Localization & `SubtaskType` Registry
 
@@ -71,11 +71,11 @@ For each identified stage, produce `<work>/evidence/<slug>.md` (batch multiple f
   - Recovery action: `<correct step that finally succeeded>`
   - Accepted output: `<concrete accepted result>`
 
-## Mock-Eval Contract Fixtures (Evidence-Only — Do NOT Copy Into SKILL.md)
+## Mock-Eval & External-Protocol Contract Fixtures (Evidence-Only — Do NOT Hardcode Into Main SKILL.md)
 - Re-read the decisive turn slice (`node "$SESSIONS" read <sessionId> --source auto --turns <start>-<end> --tool-chars 1200`) for every `success: false` / user-correction / defect-fix segment and record here:
   - **Observed Local API / Protocol / Payload Contracts**: `<exact method signatures, payload field shapes, ordering invariants, and backward-compatible legacy path observed in the raw turns>`
   - **Forbidden Fabrications / Regression Boundaries**: `<undocumented params/methods that must NOT be invented, and pre-existing checks that must stay green>`
-- **Portability Boundary**: Keep these concrete contract symbols strictly inside `<work>/evidence/<slug>.md` for Step 6 `mock-eval` Phase B fixtures — **NEVER** copy repo-specific contract symbols verbatim into `SKILL.md` (Step 5 must abstract them into portable invariants + workspace-probing steps).
+- **Portability Boundary**: Keep these concrete contract symbols strictly inside `<work>/evidence/<slug>.md` for Step 6 `mock-eval` Phase B fixtures AND (when a standalone package cannot discover external host/platform contracts locally) for optional Step 5 `v{k}/references/` protocol reference files — **NEVER** hardcode repo-specific contract symbols verbatim into main `SKILL.md` (Step 5 must keep main `SKILL.md` portable with workspace-probing steps and invariants).
 
 ## De-pollution & Recoverability
 - **Recoverable Input**: `<exact self-contained input snippet or minimal fixture sketch>`
