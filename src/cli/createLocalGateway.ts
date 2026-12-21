@@ -505,7 +505,7 @@ export function createLocalGateway(options: CreateLocalGatewayOptions = {}): Cre
     },
     async commandsList(input) {
       const projectKey = await dialogProjects.resolveProjectKey(input.projectKey);
-      return listCommands({ ...input, projectKey }, pilotHome);
+      return listCommands({ ...input, projectKey }, pilotHome, builtinSkillsRoot);
     },
     async modelCatalogList(input) {
       return listModelCatalog(input, env);

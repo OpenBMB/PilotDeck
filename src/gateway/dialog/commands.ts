@@ -15,7 +15,11 @@ const WEB_BUILTINS: Array<[string, string]> = [
   ["/skill_install", "Install a skill"],
 ];
 
-export async function listCommands(input: CommandsListInput, configuredPilotHome?: string): Promise<CommandsListResult> {
+export async function listCommands(
+  input: CommandsListInput,
+  configuredPilotHome?: string,
+  builtinSkillsRoot?: string,
+): Promise<CommandsListResult> {
   if (!input.projectKey) throw new DialogGatewayError("PROJECT_NOT_FOUND", "projectKey is required.");
   const query = input.query?.trim().toLocaleLowerCase() ?? "";
   if (query.length > 256) throw new DialogGatewayError("INVALID_QUERY", "query must not exceed 256 characters.");
@@ -29,13 +33,14 @@ export async function listCommands(input: CommandsListInput, configuredPilotHome
   const builtins = WEB_BUILTINS.map(([name, description]) => ({ name, description, namespace: "builtin", type: "builtin", metadata: { type: "builtin" } }));
   const builtin = dedupe([...builtins, ...registry]);
   const pilotHome = configuredPilotHome ?? resolvePilotHome(process.env);
-  const [projectCommands, projectSkills, userCommands, userSkills] = await Promise.all([
+  const [projectCommands, projectSkills, userCommands, userSkills, builtinSkills] = await Promise.all([
     scanMarkdown(join(input.projectKey, ".pilotdeck", "commands"), "project", "command"),
     scanSkills(join(input.projectKey, ".pilotdeck", "skills"), "project"),
     scanMarkdown(join(pilotHome, "commands"), "user", "command"),
     scanSkills(join(pilotHome, "skills"), "user"),
+    builtinSkillsRoot ? scanSkills(builtinSkillsRoot, "builtin") : Promise.resolve([]),
   ]);
-  const all = dedupe([...builtin, ...projectCommands, ...projectSkills, ...userCommands, ...userSkills]);
+  const all = dedupe([...builtin, ...projectCommands, ...projectSkills, ...userCommands, ...userSkills, ...builtinSkills]);
   const matched = all.map((item) => ({ ...item, matches: commandMatches(item, query) }))
     .filter((item) => !query || item.matches.length > 0);
   const pinned = PINNED.map((name) => matched.find((item) => item.name === name)).filter((item): item is CommandListItem & { matches: MatchRange[] } => Boolean(item));
