@@ -19,29 +19,30 @@ function DesktopAppearanceSync() {
   const { themeMode, setThemeMode } = useTheme();
   const { addToast } = useToast();
   const language = i18n.resolvedLanguage?.startsWith('zh') ? 'zh-CN' : 'en';
-  const saved = useRef({ language, themeMode });
+  const saved = useRef(themeMode);
   const queue = useRef(Promise.resolve());
   useEffect(() => {
     // The caption observes the same resolved language as the application menu.
     document.documentElement.lang = language;
+  }, [language]);
+  useEffect(() => {
     const save = window.pilotdeckDesktop?.setAppearance;
     if (!save) return;
     let current = true;
     queue.current = queue.current.then(async () => {
       // Do not rewrite the user's appearance file on startup or after rollback.
-      if (!current || (saved.current.language === language && saved.current.themeMode === themeMode)) return;
+      if (!current || saved.current === themeMode) return;
       try {
-        await save({ language, themeMode });
-        saved.current = { language, themeMode };
+        await save({ themeMode });
+        saved.current = themeMode;
       } catch {
         if (!current) return;
-        setThemeMode(saved.current.themeMode);
-        if (language !== saved.current.language) void i18n.changeLanguage(saved.current.language);
+        setThemeMode(saved.current);
         addToast('error', t('lightAppearance.saveFailed'));
       }
     });
     return () => { current = false; };
-  }, [language, themeMode, i18n, setThemeMode, addToast, t]);
+  }, [themeMode, setThemeMode, addToast, t]);
   return null;
 }
 

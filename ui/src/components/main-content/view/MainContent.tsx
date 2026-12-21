@@ -1,4 +1,4 @@
-import { readLayoutItem, saveLayoutItem } from '../../../lib/desktopLayout';
+import { readLayoutItem, savePanelPreference } from "../../../lib/desktopLayout";
 import { createFrameBatcher } from '../../../utils/frameBatcher';
 import React, {
   Suspense,
@@ -179,11 +179,7 @@ function useLayoutPreference(key: string, value: string, resizing = false) {
   useEffect(() => {
     if (resizing || previous.current === value) return;
     previous.current = value;
-    try {
-      saveLayoutItem(key, value);
-    } catch {
-      // Keep the panels usable if browser storage is unavailable.
-    }
+    savePanelPreference(key, value);
   }, [key, value, resizing]);
 }
 

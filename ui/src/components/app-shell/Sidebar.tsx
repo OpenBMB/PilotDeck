@@ -1,4 +1,4 @@
-import { readLayoutItem, saveLayoutItem } from '../../lib/desktopLayout';
+import { readLayoutItem, savePanelPreference } from '../../lib/desktopLayout';
 import { createFrameBatcher } from '../../utils/frameBatcher';
 import {
   useCallback,
@@ -323,11 +323,7 @@ export default function Sidebar({
 
   const expandCompactSidebar = useCallback(() => {
     setSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
-    try {
-      saveLayoutItem(SIDEBAR_WIDTH_STORAGE_KEY, String(SIDEBAR_DEFAULT_WIDTH));
-    } catch {
-      // localStorage may be unavailable.
-    }
+    savePanelPreference(SIDEBAR_WIDTH_STORAGE_KEY, String(SIDEBAR_DEFAULT_WIDTH));
   }, []);
 
   const clampProjectsSplitRatio = useCallback((ratio: number) => {
@@ -338,13 +334,11 @@ export default function Sidebar({
     return Math.min(Math.max(ratio, minRatio), maxRatio);
   }, []);
 
+  const lastSplit = useRef(savedProjectsSplitRatio);
   useEffect(() => {
-    if (savedProjectsSplitRatio === null || projectsSplitResizing) return;
-    try {
-      saveLayoutItem(SIDEBAR_SPLIT_STORAGE_KEY, String(savedProjectsSplitRatio));
-    } catch {
-      // Split remains usable when persistent storage is unavailable.
-    }
+    if (savedProjectsSplitRatio === null || projectsSplitResizing || savedProjectsSplitRatio === lastSplit.current) return;
+    lastSplit.current = savedProjectsSplitRatio;
+    savePanelPreference(SIDEBAR_SPLIT_STORAGE_KEY, String(savedProjectsSplitRatio));
   }, [savedProjectsSplitRatio, projectsSplitResizing]);
 
   useEffect(() => {
@@ -407,9 +401,7 @@ export default function Sidebar({
       moveBatch.flush();
       cleanup();
       setIsResizing(false);
-      try {
-        saveLayoutItem(SIDEBAR_WIDTH_STORAGE_KEY, String(Math.round(latestWidth)));
-      } catch { /* The width remains usable without persistent storage. */ }
+      savePanelPreference(SIDEBAR_WIDTH_STORAGE_KEY, String(Math.round(latestWidth)));
     };
     widthDragCleanupRef.current = cleanup;
     document.addEventListener('mousemove', onMove);
@@ -1413,14 +1405,7 @@ export default function Sidebar({
         aria-orientation="vertical"
         aria-label={t('sidebar:tooltips.resize', { defaultValue: 'Resize sidebar' }) as string}
         onMouseDown={handleResizeStart}
-        onDoubleClick={() => {
-          setSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
-          try {
-            saveLayoutItem(SIDEBAR_WIDTH_STORAGE_KEY, String(SIDEBAR_DEFAULT_WIDTH));
-          } catch {
-            // ignore
-          }
-        }}
+        onDoubleClick={expandCompactSidebar}
         className={cn('sidebar-resizer', isResizing && 'active')}
       >
         <span />

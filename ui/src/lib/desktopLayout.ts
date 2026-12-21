@@ -1,3 +1,4 @@
+import i18n from 'i18next';
 import { layoutFields, normalizeLayout } from '../../../apps/desktop/src/layoutPreferences';
 
 let desktop: Record<string, string> | undefined;
@@ -39,14 +40,41 @@ export function readLayoutItem(key: string): string | null {
   return desktop?.[key] ?? legacyItem(key) ?? null;
 }
 
-export function saveLayoutItem(key: string, value: string) {
-  if (desktop && desktop[key] !== value && layoutFields[key]?.(value)) {
-    desktop[key] = value;
-    void window.pilotdeckDesktop?.setLayout?.({ [key]: value }).catch(error => {
-      console.warn('Could not save desktop layout', error);
-    });
+function writeLocal(key: string, value: string) {
+  if (key !== 'projectSortOrder') {
+    localStorage.setItem(key, value);
+    return;
   }
-  // Keep web and older desktop clients working. Project sorting shares its
-  // legacy JSON key with unrelated settings, merged by useProjectSortOrder.
-  if (key !== 'projectSortOrder') localStorage.setItem(key, value);
+  const settings: unknown = JSON.parse(localStorage.getItem('pilotdeck-settings') ?? '{}');
+  const previous = settings && typeof settings === 'object' && !Array.isArray(settings) ? settings : {};
+  localStorage.setItem('pilotdeck-settings', JSON.stringify({
+    ...previous, projectSortOrder: value, lastUpdated: new Date().toISOString(),
+  }));
+}
+
+export async function saveLayoutItem(key: string, value: string) {
+  const save = window.pilotdeckDesktop?.setLayout;
+  if (!save) {
+    writeLocal(key, value);
+    return;
+  }
+
+  // Only a committed device value survives a change of localhost port.
+  if (!layoutFields[key]?.(value)) throw new Error('Invalid layout preference');
+  await save({ [key]: value });
+  desktop ??= {};
+  desktop[key] = value;
+  try {
+    writeLocal(key, value);
+  } catch {
+    // A full browser cache cannot invalidate a successful device write.
+  }
+}
+
+export function savePanelPreference(key: string, value: string) {
+  void saveLayoutItem(key, value).catch(() => {
+    window.dispatchEvent(new CustomEvent('pilotdeck:toast', {
+      detail: { kind: 'error', message: i18n.t('settings:saveStatus.error') },
+    }));
+  });
 }

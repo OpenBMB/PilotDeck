@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, expect, it, vi } from 'vitest';
 import enSettings from '../../../../i18n/locales/en/settings.json';
@@ -10,6 +10,7 @@ import GeneralSettingsSection from './GeneralSettingsSection';
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   localStorage.clear();
 });
 
@@ -55,9 +56,37 @@ it('keeps the last stored controls and reports failed updates instead of showing
     fireEvent.click(minimap);
     expect(minimap.getAttribute('aria-checked')).toBe('true');
     fireEvent.change(screen.getByRole('combobox', { name: 'Project Sorting' }), { target: { value: 'name' } });
-    expect(screen.getAllByRole('alert')).toHaveLength(2);
+    await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
     expect(success).not.toHaveBeenCalled();
   } finally {
     window.removeEventListener('pilotdeck:settings-success', success);
+  }
+});
+
+it('reports rejected desktop writes without publishing unsaved settings or language changes', async () => {
+  const success = vi.fn();
+  const toast = vi.fn();
+  const fail = vi.fn().mockRejectedValue(new Error('write failed'));
+  vi.stubGlobal('pilotdeckDesktop', { setLayout: fail, setAppearance: fail });
+  window.addEventListener('pilotdeck:settings-success', success);
+  window.addEventListener('pilotdeck:toast', toast);
+  try {
+    await openGeneral();
+    const size = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Font Size' });
+    const sort = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Project Sorting' });
+    const language = screen.getByRole<HTMLSelectElement>('combobox', { name: enSettings.account.languageLabel });
+    fireEvent.change(size, { target: { value: '18' } });
+    fireEvent.change(sort, { target: { value: 'name' } });
+    fireEvent.change(language, { target: { value: 'zh-CN' } });
+    await waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2));
+    expect(toast).toHaveBeenCalledTimes(1);
+    expect(success).not.toHaveBeenCalled();
+    expect(size.value).toBe('14');
+    expect(sort.value).toBe('date');
+    expect(language.value).toBe('en');
+    expect(localStorage.getItem('pilotdeck-settings')).toBeNull();
+  } finally {
+    window.removeEventListener('pilotdeck:settings-success', success);
+    window.removeEventListener('pilotdeck:toast', toast);
   }
 });

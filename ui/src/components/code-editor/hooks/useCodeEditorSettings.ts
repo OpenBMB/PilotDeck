@@ -55,9 +55,9 @@ export function useCodeEditorSettings() {
   };
 }
 
-export function saveCodeEditorSetting<K extends keyof Settings>(key: K, value: Settings[K]) {
+export async function saveCodeEditorSetting<K extends keyof Settings>(key: K, value: Settings[K]) {
   try {
-    saveLayoutItem(keys[key], String(value));
+    await saveLayoutItem(keys[key], String(value));
     window.dispatchEvent(new Event(changed));
     return true;
   } catch {

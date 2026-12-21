@@ -36,9 +36,9 @@ it('restores edits at a new origin and leaves an untouched default split unset',
   localStorage.setItem('sidebar-v2-projects-conversations-split', '0.5');
   await initializeDesktopLayout();
   expect(setLayout).not.toHaveBeenCalled();
-  saveLayoutItem('pilotdeck:files-panel-order', 'assistant-first');
-  saveLayoutItem('pilotdeck:dashboard-panel-width', '560');
-  saveLayoutItem('codeEditorFontSize', '16');
+  await saveLayoutItem('pilotdeck:files-panel-order', 'assistant-first');
+  await saveLayoutItem('pilotdeck:dashboard-panel-width', '560');
+  await saveLayoutItem('codeEditorFontSize', '16');
   localStorage.clear();
   await initializeDesktopLayout();
   expect(readLayoutItem('pilotdeck:files-panel-order')).toBe('assistant-first');
@@ -50,8 +50,23 @@ it('restores edits at a new origin and leaves an untouched default split unset',
 it('continues to use browser storage without a desktop bridge', async () => {
   const { initializeDesktopLayout, readLayoutItem, saveLayoutItem } = await import('./desktopLayout');
   await initializeDesktopLayout();
-  saveLayoutItem('sidebar-v2-width', '248');
+  await saveLayoutItem('sidebar-v2-width', '248');
   expect(localStorage.getItem('sidebar-v2-width')).toBe('248');
   localStorage.setItem('sidebar-v2-width', '290');
   expect(readLayoutItem('sidebar-v2-width')).toBe('290');
+});
+
+it('preserves the last committed values when a device write fails and can retry', async () => {
+  const { initializeDesktopLayout, saveLayoutItem, readLayoutItem } = await import('./desktopLayout');
+  const setLayout = vi.fn().mockRejectedValueOnce(new Error('write failed')).mockResolvedValue(undefined);
+  vi.stubGlobal('pilotdeckDesktop', { getLayout: async () => ({ codeEditorFontSize: '16' }), setLayout });
+  localStorage.setItem('codeEditorFontSize', '14');
+  await initializeDesktopLayout();
+  await expect(saveLayoutItem('codeEditorFontSize', '18')).rejects.toThrow('write failed');
+  expect(readLayoutItem('codeEditorFontSize')).toBe('16');
+  expect(localStorage.getItem('codeEditorFontSize')).toBe('14');
+  await saveLayoutItem('codeEditorFontSize', '18');
+  expect(setLayout).toHaveBeenCalledTimes(2);
+  expect(readLayoutItem('codeEditorFontSize')).toBe('18');
+  expect(localStorage.getItem('codeEditorFontSize')).toBe('18');
 });
