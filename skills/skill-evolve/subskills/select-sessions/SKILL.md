@@ -38,7 +38,7 @@ Score each session using these evidence-based rules:
 - **Recoverable Input & Accepted Output (+2)**: The prompt input is concrete and the assistant's final response was accepted.
 - **Severe Context Loss / Unrecoverable Input (-3)**: Key files, clipboard contents, or image inputs are completely missing from the transcript, preventing reproducibility.
 - **Irreversible External Side Effects (-3)**: Actions involving sending emails, pushing to remote repos, deleting cloud databases, or payment transactions that cannot be safely re-evaluated.
-- **Self-Evolution Runs (Exclude)**: Ignore sessions that are themselves previous `skill-evolve` executions.
+- **Self-Evolution Runs (Automatically Excluded)**: `sessions.mjs list` deterministically filters out the currently running `/skill-evolve` session and prior `skill-evolve` runs by default (matching `/skill-evolve` prompts, `read_skill("skill-evolve")` calls, `.pilotdeck/skill-evolve/*/run.md` writes, or `sessions.mjs` invocations). Never select or score a self-evolution session even if encountered manually.
 
 ## 3. Output Artifact
 

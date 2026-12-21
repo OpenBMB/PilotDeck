@@ -239,6 +239,41 @@ function render(message, toolChars) {
   return (message.content || []).map((block) => renderBlock(block, toolChars)).filter(Boolean).join("\n");
 }
 
+function isSelfEvolutionSession(file, visible) {
+  const envSelfIds = [
+    process.env.PILOTDECK_SESSION_ID,
+    process.env.PILOTDECK_SESSION_KEY,
+    process.env.PILOT_SESSION_ID,
+  ].filter(Boolean);
+  if (envSelfIds.some((id) => file.id === id || file.id.endsWith(id.replace(/[\\/]/g, "-")))) {
+    return true;
+  }
+  if (/^skill-evolve(?:[-_/]|$)/i.test(file.id)) return true;
+  for (const message of visible) {
+    if (message.role === "user") {
+      const userText = text(message);
+      if (/^\s*\/skill-evolve\b|<command-name>\s*\/?skill-evolve\s*<\/command-name>/i.test(userText)) {
+        return true;
+      }
+    }
+    for (const block of message.content || []) {
+      if (block.type !== "tool_call" && block.type !== "tool_use") continue;
+      const rawInput = block.input ?? block.arguments ?? {};
+      const inputStr = typeof rawInput === "string" ? rawInput : JSON.stringify(rawInput);
+      if (block.name === "read_skill" && /"(?:skillName|name|slug)"\s*:\s*"skill-evolve"/i.test(inputStr)) {
+        return true;
+      }
+      if (/\.pilotdeck\/skill-evolve\/[^/"'\s]+\/run\.md/i.test(inputStr)) {
+        return true;
+      }
+      if (/skills\/skill-evolve\/scripts\/sessions\.mjs\b/i.test(inputStr)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 async function listCommand(options) {
   const all = sourceFiles(options.source);
   const excluded = new Set(options.excludeSessions || []);
@@ -254,6 +289,7 @@ async function listCommand(options) {
   for (const file of deduped.values()) {
     const history = sessionEntries(file);
     const visible = history.flatMap(messages).filter((message) => !message.metadata?.synthetic && !message.metadata?.compactReplacement);
+    if (!options.includeSelfEvolve && isSelfEvolutionSession(file, visible)) continue;
     const joined = visible.map(text).filter(Boolean).join("\n");
     if (options.query && !joined.toLowerCase().includes(options.query.toLowerCase())) continue;
     if (options.project && !(file.project.cwd || "").includes(options.project)) continue;
@@ -359,11 +395,12 @@ async function readCommand(sessionId, options) {
 }
 
 function options(argv) {
-  const result = { all: false, limit: DEFAULT_LIMIT, toolChars: DEFAULT_TOOL_CHARS, source: "pilotdeck" };
+  const result = { all: false, includeSelfEvolve: false, limit: DEFAULT_LIMIT, toolChars: DEFAULT_TOOL_CHARS, source: "pilotdeck" };
   const positional = [];
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === "--all") result.all = true;
+    else if (arg === "--include-self-evolve") result.includeSelfEvolve = true;
     else if (arg === "--query") result.query = argv[++index];
     else if (arg === "--limit") result.limit = Number(argv[++index]);
     else if (arg === "--tool-chars") result.toolChars = Number(argv[++index]);
@@ -382,7 +419,7 @@ const { result, positional } = options(process.argv.slice(2));
 if (positional[0] === "list") await listCommand(result);
 else if (positional[0] === "read" && positional[1]) await readCommand(positional[1], result);
 else {
-  console.error("Usage: sessions.mjs list [--all] [--source pilotdeck|codex|auto] [--project substring] [--exclude-session id[,id]] [--query text] [--limit n]");
+  console.error("Usage: sessions.mjs list [--all] [--include-self-evolve] [--source pilotdeck|codex|auto] [--project substring] [--exclude-session id[,id]] [--query text] [--limit n]");
   console.error("       sessions.mjs read <sessionId> [--source pilotdeck|codex|auto] [--tool-chars n] [--turns start-end] [--chunk-size n --chunk k]");
   process.exitCode = 1;
 }

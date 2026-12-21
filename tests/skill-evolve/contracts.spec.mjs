@@ -188,6 +188,52 @@ test("sessions reader handles pilotdeck restore visibility, query, limit, and pr
   assert.match(result.stdout, /old mint request/);
 });
 
+test("sessions reader automatically excludes current and historical skill-evolve self-evolution runs", () => {
+  const home = mkdtempSync(join(tmpdir(), "skill-evolve-self-filter-"));
+  const project = join(home, "projects", "demo");
+  mkdirSync(join(project, "chats"), { recursive: true });
+  writeFileSync(join(project, ".cwd"), "/tmp/demo-project\n");
+
+  const writeSession = (name, rows) => {
+    writeFileSync(join(project, "chats", `${name}.jsonl`), `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`);
+  };
+
+  writeSession("normal-task", [
+    { type: "accepted_input", sequence: 1, turnId: "t1", messages: [{ role: "user", content: [{ type: "text", text: "Fix build error in compaction plugin" }] }] },
+  ]);
+  writeSession("self-slash", [
+    { type: "accepted_input", sequence: 1, turnId: "t1", messages: [{ role: "user", content: [{ type: "text", text: "/skill-evolve analyze recent chats" }] }] },
+  ]);
+  writeSession("self-natural-read", [
+    { type: "accepted_input", sequence: 1, turnId: "t1", messages: [{ role: "user", content: [{ type: "text", text: "从历史对话沉淀 skill" }] }] },
+    { type: "assistant_message", sequence: 2, turnId: "t1", message: { role: "assistant", content: [{ type: "tool_call", name: "read_skill", input: { skillName: "skill-evolve" } }] } },
+  ]);
+  writeSession("self-run-md", [
+    { type: "accepted_input", sequence: 1, turnId: "t1", messages: [{ role: "user", content: [{ type: "text", text: "Continue evolution" }] }] },
+    { type: "assistant_message", sequence: 2, turnId: "t1", message: { role: "assistant", content: [{ type: "tool_use", name: "write_file", input: { path: ".pilotdeck/skill-evolve/20261221-173945/run.md" } }] } },
+  ]);
+
+  const script = join(root, "scripts", "sessions.mjs");
+  const filtered = spawnSync(process.execPath, [script, "list", "--source", "pilotdeck", "--all"], {
+    env: { ...process.env, PILOT_HOME: home },
+    encoding: "utf8",
+  });
+  assert.equal(filtered.status, 0);
+  assert.match(filtered.stdout, /normal-task/);
+  assert.doesNotMatch(filtered.stdout, /self-slash/);
+  assert.doesNotMatch(filtered.stdout, /self-natural-read/);
+  assert.doesNotMatch(filtered.stdout, /self-run-md/);
+
+  const included = spawnSync(process.execPath, [script, "list", "--source", "pilotdeck", "--all", "--include-self-evolve"], {
+    env: { ...process.env, PILOT_HOME: home },
+    encoding: "utf8",
+  });
+  assert.equal(included.status, 0);
+  assert.match(included.stdout, /self-slash/);
+  assert.match(included.stdout, /self-natural-read/);
+  assert.match(included.stdout, /self-run-md/);
+});
+
 test("sessions reader parses codex rollout messages, forked filenames, and user-turn chunking", () => {
   const rootDir = mkdtempSync(join(tmpdir(), "skill-evolve-codex-"));
   const file = join(rootDir, "rollout-2026-11-23-codex-1.jsonl");
