@@ -9,6 +9,15 @@ import type { CompanionActivity, CompanionRead } from '../../../ui/shared/compan
 
 installWindowChrome(process.platform, ipcRenderer);
 
+// A menu zoom resizes the CSS viewport without changing native window bounds.
+let lastZoom = webFrame.getZoomFactor();
+window.addEventListener('resize', () => {
+  const zoom = webFrame.getZoomFactor();
+  if (zoom === lastZoom) return;
+  lastZoom = zoom;
+  ipcRenderer.send('pilotdeck:zoom-changed');
+});
+
 type RuntimeStatus = {
   phase: string;
   message: string;
@@ -74,6 +83,8 @@ contextBridge.exposeInMainWorld("pilotdeckDesktop", {
     ipcRenderer.on("pilotdeck:command", listener);
     return () => ipcRenderer.off("pilotdeck:command", listener);
   },
+  getLayout: () => ipcRenderer.invoke('pilotdeck:get-layout'),
+  setLayout: (patch: Record<string, string>) => ipcRenderer.invoke('pilotdeck:set-layout', patch),
   getAppearance: () => ipcRenderer.sendSync("pilotdeck:get-appearance") as DesktopAppearance | null,
   getAppearanceCapabilities: () => ipcRenderer.invoke('pilotdeck:appearance-capabilities') as Promise<{ hardwareAcceleration: boolean }>,
   setAppearance: (value: Partial<DesktopAppearance>) => ipcRenderer.invoke("pilotdeck:set-appearance", value),

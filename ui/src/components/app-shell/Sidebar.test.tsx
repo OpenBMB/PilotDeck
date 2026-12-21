@@ -82,6 +82,12 @@ describe('Sidebar layout', () => {
     expect(screen.getByText('Settings')).toBeTruthy();
   });
 
+  it('restores an explicit width equal to the former default', () => {
+    localStorage.setItem('sidebar-v2-width', '248');
+    const { container } = renderSidebar(project);
+    expect(container.querySelector<HTMLElement>('[data-sidebar-root]')!.style.width).toBe('248px');
+  });
+
   it('shares compact width and shell geometry when switching between tasks and chat', () => {
     localStorage.setItem('sidebar-v2-width', '76');
     const { container, rerender, props } = renderSidebar(project, { activeTab: 'cron' }, { wrapper: TaskLayoutWrapper });

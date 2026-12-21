@@ -9,6 +9,7 @@ import 'katex/dist/katex.min.css'
 // Initialize i18n
 import { registerUiDiagnostics, recordUiDiagnostic } from './lib/uiDiagnostics'
 import { registerDynamicImportReloadHandler } from './utils/reloadOnChunkError'
+import { initializeDesktopLayout } from './lib/desktopLayout'
 import { installDesktopFilePicker } from './lib/desktopFilePicker'
 import { installFormControlEvents } from './lib/formControlEvents'
 
@@ -28,7 +29,7 @@ if ('serviceWorker' in navigator) {
 async function mountApplication() {
 // App imports the initialized i18n instance itself. Loading it separately here
 // serialized two large chunks on every cold start.
-const { default: App } = await import('./App.tsx');
+const [{ default: App }] = await Promise.all([import('./App.tsx'), initializeDesktopLayout()]);
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <App />

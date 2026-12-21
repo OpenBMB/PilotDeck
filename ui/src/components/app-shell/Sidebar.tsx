@@ -1,3 +1,4 @@
+import { readLayoutItem, saveLayoutItem } from '../../lib/desktopLayout';
 import { createFrameBatcher } from '../../utils/frameBatcher';
 import {
   useCallback,
@@ -267,10 +268,7 @@ export default function Sidebar({
   const [savedProjectsSplitRatio, setProjectsSplitRatio] = useState<number | null>(() => {
     if (typeof window === 'undefined') return null;
     try {
-      const current = window.localStorage.getItem(SIDEBAR_SPLIT_STORAGE_KEY);
-      const legacy = Number(window.localStorage.getItem('sidebar-v2-projects-conversations-split'));
-      // The old default wrote 0.5 even without a drag. Preserve other saved sizes.
-      const stored = current !== null ? Number(current) : legacy === 0.5 ? NaN : legacy;
+      const stored = Number(readLayoutItem(SIDEBAR_SPLIT_STORAGE_KEY));
       return Number.isFinite(stored) && stored > 0 && stored < 1 ? stored : null;
     } catch {
       return null;
@@ -289,10 +287,9 @@ export default function Sidebar({
   const SIDEBAR_WIDTH_STORAGE_KEY = 'sidebar-v2-width';
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     if (typeof window === 'undefined') return SIDEBAR_DEFAULT_WIDTH;
-    const stored = window.localStorage.getItem(SIDEBAR_WIDTH_STORAGE_KEY);
+    const stored = readLayoutItem(SIDEBAR_WIDTH_STORAGE_KEY);
     const parsed = stored ? Number(stored) : NaN;
-    // 248 was the previous default; treat it as unset so the narrower start width applies.
-    if (!Number.isFinite(parsed) || parsed === 248) return SIDEBAR_DEFAULT_WIDTH;
+    if (!Number.isFinite(parsed)) return SIDEBAR_DEFAULT_WIDTH;
     return Math.min(SIDEBAR_MAX_WIDTH, Math.max(SIDEBAR_MIN_WIDTH, parsed));
   });
   const [isResizing, setIsResizing] = useState(false);
@@ -327,7 +324,7 @@ export default function Sidebar({
   const expandCompactSidebar = useCallback(() => {
     setSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
     try {
-      window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(SIDEBAR_DEFAULT_WIDTH));
+      saveLayoutItem(SIDEBAR_WIDTH_STORAGE_KEY, String(SIDEBAR_DEFAULT_WIDTH));
     } catch {
       // localStorage may be unavailable.
     }
@@ -344,7 +341,7 @@ export default function Sidebar({
   useEffect(() => {
     if (savedProjectsSplitRatio === null || projectsSplitResizing) return;
     try {
-      window.localStorage.setItem(SIDEBAR_SPLIT_STORAGE_KEY, String(savedProjectsSplitRatio));
+      saveLayoutItem(SIDEBAR_SPLIT_STORAGE_KEY, String(savedProjectsSplitRatio));
     } catch {
       // Split remains usable when persistent storage is unavailable.
     }
@@ -411,7 +408,7 @@ export default function Sidebar({
       cleanup();
       setIsResizing(false);
       try {
-        window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(Math.round(latestWidth)));
+        saveLayoutItem(SIDEBAR_WIDTH_STORAGE_KEY, String(Math.round(latestWidth)));
       } catch { /* The width remains usable without persistent storage. */ }
     };
     widthDragCleanupRef.current = cleanup;
@@ -1419,7 +1416,7 @@ export default function Sidebar({
         onDoubleClick={() => {
           setSidebarWidth(SIDEBAR_DEFAULT_WIDTH);
           try {
-            window.localStorage.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(SIDEBAR_DEFAULT_WIDTH));
+            saveLayoutItem(SIDEBAR_WIDTH_STORAGE_KEY, String(SIDEBAR_DEFAULT_WIDTH));
           } catch {
             // ignore
           }

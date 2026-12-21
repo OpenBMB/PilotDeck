@@ -1,3 +1,4 @@
+import { readLayoutItem, saveLayoutItem } from '../lib/desktopLayout';
 import { useSyncExternalStore } from 'react';
 
 const key = 'pilotdeck-settings';
@@ -10,12 +11,7 @@ function readSettings() {
 }
 
 function readOrder(): ProjectSortOrder {
-  try {
-    const settings = readSettings();
-    return 'projectSortOrder' in settings && settings.projectSortOrder === 'name' ? 'name' : 'date';
-  } catch {
-    return 'date';
-  }
+  return readLayoutItem('projectSortOrder') === 'name' ? 'name' : 'date';
 }
 
 function subscribe(update: () => void) {
@@ -39,6 +35,7 @@ export function saveProjectSortOrder(projectSortOrder: ProjectSortOrder) {
     localStorage.setItem(key, JSON.stringify({
       ...readSettings(), projectSortOrder, lastUpdated: new Date().toISOString(),
     }));
+    saveLayoutItem('projectSortOrder', projectSortOrder);
     window.dispatchEvent(new Event(changed));
     return true;
   } catch {
