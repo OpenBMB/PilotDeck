@@ -268,6 +268,14 @@ test("verify-install enforces evaluated bytes, single-line frontmatter, and allo
   const validInstalledFile = join(validInstalledDir, "SKILL.md");
   writeFileSync(validInstalledFile, changed);
   assert.equal(verifyInstall({ after: validInstalledFile, evaluated }).ok, true);
+  const danglingRefSkill = `${changed}\nSee \`references/protocol.js\` for contract details.\n`;
+  writeFileSync(validInstalledFile, danglingRefSkill);
+  writeFileSync(evaluated, danglingRefSkill);
+  assert.equal(verifyInstall({ after: validInstalledFile, evaluated }).ok, false);
+  mkdirSync(join(validInstalledDir, "references"), { recursive: true });
+  writeFileSync(join(validInstalledDir, "references", "protocol.js"), "export const ok = true;\n");
+  assert.equal(verifyInstall({ after: validInstalledFile, evaluated }).ok, true);
+  writeFileSync(evaluated, changed);
   const absPathSkill = `${changed}\nRun \`rg foo /Users/a1/project\`\n`;
   writeFileSync(after, absPathSkill);
   writeFileSync(evaluated, absPathSkill);

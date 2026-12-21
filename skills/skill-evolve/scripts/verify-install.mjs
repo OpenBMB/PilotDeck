@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { basename, dirname } from "node:path";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 
 function sha256(file) {
   return createHash("sha256").update(readFileSync(file)).digest("hex");
@@ -85,6 +85,35 @@ function validateBodyHygiene(rawText) {
   return errors;
 }
 
+function validateReferences(afterPath, rawText) {
+  const errors = [];
+  const skillDir = dirname(afterPath);
+  const refsDir = join(skillDir, "references");
+  const explicitMatches = [...rawText.matchAll(/\breferences\/([A-Za-z0-9._/-]+)/g)];
+  const mentionsRefsDir = /\breferences\//.test(rawText);
+  if (!mentionsRefsDir) return errors;
+  if (!existsSync(refsDir) || !statSync(refsDir).isDirectory()) {
+    errors.push(`skill mentions references/ but ${refsDir} does not exist`);
+    return errors;
+  }
+  const files = readdirSync(refsDir).filter((name) => {
+    const p = join(refsDir, name);
+    return statSync(p).isFile() && statSync(p).size > 0;
+  });
+  if (files.length === 0) {
+    errors.push(`skill mentions references/ but ${refsDir} has no non-empty files`);
+  }
+  for (const match of explicitMatches) {
+    const rel = match[1].replace(/[.,:;)`'"]+$/, "");
+    if (!rel) continue;
+    const target = join(refsDir, rel);
+    if (!existsSync(target) || !statSync(target).isFile() || statSync(target).size === 0) {
+      errors.push(`skill references missing or empty file: references/${rel}`);
+    }
+  }
+  return errors;
+}
+
 export function verifyInstall({ before, after, evaluated, allowedScope = [], expectedRoot }) {
   const result = {
     ok: true,
@@ -121,7 +150,12 @@ export function verifyInstall({ before, after, evaluated, allowedScope = [], exp
       result.errors.push(`installed directory name (${parentDir}) must match frontmatter name (${nameMatch[1]}): ${after}`);
     }
   }
-  for (const err of validateBodyHygiene(readFileSync(after, "utf8"))) {
+  const rawAfter = readFileSync(after, "utf8");
+  for (const err of validateBodyHygiene(rawAfter)) {
+    result.ok = false;
+    result.errors.push(err);
+  }
+  for (const err of validateReferences(after, rawAfter)) {
     result.ok = false;
     result.errors.push(err);
   }

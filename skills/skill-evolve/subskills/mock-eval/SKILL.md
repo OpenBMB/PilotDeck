@@ -23,7 +23,7 @@ Test whether the executing model naturally selects the right skill from a realis
 1. Assemble a catalog list containing ONLY `(name, description)` lines for: all candidate/modified skills in this run, any already-installed project skills, and 2–3 ordinary unrelated skills.
 2. **Batch Phase A (Three Mandatory Tracks)** — Launch **one** lightweight subagent with ONLY that catalog and ALL THREE test tracks:
    - **Track 1 — Synthetic Recall & Precision (`pos-*`, `neg-*`)**: All `pos-*` and `neg-*` routing cases from each candidate's `cases.md`.
-   - **Track 2 — Library-Level Real-Entry Replay (`real-1..N`)**: Extract the **de-polluted real pre-$t^*$ user entry requests** directly from `<work>/evidence/*.md` (one per actionable failure cluster — NEVER authored from the drafted skill wording!). Ask the subagent which skill slug(s) from the full catalog it would open (or `none`) for each `real-*` prompt.
+   - **Track 2 — Library-Level Real-Entry Replay (`real-1..N`)**: Extract the **de-polluted real pre-$t^*$ user entry requests** directly from `<work>/evidence/*.md` in the **original session's primary language** (one per actionable failure cluster — NEVER translate them into another language and NEVER author them from the drafted skill wording!). Ask the subagent which skill slug(s) from the full catalog it would open (or `none`) for each `real-*` prompt.
    - **Track 3 — Cross-Sibling Orthogonality Matrix**: Automatically treat every `pos-*` case of skill $A$ as a **negative exclusion test** for every sibling skill $B \neq A$, and verify that every `real-*` prompt in Track 2 routes to **exactly 1 primary skill** (zero ambiguous sibling double-hits).
 3. Score Phase A:
    - **Synthetic Recall (`pos-*`)**: **100%** per candidate.
