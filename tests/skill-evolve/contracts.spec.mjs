@@ -53,6 +53,8 @@ test("mock-eval enforces two-phase catalog recall/precision, real-entry replay, 
   assert.match(mockEval, /Negative Exclusion/);
   assert.match(mockEval, /Phase B/);
   assert.match(mockEval, /Natural-First/);
+  assert.match(mockEval, /Tool-Competing Trigger Probe/i);
+  assert.match(mockEval, /generalize the missed queries into broader/i);
   assert.match(mockEval, /Mock-Eval Contract Fixtures/i);
   assert.match(mockEval, /references\//);
   assert.match(mockEval, /Frozen Oracle Integrity/);
@@ -142,10 +144,11 @@ test("validate-segments enforces exact D7 turn coverage, zero gaps/overlaps, and
 
 test("draft-evolve enforces prefix-grounded triggers, description completeness, environment-first grounding, EIT/bounded patches, and routing cases", () => {
   const draft = readFileSync(join(root, "subskills", "draft-evolve", "SKILL.md"), "utf8");
-  assert.match(draft, /Intent-Based Prefix-Grounded/i);
+  assert.match(draft, /Pushy Imperative Intent-First/i);
   assert.match(draft, /Session-Language Alignment/i);
-  assert.match(draft, /question-proposal intents/i);
-  assert.match(draft, /Description Completeness/i);
+  assert.match(draft, /undertrigger/i);
+  assert.match(draft, /All "When to Use" Goes in `description`/i);
+  assert.match(draft, /near-miss/i);
   assert.match(draft, /Portable Main `SKILL\.md` \+ `references\/` Protocol & Pattern Separation/i);
   assert.match(draft, /references\//);
   assert.match(draft, /Environment-First Grounding/i);

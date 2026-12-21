@@ -12,11 +12,11 @@ Produce or update skill candidates in `<work>/<slug>/v{k}/SKILL.md` along with t
 ## 1. Golden Rules for Drafting & Evolving
 
 1. **Condition on Student Profile**: Read `<work>/student-profile.md` FIRST. Ensure triggers are recognizable and steps are executable by this model.
-2. **Intent-Based Prefix-Grounded Triggers & Session-Language Alignment (Anti-Hindsight & Anti-Quote-Overfit)**:
-   - Frontmatter `name` and `description` MUST each be a single line (PilotDeck ignores multi-line YAML — **NEVER** use YAML block scalars like `>-`, `>`, `|-`, or `|`, and never wrap `description:` onto indented continuation lines).
+2. **Pushy Imperative Intent-First Triggers & Session-Language Alignment (Anti-Undertrigger & Anti-Quote-Overfit)**:
+   - Frontmatter `name` and `description` MUST each be a single line (PilotDeck ignores multi-line YAML — **NEVER** use YAML block scalars like `>-`, `>`, `|-`, or `|`, and never wrap `description:` onto indented continuation lines; stay comfortably under 1024 characters / ~100–200 words).
    - **Session-Language Alignment**: Write **BOTH frontmatter `description:` AND the body** in the **same primary language as the user's original sessions** (keeping standard technical terms and code identifiers naturally as used in those sessions; **NEVER** write an English-only `description:` while putting the session's primary language only inside the body, and never copy literal user quotes).
-   - Model `description` strictly by **user intent & observable entry state** (`Use when changing/implementing/fixing/wiring <subsystem or workflow>, with signs such as ...`, or the natural equivalent in the session's language) followed by a narrow negative exclusion (`Do not use for...`). Explicitly cover **actionable question-proposal intents** (when a user asks why a behavior is blocked and proposes changing or reordering it) alongside direct imperative requests. **NEVER** overfit `description` to literal user quotes or keyword stuffing, and **NEVER** lead `description` with passive analysis framing (`Perform item-by-item gap analysis...`, `Diagnose and explain...`) when the skill governs code/behavior edits.
-   - **Description Completeness**: Because catalog routing sees ONLY `(name, description)`, **every** core entry intent or trigger scenario listed in `## When to use` MUST have a concrete anchor phrase in the single-line `description` — never hide a primary trigger condition exclusively inside `## When to use`.
+   - **Pushy Imperative Intent-First Framing**: Models naturally **undertrigger** skills when `description` reads like a passive tool summary. Write `description` in a **pushy imperative** (`Make sure to use this skill whenever... even if the user doesn't explicitly name it...` / `每当用户涉及……时务必使用此技能，即使用户只是以提问或提议方式间接提及……`), followed by a narrow negative exclusion (`Do not use for...`). Focus on **what the user is trying to achieve (intent)** rather than internal implementation class names. **NEVER** use passive tool-intro framing (`使用 X 进行 Y`, `This skill does...`, `Perform gap analysis...`).
+   - **All "When to Use" Goes in `description`**: Because catalog routing sees ONLY `(name, description)`, put **every** core trigger intent directly inside the single-line `description` — never rely on `## When to use` in the body to rescue undertriggering.
    - **NEVER** put post-hoc root causes, outcomes from after $t^*$, or abstract architectural jargon invisible at task entry into `description` or `When to use`.
 3. **Portable Main `SKILL.md` + `references/` Protocol & Pattern Separation**:
    - Strip all private/session-specific literals (repo/file names, project IDs, commit hashes, hardcoded thresholds, answer fragments) AND **NEVER** hardcode repo-specific RPC/protocol symbol names or literal payload keys into main `SKILL.md` — hardcoding contract symbols in main `SKILL.md` breaks transferability and tempts the student to edit or call symbols that do not exist in another workspace.
@@ -68,9 +68,9 @@ Copy the target skill to `<work>/<slug>/v1/SKILL.md`, inline the new rule/edge-c
 For every drafted or evolved skill, write `<work>/<slug>/cases.md` with **two mandatory sections**:
 
 ### A. Catalog Routing Cases (for Phase A Recall & Precision)
-Entry-state prompts/observations ONLY — de-polluted, renamed entities, NO skill name or rule hints:
-- **Positive Recall (`pos-1`, `pos-2`, optionally `pos-3`)**: Realistic requests or mid-task observations of this exact stage class where the agent MUST open `<slug>`.
-- **Negative Exclusion (`neg-1`, `neg-2`, optionally `neg-3`)**: 1–2 ordinary unrelated coding/debugging/doc requests + 1 near-miss boundary request matching `Do not use when`, where the agent MUST NOT open `<slug>`.
+Entry-state prompts/observations ONLY — in the original session's primary language, de-polluted, NO skill name or rule hints:
+- **Positive Recall (`pos-1`, `pos-2`, optionally `pos-3`)**: Substantive, multi-step or specialized requests (not trivial 1-step file reads) covering varied phrasings of the same intent — including casual, implicit, and question-proposal phrasings where the user does NOT name the skill but clearly needs `<slug>`.
+- **Negative Exclusion (`neg-1`, `neg-2`, optionally `neg-3`)**: Tricky **near-miss** requests that share domain keywords/concepts with `<slug>` but actually require a different subsystem or tool (matching `Do not use when`), where the agent MUST NOT open `<slug>` — never use obviously irrelevant toy negatives.
 
 ### B. Sandbox Execution Cases (for Phase B Natural-First Adherence)
 Exactly **1** high-signal reproducible case (`exec-1`) per candidate:
