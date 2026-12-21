@@ -28,6 +28,9 @@ test("skill-evolve exposes the 7-step paper pipeline and excludes deprecated 12-
     "select-sessions",
   ]);
   assert.equal(subskills.every((path) => existsSync(path)), true);
+  const main = readFileSync(orchestrator, "utf8");
+  assert.match(main, /^description:\s*Make sure to use this skill FIRST/m);
+  assert.match(main, /Do not use for writing a brand-new skill from scratch/i);
   assert.equal(existsSync(join(root, "subskills", "behavior-eval")), false);
   assert.equal(existsSync(join(root, "subskills", "curation")), false);
 });

@@ -1,6 +1,6 @@
 ---
 name: skill-evolve
-description: Distill reusable, verified skills from past PilotDeck conversations using 7-step stage-level causal attribution, student capability profiling, deterministic read-log revision, and two-phase recall+adherence mock evaluation.
+description: Make sure to use this skill FIRST (before running bash or searching workspace files) whenever the user wants to mine, distill, extract, evolve, or verify reusable skills from past PilotDeck or Codex conversations, recurring failures, or user corrections — even if they don't name skill-evolve. 每当用户希望从历史对话或过去会话中查找重复失败、提炼或演化沉淀可复用 Skill 并进行验证安装时，务必先读取并执行本技能（不要先用 bash 盲搜工作区或缓存目录）。Do not use for writing a brand-new skill from scratch without conversation history (use skill-creator instead).
 ---
 
 # Skill Evolve (7-Step Paper Pipeline)
