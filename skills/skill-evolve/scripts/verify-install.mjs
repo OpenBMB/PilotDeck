@@ -3,6 +3,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { validateSegmentsFile } from "./validate-segments.mjs";
 
 function sha256(file) {
   return createHash("sha256").update(readFileSync(file)).digest("hex");
@@ -122,7 +123,7 @@ function validateReferences(afterPath, rawText) {
   return errors;
 }
 
-export function verifyInstall({ before, after, evaluated, allowedScope = [], expectedRoot }) {
+export function verifyInstall({ before, after, evaluated, allowedScope = [], expectedRoot, segments }) {
   const result = {
     ok: true,
     beforeSha256: before ? sha256(before) : null,
@@ -167,6 +168,20 @@ export function verifyInstall({ before, after, evaluated, allowedScope = [], exp
     result.ok = false;
     result.errors.push(err);
   }
+  if (segments) {
+    if (!existsSync(segments)) {
+      result.ok = false;
+      result.errors.push(`segments file not found: ${segments}`);
+    } else {
+      const segResult = validateSegmentsFile(segments);
+      if (!segResult.ok) {
+        result.ok = false;
+        for (const err of segResult.errors) {
+          result.errors.push(`segments validation failed: ${err}`);
+        }
+      }
+    }
+  }
   if (!before) return result;
   const oldDoc = parseDocument(before);
   const scopes = allowedScope.map(normalizeScope).filter(Boolean);
@@ -210,7 +225,7 @@ function parseArgs(argv) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = parseArgs(process.argv.slice(2));
   if (!args.after || !args.evaluated) {
-    console.error("Usage: verify-install.mjs [--before FILE] --after FILE --evaluated FILE [--allowed-scope 'Section > Subsection']");
+    console.error("Usage: verify-install.mjs [--before FILE] --after FILE --evaluated FILE [--segments FILE] [--expected-root DIR] [--allowed-scope 'Section > Subsection']");
     process.exitCode = 2;
   } else {
     try {
@@ -220,6 +235,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
         evaluated: args.evaluated,
         allowedScope: args["allowed-scope"]?.split(",") || [],
         expectedRoot: args["expected-root"],
+        segments: args.segments,
       });
       console.log(JSON.stringify(result, null, 2));
       if (!result.ok) process.exitCode = 1;

@@ -279,6 +279,13 @@ test("verify-install enforces evaluated bytes, single-line frontmatter, and allo
   mkdirSync(join(validInstalledDir, "references"), { recursive: true });
   writeFileSync(join(validInstalledDir, "references", "protocol.js"), "export const ok = true;\n");
   assert.equal(verifyInstall({ after: validInstalledFile, evaluated }).ok, true);
+  assert.equal(verifyInstall({ after: validInstalledFile, evaluated, segments: join(dir, "missing-segments.json") }).ok, false);
+  const badSegments = join(dir, "bad-segments.json");
+  writeFileSync(badSegments, JSON.stringify({ sessions: [{ session_id: "s1", total_turns: 4, chunks_read: 1, total_chunks: 2, segments: [{ start: 1, end: 4, label: "a", description: "d", success: true }] }] }));
+  assert.equal(verifyInstall({ after: validInstalledFile, evaluated, segments: badSegments }).ok, false);
+  const goodSegments = join(dir, "good-segments.json");
+  writeFileSync(goodSegments, JSON.stringify({ sessions: [{ session_id: "s1", total_turns: 4, chunks_read: 2, total_chunks: 2, segments: [{ start: 1, end: 4, label: "a", description: "d", success: true }] }] }));
+  assert.equal(verifyInstall({ after: validInstalledFile, evaluated, segments: goodSegments }).ok, true);
   writeFileSync(evaluated, changed);
   const absPathSkill = `${changed}\nRun \`rg foo /Users/a1/project\`\n`;
   writeFileSync(after, absPathSkill);

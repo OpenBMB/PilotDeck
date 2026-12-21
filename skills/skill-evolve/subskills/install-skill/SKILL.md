@@ -22,9 +22,9 @@ Install ONLY candidates whose `eval-report.md` recorded **`Final Status: PASSED`
 2. Write the approved `<work>/<slug>/v{k}/SKILL.md` (and copy `<work>/<slug>/v{k}/references/` if present) to the resolved target skill directory.
 3. Run the verification CLI for **every** installed skill (both `NEW` and updated) and record its JSON output (`"ok": true`) in `<work>/install-report.md`. For an updated skill, pass the exact comma-separated `Allowed Scope` recorded for that candidate in `<work>/decision.md`; do not omit it:
    ```bash
-   node "$VERIFY" [--before <backup>] --after <installed> --evaluated <work>/<slug>/v{k}/SKILL.md [--allowed-scope "<Allowed Scope>"]
+   node "$VERIFY" [--before <backup>] --after <installed> --evaluated <work>/<slug>/v{k}/SKILL.md --segments <work>/segments.json [--allowed-scope "<Allowed Scope>"]
    ```
-   For `NEW`, omit `--before` and `--allowed-scope`. Scope entries use plain heading labels or paths such as `Steps` and `Protocol > Fallbacks`; the verifier also accepts Markdown-prefixed forms such as `## Protocol > ### Fallbacks`. This enforces **byte-for-byte equality** AND **valid single-line YAML frontmatter** (`---` with single-line `name:` and `description:`, no `>-` or `|` block scalars). If verification returns `"ok": false`, fix the candidate (and re-copy byte-for-byte) until `node "$VERIFY"` exits 0 before finishing.
+   For `NEW`, omit `--before` and `--allowed-scope`. Scope entries use plain heading labels or paths such as `Steps` and `Protocol > Fallbacks`; the verifier also accepts Markdown-prefixed forms such as `## Protocol > ### Fallbacks`. This enforces **byte-for-byte equality**, **valid single-line YAML frontmatter** (`---` with single-line `name:` and `description:`, no `>-` or `|` block scalars), **non-dangling `references/` files**, and **D7 full-chunk `<work>/segments.json` coverage**. If verification returns `"ok": false`, fix the candidate or missing segments (and re-copy byte-for-byte) until `node "$VERIFY"` exits 0 before finishing.
 
 ## 4. Install Receipt & Clean Stop
 
