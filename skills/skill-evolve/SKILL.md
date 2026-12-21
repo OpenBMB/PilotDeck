@@ -42,11 +42,15 @@ Update `<work>/run.md` as each step completes and set `status: complete` once `<
 
 Run the 7 decoupled subskills in sequence:
 
-### Step 1: Select High-Value Sessions
+### Step 1: Select High-Value Sessions (or Direct Session Fast-Path)
 Run `subskills/select-sessions/SKILL.md`.
-- List sessions with `node "$SESSIONS" list --all --source auto --limit 50` and read raw transcripts in turn chunks via `node "$SESSIONS" read <sessionId> --source auto --chunk-size 25 --chunk 1` (or `--turns <start>-<end>`). **Never** write ad-hoc Python/Node transcript-parsing scripts.
+- **Direct Session Fast-Path (`--session <id>` or explicit session ID/key after `/skill-evolve`)**: If the user specifies one or more session IDs/keys (e.g., `/skill-evolve --session <id>` or `/skill-evolve <session-key>`):
+  1. **Skip `sessions.mjs list` and candidate scoring completely** — do NOT scan the full session pool.
+  2. Verify each specified session exists by reading its first chunk directly via `node "$SESSIONS" read <sessionId> --source auto --chunk-size 25 --chunk 1 --tool-chars 1200` (if not found, report the error and stop).
+  3. Record the specified session(s) in `<work>/candidates.md` as `Selected (user-specified)` and proceed straight to Step 2a.
+- **Pool Discovery Mode (no session specified)**: List sessions with `node "$SESSIONS" list --all --source auto --limit 50` and read raw transcripts in turn chunks via `node "$SESSIONS" read <sessionId> --source auto --chunk-size 25 --chunk 1` (or `--turns <start>-<end>`). **Never** write ad-hoc Python/Node transcript-parsing scripts.
 - Score candidate sessions by user corrections (+3), task recurrence (+3), and input recoverability (+2).
-- Produce `<work>/candidates.md`. In interactive mode, ask for quick confirmation; in headless auto mode, proceed directly.
+- Produce `<work>/candidates.md`. In interactive mode, ask for quick confirmation; in headless auto mode (or direct `--session` mode), proceed directly.
 
 ### Step 2a: Full-Transcript Reading & Segmentation (D7 Validated)
 Run `subskills/segment-sessions/SKILL.md`.

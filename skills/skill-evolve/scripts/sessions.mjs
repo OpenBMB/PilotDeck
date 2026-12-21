@@ -18,17 +18,31 @@ function pilotHome() {
   return value.startsWith("~/") ? resolve(homedir(), value.slice(2)) : resolve(value);
 }
 
+function canonical(value) {
+  try {
+    return realpathSync(value);
+  } catch {
+    return resolve(value);
+  }
+}
+
 function samePath(left, right) {
-  const canonical = (value) => {
-    try {
-      return realpathSync(value);
-    } catch {
-      return resolve(value);
-    }
-  };
   const a = canonical(left);
   const b = canonical(right);
   return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function pilotRoots() {
+  const candidates = [pilotHome(), resolve(process.cwd(), ".pilotdeck")];
+  const seen = new Set();
+  const roots = [];
+  for (const root of candidates) {
+    const key = process.platform === "win32" ? canonical(root).toLowerCase() : canonical(root);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (existsSync(root)) roots.push(root);
+  }
+  return roots;
 }
 
 function projects(home) {
@@ -109,10 +123,14 @@ function codexFiles() {
   return walkJsonl(codexRoot()).map(codexFile);
 }
 
+function pilotFiles() {
+  return pilotRoots().flatMap((home) => projects(home).flatMap(files)).map((file) => ({ ...file, source: "pilotdeck" }));
+}
+
 function sourceFiles(source) {
-  if (source === "pilotdeck") return projects(pilotHome()).flatMap(files).map((file) => ({ ...file, source: "pilotdeck" }));
+  if (source === "pilotdeck") return pilotFiles();
   if (source === "codex") return codexFiles();
-  return [...projects(pilotHome()).flatMap(files).map((file) => ({ ...file, source: "pilotdeck" })), ...codexFiles()];
+  return [...pilotFiles(), ...codexFiles()];
 }
 
 async function entries(path) {
@@ -332,13 +350,46 @@ function resolveTurnRange(totalTurns, options) {
   return null;
 }
 
+function parseScopedSessionId(raw) {
+  const value = String(raw || "").trim();
+  const parts = value.split(":").filter(Boolean);
+  const projectPart = parts.find((part) => part.startsWith("project="));
+  const projectHint = projectPart ? projectPart.slice("project=".length) : null;
+  const tail = parts.length > 1 ? parts[parts.length - 1] : null;
+  return { raw: value, normalized: value.replace(/[\\/]/g, "-"), projectHint, tail };
+}
+
+function matchSessionScore(candidate, parsed) {
+  const id = candidate.id;
+  let score = 0;
+  if (id === parsed.raw || id === parsed.normalized) score = 100;
+  else if (parsed.tail && id === parsed.tail) score = 90;
+  else if (id.endsWith(parsed.normalized)) score = 80;
+  else if (parsed.tail && id.endsWith(parsed.tail)) score = 70;
+  else if (id.length >= 8 && parsed.normalized.endsWith(id)) score = 60;
+  if (!score) return 0;
+  if (parsed.projectHint) {
+    const projId = candidate.project?.id || "";
+    const projCwd = (candidate.project?.cwd || "").replace(/[\\/]/g, "-");
+    if (projId === parsed.projectHint || projCwd === parsed.projectHint || projId.includes(parsed.projectHint)) {
+      score += 10;
+    }
+  }
+  return score;
+}
+
 async function readCommand(sessionId, options) {
-  const wanted = sessionId.replace(/[\\/]/g, "-");
-  const candidates = sourceFiles(options.source).filter((candidate) =>
-    candidate.id === sessionId || candidate.id.endsWith(wanted));
-  const file = candidates.sort((left, right) => right.modified - left.modified)[0];
+  const parsed = parseScopedSessionId(sessionId);
+  const candidates = sourceFiles(options.source)
+    .map((candidate) => ({ candidate, score: matchSessionScore(candidate, parsed) }))
+    .filter((item) => item.score > 0)
+    .sort((left, right) => right.score - left.score || right.candidate.modified - left.candidate.modified);
+  const file = candidates[0]?.candidate;
   if (!file) {
-    console.error(`Session "${sessionId}" not found.`);
+    const searched = options.source === "codex"
+      ? [codexRoot()]
+      : [...pilotRoots(), ...(options.source === "auto" ? [codexRoot()] : [])];
+    console.error(`Session "${sessionId}" not found (searched: ${searched.join(", ") || "none"}).`);
     process.exitCode = 1;
     return;
   }

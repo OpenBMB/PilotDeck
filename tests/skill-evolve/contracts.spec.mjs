@@ -234,6 +234,61 @@ test("sessions reader automatically excludes current and historical skill-evolve
   assert.match(included.stdout, /self-run-md/);
 });
 
+test("sessions reader unifies PILOT_HOME + workspace .pilotdeck roots and resolves colon-scoped session keys", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "skill-evolve-scoped-"));
+  const home = join(tmp, "pilot-home");
+  const ws = join(tmp, "workspace");
+  const projDir = join(home, "projects", "-Users-a1-Desktop-claw-openbmb-PilotDeck", "chats");
+  const wsProjDir = join(ws, ".pilotdeck", "projects", "local-proj", "chats");
+  mkdirSync(projDir, { recursive: true });
+  mkdirSync(wsProjDir, { recursive: true });
+  writeFileSync(join(home, "projects", "-Users-a1-Desktop-claw-openbmb-PilotDeck", ".cwd"), "/Users/a1/Desktop/claw/openbmb/PilotDeck\n");
+  writeFileSync(join(ws, ".pilotdeck", "projects", "local-proj", ".cwd"), ws + "\n");
+
+  const sessionFile = join(projDir, "s_ab3f3414-fecf-4d82-b58f-8e58c44b4005.jsonl");
+  writeFileSync(sessionFile, JSON.stringify({
+    type: "accepted_input",
+    sequence: 1,
+    turnId: "t1",
+    messages: [{ role: "user", content: [{ type: "text", text: "Fix scoped session lookup" }] }],
+  }) + "\n");
+
+  const wsSessionFile = join(wsProjDir, "s_local-only-1234.jsonl");
+  writeFileSync(wsSessionFile, JSON.stringify({
+    type: "accepted_input",
+    sequence: 1,
+    turnId: "t1",
+    messages: [{ role: "user", content: [{ type: "text", text: "Workspace local transcript" }] }],
+  }) + "\n");
+
+  const script = join(root, "scripts", "sessions.mjs");
+  const scopedKey = "compat-live-20261221:project=-Users-a1-Desktop-claw-openbmb-PilotDeck:s_ab3f3414-fecf-4d82-b58f-8e58c44b4005";
+  const readScoped = spawnSync(process.execPath, [script, "read", scopedKey, "--source", "auto", "--chunk-size", "25", "--chunk", "1"], {
+    cwd: ws,
+    env: { ...process.env, PILOT_HOME: home },
+    encoding: "utf8",
+  });
+  assert.equal(readScoped.status, 0);
+  assert.match(readScoped.stdout, /Fix scoped session lookup/);
+
+  const listUnified = spawnSync(process.execPath, [script, "list", "--source", "pilotdeck", "--all"], {
+    cwd: ws,
+    env: { ...process.env, PILOT_HOME: home },
+    encoding: "utf8",
+  });
+  assert.equal(listUnified.status, 0);
+  assert.match(listUnified.stdout, /s_ab3f3414-fecf-4d82-b58f-8e58c44b4005/);
+  assert.match(listUnified.stdout, /s_local-only-1234/);
+
+  const readLocal = spawnSync(process.execPath, [script, "read", "s_local-only-1234", "--source", "auto"], {
+    cwd: ws,
+    env: { ...process.env, PILOT_HOME: home },
+    encoding: "utf8",
+  });
+  assert.equal(readLocal.status, 0);
+  assert.match(readLocal.stdout, /Workspace local transcript/);
+});
+
 test("sessions reader parses codex rollout messages, forked filenames, and user-turn chunking", () => {
   const rootDir = mkdtempSync(join(tmpdir(), "skill-evolve-codex-"));
   const file = join(rootDir, "rollout-2026-11-23-codex-1.jsonl");

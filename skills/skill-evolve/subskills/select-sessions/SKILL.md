@@ -5,9 +5,22 @@ description: Automatically rank and select past conversations with high skill ev
 
 # Select Sessions
 
-Select 1 to 5 high-value conversation sessions for skill evolution. If the user already provided specific session IDs or queries, or instructed to use all sessions in `CODEX_SESSIONS_ROOT`, honor that first. Otherwise, run automatic value scoring.
+Select 1 to 5 high-value conversation sessions for skill evolution.
 
-## 1. List Available Sessions
+## 0. Direct Session Fast-Path (`--session <id>` or Explicit Session ID/Key)
+
+If the user passes `--session <sessionId>` (single or comma-separated) OR places a specific session ID/key directly after `/skill-evolve` (e.g., `/skill-evolve --session <id>` or `/skill-evolve <prefix>:project=<proj>:<id>`):
+1. **Do NOT run `sessions.mjs list`** and do NOT scan/score the full session pool.
+2. Verify each specified session exists by reading chunk 1 directly:
+   ```bash
+   node "$SESSIONS" read "<sessionId>" --source auto --chunk-size 25 --chunk 1 --tool-chars 1200
+   ```
+   If the command exits non-zero (session not found), report the exact error and stop.
+3. Write `<work>/candidates.md` listing the specified session(s) as `Selected (user-specified)` and proceed **directly** to Step 2a (`segment-sessions`).
+
+If the user instructed to use all sessions in `CODEX_SESSIONS_ROOT`, honor that directly. Otherwise, proceed to Pool Discovery below.
+
+## 1. List Available Sessions (Pool Discovery Mode Only)
 
 Run:
 
