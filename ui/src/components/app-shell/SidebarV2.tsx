@@ -14,6 +14,7 @@ import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   ChevronRight,
+  Copy,
   Loader2,
   Folder,
   MessageSquarePlus,
@@ -25,6 +26,7 @@ import {
 import type { AppTab, Project, ProjectSession } from '../../types/app';
 import type { ModuleNavigation } from '../../composition/contracts';
 import { cn } from '../../lib/utils.js';
+import { copyTextToClipboard } from '../../utils/clipboard';
 import { isImeEnterEvent } from '../../utils/ime';
 import {
   projectDisplayName,
@@ -187,7 +189,7 @@ type SidebarContextMenu =
     };
 
 const CONTEXT_MENU_WIDTH = 176;
-const CONTEXT_MENU_HEIGHT = 88;
+const CONTEXT_MENU_HEIGHT = 128;
 const CONTEXT_MENU_MARGIN = 8;
 
 const contextMenuPosition = (event: MouseEvent) => {
@@ -678,6 +680,20 @@ export default function SidebarV2({
       beginRenameSession(contextMenu.session);
     }
   }, [beginRenameProject, beginRenameSession, contextMenu]);
+
+  const handleContextCopySessionId = useCallback(async () => {
+    if (!contextMenu || contextMenu.kind !== 'session') return;
+    const copied = await copyTextToClipboard(contextMenu.session.id);
+    window.dispatchEvent(new CustomEvent('pilotdeck:toast', {
+      detail: {
+        kind: copied ? 'success' : 'error',
+        message: copied
+          ? t('sidebar:messages.copySessionIdSuccess', { defaultValue: 'Session ID copied' })
+          : t('sidebar:messages.copySessionIdFailed', { defaultValue: 'Failed to copy session ID' }),
+      },
+    }));
+    setContextMenu(null);
+  }, [contextMenu, t]);
 
   const handleContextDelete = useCallback(() => {
     if (!contextMenu) return;
@@ -1409,6 +1425,20 @@ export default function SidebarV2({
           )}
           style={{ left: contextMenu.x, top: contextMenu.y }}
         >
+          {contextMenu.kind === 'session' ? (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={handleContextCopySessionId}
+              className={cn(
+                'flex h-8 w-full items-center gap-2 rounded-md px-2 text-left text-[13px]',
+                'text-neutral-800 hover:bg-neutral-100 dark:text-neutral-100 dark:hover:bg-neutral-800',
+              )}
+            >
+              <Copy className="h-3.5 w-3.5 shrink-0 text-neutral-500 dark:text-neutral-400" strokeWidth={1.75} />
+              <span>{t('sidebar:actions.copySessionId', { defaultValue: 'Copy session ID' })}</span>
+            </button>
+          ) : null}
           <button
             type="button"
             role="menuitem"

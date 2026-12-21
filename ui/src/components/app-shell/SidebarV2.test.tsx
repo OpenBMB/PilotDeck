@@ -3,6 +3,7 @@ import type { ComponentProps } from 'react';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Project } from '../../types/app';
+import { copyTextToClipboard } from '../../utils/clipboard';
 import SidebarV2 from './SidebarV2';
 
 const navigate = vi.fn();
@@ -20,6 +21,11 @@ vi.mock('lucide-react', () => ({
   Plus: () => null,
   Pencil: () => null,
   Trash2: () => null,
+  Copy: () => null,
+}));
+
+vi.mock('../../utils/clipboard', () => ({
+  copyTextToClipboard: vi.fn(),
 }));
 
 const general: Project = {
@@ -244,6 +250,26 @@ describe('SidebarV2 layout', () => {
       name: /Start a general conversation|新建通用对话/,
     }));
     expect(onStartNewSession).toHaveBeenLastCalledWith(general);
+  });
+
+  it('copies a session id from the session context menu', async () => {
+    vi.mocked(copyTextToClipboard).mockResolvedValue(true);
+    const chattyProject: Project = {
+      ...project,
+      sessions: [{ id: 'web:s_session-123', title: 'Session title', lastActivity: '2026-08-01' }],
+    };
+    renderSidebar(chattyProject, { projects: [general, chattyProject] });
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: /Session title/ }), {
+      clientX: 100,
+      clientY: 100,
+    });
+    fireEvent.click(screen.getByRole('menuitem', { name: /Copy session ID|复制 session ID/ }));
+
+    await vi.waitFor(() => {
+      expect(copyTextToClipboard).toHaveBeenCalledWith('web:s_session-123');
+      expect(screen.queryByRole('menu')).toBeNull();
+    });
   });
 });
 

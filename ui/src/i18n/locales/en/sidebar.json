@@ -115,6 +115,7 @@
     "save": "Save",
     "delete": "Delete",
     "rename": "Rename",
+    "copySessionId": "Copy session ID",
     "joinCommunity": "Join Community",
     "reportIssue": "Report Issue",
     "starOnGithub": "Star on GitHub"
@@ -154,7 +155,9 @@
     "deleteProjectFailed": "Failed to delete project. Please try again.",
     "deleteProjectError": "Error deleting project. Please try again.",
     "createProjectFailed": "Failed to create project. Please try again.",
-    "createProjectError": "Error creating project. Please try again."
+    "createProjectError": "Error creating project. Please try again.",
+    "copySessionIdSuccess": "Session ID copied",
+    "copySessionIdFailed": "Failed to copy session ID. Please try again."
   },
   "version": {
     "updateAvailable": "Update available"
