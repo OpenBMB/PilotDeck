@@ -40,4 +40,4 @@ If the evidence `Scope` was marked `general` (e.g., formatting rules, reporting 
 
 ## 4. Output Artifact
 
-Write `<work>/decision.md` with a summary table (`Stage Slug`, `Existing Match`, `Read Log Status`, `Action`, `Evolution Target`, `Focus`) and `Action Summary` counts.
+Write `<work>/decision.md` with a summary table (`Stage Slug`, `Existing Match`, `Read Log Status`, `Action`, `Evolution Target`, `Allowed Scope`, `Focus`) and `Action Summary` counts. `Allowed Scope` must be a comma-separated list of plain heading paths (without `#` markers) that the install step may pass to `verify-install.mjs`; use `frontmatter` for description-only changes, `preamble` for pre-heading changes, and exact section paths such as `Steps` or `Protocol > Fallbacks` for body changes. For `NEW`, write `none`.

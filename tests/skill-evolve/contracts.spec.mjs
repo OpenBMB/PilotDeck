@@ -250,6 +250,7 @@ test("verify-install enforces evaluated bytes, single-line frontmatter, and allo
   writeFileSync(after, changed);
   writeFileSync(evaluated, changed);
   assert.equal(verifyInstall({ before, after, evaluated, allowedScope: ["Rules"] }).ok, true);
+  assert.equal(verifyInstall({ before, after, evaluated, allowedScope: ["## Rules"] }).ok, true);
   assert.equal(verifyInstall({ after, evaluated }).ok, true);
   const typoDir = join(dir, ".pilotdesk", "skills", "demo");
   mkdirSync(typoDir, { recursive: true });

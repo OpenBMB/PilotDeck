@@ -53,6 +53,14 @@ function within(path, scopes) {
   return scopes.some((scope) => path === scope || path.startsWith(`${scope} > `));
 }
 
+function normalizeScope(scope) {
+  return scope
+    .split(">")
+    .map((part) => part.trim().replace(/^#{1,6}\s+/, ""))
+    .filter(Boolean)
+    .join(" > ");
+}
+
 function validateFrontmatter(frontmatter) {
   const errors = [];
   if (!frontmatter || !frontmatter.startsWith("---\n") || !frontmatter.endsWith("\n---")) {
@@ -161,7 +169,7 @@ export function verifyInstall({ before, after, evaluated, allowedScope = [], exp
   }
   if (!before) return result;
   const oldDoc = parseDocument(before);
-  const scopes = allowedScope.map((scope) => scope.trim()).filter(Boolean);
+  const scopes = allowedScope.map(normalizeScope).filter(Boolean);
   if (oldDoc.frontmatter !== newDoc.frontmatter && !scopes.includes("frontmatter")) {
     result.ok = false;
     result.errors.push("frontmatter changed outside allowedScope");
@@ -202,7 +210,7 @@ function parseArgs(argv) {
 if (import.meta.url === `file://${process.argv[1]}`) {
   const args = parseArgs(process.argv.slice(2));
   if (!args.after || !args.evaluated) {
-    console.error("Usage: verify-install.mjs [--before FILE] --after FILE --evaluated FILE [--allowed-scope '## Section > ### Subsection']");
+    console.error("Usage: verify-install.mjs [--before FILE] --after FILE --evaluated FILE [--allowed-scope 'Section > Subsection']");
     process.exitCode = 2;
   } else {
     try {
