@@ -22,6 +22,16 @@ type Run = (command: string, args: string[], env: NodeJS.ProcessEnv) => Promise<
 const exec = promisify(execFile);
 const run: Run = async (command, args, env) => (await exec(command, args, { env, windowsHide: true, timeout: 60000, maxBuffer: 1024 * 1024 })).stdout;
 const exists = async (path: string) => access(path).then(() => true, () => false);
+const BACKGROUND_RETRY_DELAY_MS = 60_000;
+
+/** OpenBLAS #6011: some Linux guests report generic Arm, SME and no SVE.
+ * The bundled kernels otherwise select ARMV9SME and fault during import. */
+export function needsArmv8Blas(cpuInfo: string): boolean {
+  const features = /^Features\s*:\s*(.*)$/mi.exec(cpuInfo)?.[1]?.split(/\s+/) ?? [];
+  return /^CPU implementer\s*:\s*0x41$/mi.test(cpuInfo)
+    && /^CPU part\s*:\s*0x000$/mi.test(cpuInfo)
+    && features.includes('sme') && !features.includes('sve');
+}
 const getEnv = (env: NodeJS.ProcessEnv, name: string) => env[Object.keys(env).find(key => key.toUpperCase() === name) ?? name];
 function setEnv(env: NodeJS.ProcessEnv, name: string, value?: string) {
   for (const key of Object.keys(env)) if (key.toUpperCase() === name) delete env[key];
@@ -42,6 +52,7 @@ function snapshot(env: NodeJS.ProcessEnv, status: PythonRuntimeStatus): PythonRu
 export class PythonRuntimeManager {
   private ready?: Promise<PythonRuntimeSnapshot>;
   private status?: Readonly<PythonRuntimeStatus>;
+  private retryAfter = 0;
   private baseFiles: string[] = [];
   private readonly env: NodeJS.ProcessEnv;
   private readonly home: string;
@@ -52,8 +63,9 @@ export class PythonRuntimeManager {
   /** Settings reads metadata without creating a venv or importing every library. */
   async inspect(enabled = true): Promise<Readonly<PythonRuntimeStatus>> {
     if (!enabled || getEnv(this.env, 'VIRTUAL_ENV') || !this.env.PILOTDECK_PYTHON_ROOT) return (await this.resolve(enabled)).status;
-    if (this.status) {
-      if (this.status.state !== 'ready' || (await Promise.all([this.status.executable!, ...this.baseFiles].map(exists))).every(Boolean)) return this.status;
+    const status = this.status;
+    if (status) {
+      if (status.state !== 'ready' || (await Promise.all([status.executable!, ...this.baseFiles].map(exists))).every(Boolean)) return status;
       return { enabled: true, state: 'unavailable', reason: 'not-installed' };
     }
     if (this.ready) return { enabled: true, state: 'initializing' };
@@ -62,26 +74,41 @@ export class PythonRuntimeManager {
       return { enabled: true, state: 'available', version: manifest.version, executable: basePython, packages: { ...manifest.packages } };
     } catch { return { enabled: true, state: 'unavailable', reason: 'not-installed' }; }
   }
-  async resolve(enabled = true): Promise<PythonRuntimeSnapshot> {
+  /** Process launchers join verification. Chat preparation can use a pending snapshot. */
+  async resolve(enabled = true, options: { wait?: boolean } = {}): Promise<PythonRuntimeSnapshot> {
+    const initializing = () => snapshot(this.env, { enabled: true, state: 'initializing' });
     if (!enabled) return snapshot(this.env, { enabled: false, state: 'disabled' });
     // An explicitly activated environment belongs to the caller. Do not silently replace it.
     if (getEnv(this.env, 'VIRTUAL_ENV')) return snapshot(this.env, { enabled: true, state: 'external', reason: 'active-virtualenv' });
     if (!this.env.PILOTDECK_PYTHON_ROOT) return snapshot(this.env, { enabled: true, state: 'unavailable', reason: 'not-installed' });
     if (this.ready) {
-      const cached = await this.ready;
+      const pending = this.ready;
+      if (!this.status) return options.wait === false ? initializing() : pending;
+      const cached = await pending;
       if (cached.status.executable && (await Promise.all([cached.status.executable, ...this.baseFiles].map(exists))).every(Boolean)) return cached;
+      if (this.ready !== pending) return this.resolve(enabled, options);
       this.ready = undefined;
       this.status = undefined;
     }
     if (!this.ready) {
+      // Only background requests back off. A full Settings check can verify a repair immediately.
+      if (options.wait === false && this.status?.state === 'unavailable' && Date.now() < this.retryAfter) {
+        return snapshot(this.env, this.status);
+      }
       this.status = undefined;
       this.ready = this.prepare().catch(error => {
-        this.ready = undefined; // Repair/reinstall can be retried without restarting the Gateway.
         this.options.onError?.(error);
         return snapshot(this.env, { enabled: true, state: 'unavailable', reason: 'initialization-failed' });
-      }).then(result => { this.status = result.status; return result; });
+      }).then(result => {
+        this.status = result.status;
+        if (this.status.state !== 'ready') {
+          this.retryAfter = Date.now() + BACKGROUND_RETRY_DELAY_MS;
+          this.ready = undefined;
+        }
+        return result;
+      });
     }
-    return this.ready;
+    return options.wait === false ? initializing() : this.ready;
   }
   private async installation(): Promise<{ root: string; manifest: Manifest; basePython: string; uv: string }> {
     const root = resolve(this.env.PILOTDECK_PYTHON_ROOT!);
@@ -106,6 +133,10 @@ export class PythonRuntimeManager {
     const executable = join(bin, process.platform === 'win32' ? 'python.exe' : 'python');
     const marker = join(environment, '.pilotdeck-ready');
     const env = { ...this.env };
+    if (process.platform === 'linux' && process.arch === 'arm64' && env.OPENBLAS_CORETYPE === undefined
+      && needsArmv8Blas(await readFile('/proc/cpuinfo', 'utf8').catch(() => ''))) {
+      env.OPENBLAS_CORETYPE = 'ARMV8';
+    }
     for (const key of ['PYTHONHOME', 'PYTHONPATH', 'UV_SYSTEM_PYTHON']) setEnv(env, key);
     setEnv(env, 'PATH', [bin, dirname(uv), getEnv(this.env, 'PATH')].filter(Boolean).join(delimiter));
     setEnv(env, 'VIRTUAL_ENV', environment);
@@ -159,14 +190,17 @@ export class PythonRuntimeManager {
   }
 }
 
+export function inheritsPythonEnvironment(spec: PilotDeckMcpServerSpec): boolean {
+  return spec.transport === 'stdio' && !isAbsolute(spec.command) && !/[\\/]/.test(spec.command)
+    && !Object.keys(spec.env ?? {}).some(key => ['PATH', 'VIRTUAL_ENV', 'PYTHONHOME', 'PYTHONPATH', 'UV_PYTHON'].includes(key.toUpperCase()));
+}
+
 /** The MCP SDK intentionally inherits few variables; carry only the Python capability. */
 export function withPythonMcpEnvironment(spec: PilotDeckMcpServerSpec, runtime: PythonRuntimeSnapshot): PilotDeckMcpServerSpec {
   if (spec.transport !== 'stdio' || runtime.status.state !== 'ready') return spec;
-  // An explicit interpreter, PATH or activated venv remains authoritative.
-  if (isAbsolute(spec.command) || /[\\/]/.test(spec.command)
-    || Object.keys(spec.env ?? {}).some(key => ['PATH', 'VIRTUAL_ENV', 'PYTHONHOME', 'PYTHONPATH', 'UV_PYTHON'].includes(key.toUpperCase()))) return spec;
+  if (!inheritsPythonEnvironment(spec)) return spec;
   const inherited: Record<string, string> = {};
-  for (const name of ['PATH', 'VIRTUAL_ENV', 'UV_PYTHON', 'UV_PYTHON_DOWNLOADS', 'UV_CACHE_DIR', 'PYTHONNOUSERSITE', 'PYTHONDONTWRITEBYTECODE', 'PYTHONUTF8', 'MPLCONFIGDIR', 'MPLBACKEND']) {
+  for (const name of ['PATH', 'VIRTUAL_ENV', 'UV_PYTHON', 'UV_PYTHON_DOWNLOADS', 'UV_CACHE_DIR', 'PYTHONNOUSERSITE', 'PYTHONDONTWRITEBYTECODE', 'PYTHONUTF8', 'MPLCONFIGDIR', 'MPLBACKEND', 'OPENBLAS_CORETYPE']) {
     const value = getEnv(runtime.env, name);
     if (value !== undefined) inherited[name] = value;
   }
@@ -177,6 +211,7 @@ export function pythonRuntimeContext(status?: PythonRuntimeStatus): string {
   if (!status) return '';
   if (status.state === 'disabled') return 'Bundled Python is disabled for this turn. Do not assume the bundled interpreter or libraries are available; explicitly selected project/system interpreters may still be used.';
   if (status.state === 'external') return 'An explicitly activated virtual environment is in use. Bundled Python does not override it. Inspect that environment before relying on Python libraries.';
+  if (status.state === 'initializing') return 'Bundled Python is being verified. Shell commands wait for the check before launching. Do not assume specific libraries are installed yet.';
   if (status.state !== 'ready') return 'Bundled Python is unavailable on the executing host. Inspect available project/system interpreters before running Python; do not claim bundled libraries are installed.';
   return [
     `Bundled Python ${status.version} is ready on the executing host for this turn.`,

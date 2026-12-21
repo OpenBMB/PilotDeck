@@ -24,10 +24,10 @@ import type { PilotDeckToolInputSchema, PilotDeckToolValidationResult } from "./
  * missing sink and proceed without backups.
  */
 export type PilotDeckToolFileHistorySink = {
-  trackEdit(filePath: string, messageId: string, options?: { allowUnprotected?: boolean }): Promise<void>;
+  trackEdit(filePath: string, messageId: string, options?: { allowUnprotected?: boolean; signal?: AbortSignal }): Promise<void>;
   recordEdit?(filePath: string, messageId: string, writtenContent?: string): Promise<void>;
   /** Capture an execution through completion, including failed or background commands. */
-  trackCommand?(options?: { background?: boolean; signal?: AbortSignal }): Promise<() => Promise<void>>;
+  trackCommand?(options?: { background?: boolean; signal?: AbortSignal; onObservationLimit?: () => void }): Promise<() => Promise<void>>;
   runEdit?<T>(filePath: string, task: () => Promise<T>, signal?: AbortSignal): Promise<T>;
   runCommand?<T>(task: () => Promise<T>, options?: { signal?: AbortSignal }): Promise<T>;
   readVersion?(filePath: string): Promise<string | undefined>;
@@ -257,6 +257,8 @@ export type PilotDeckToolRuntimeContext = {
    */
   toolAliases?: Record<string, string>;
   permissionMode: PermissionMode;
+  reviewHistory?: import("../../permission/review/ApprovalHistory.js").ApprovalHistory;
+  approval?: import("../../permission/review/ApprovalPolicy.js").ApprovalContext;
   permissionContext: PermissionContext;
   auditRecorder?: PilotDeckToolAuditRecorder;
   /**
@@ -267,6 +269,8 @@ export type PilotDeckToolRuntimeContext = {
   currentPermissionDecision?: Extract<PermissionDecision, { type: "allow" }>;
   now?: () => Date;
   env?: NodeJS.ProcessEnv;
+  /** Resolve the pinned execution environment only when launching a local process. */
+  resolveCommandEnv?: () => Promise<NodeJS.ProcessEnv>;
   maxResultBytes?: number;
   runMode?: AgentRunMode;
   /**
@@ -394,6 +398,8 @@ export type PilotDeckToolRuntimeContext = {
 };
 
 export type PilotDeckToolDefinition<Input = unknown, Output = unknown> = {
+  /** Explicit placement; workspace resources follow the registered project. */
+  executionLocation?: "workspace" | "local" | "service";
   name: string;
   aliases?: string[];
   title?: string;

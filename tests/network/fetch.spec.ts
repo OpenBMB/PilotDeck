@@ -30,6 +30,40 @@ test("networkFetch retries retryable status responses and then succeeds", async 
   assert.equal(calls, 2);
 });
 
+test("a retry does not wait for abandoned response body cleanup", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let release!: () => void;
+  const cleanup = new Promise<void>(resolve => { release = resolve; });
+  t.after(release);
+  let cancelled = false;
+  let calls = 0;
+  const request = networkFetch("https://example.test", {}, {
+    fetchImpl: async () => ++calls === 1 ? new Response(new ReadableStream({
+      cancel() { cancelled = true; return cleanup; },
+    }), { status: 503 }) : response(200),
+    retry: { maxRetries: 1, baseDelayMs: 1, maxDelayMs: 1 },
+  });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  t.mock.timers.tick(2);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(cancelled, true);
+  assert.equal(calls, 2);
+  assert.equal((await request).status, 200);
+});
+
+test("networkFetch honors the input Request signal through body consumption", async () => {
+  const parent = new AbortController();
+  const request = new Request("https://example.test", { signal: parent.signal });
+  let cancelled = false;
+  const result = await networkFetch(request, {}, {
+    fetchImpl: async () => new Response(new ReadableStream({ cancel() { cancelled = true; } })),
+  });
+  const read = result.text();
+  parent.abort();
+  assert.equal(cancelled, true);
+  await assert.rejects(read, { code: "network_abort" });
+});
+
 test("networkFetch uses retry-after when calculating retry delay", () => {
   assert.equal(jitteredBackoff(0, { baseDelayMs: 1, maxDelayMs: 10_000 }, "2"), 2000);
 });

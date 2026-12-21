@@ -1,7 +1,6 @@
 import ErrorBoundary from '../../main-content/view/ErrorBoundary';
-import { useContext } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { SessionViewReadyContext } from '../../app-shell/useSessionIndicators';
-import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { MessageSquare } from 'lucide-react';
 import { useTasksSettings } from '../../../contexts/TasksSettingsContext';
@@ -41,7 +40,7 @@ import {
 import { useSessionWatch } from '../../../hooks/useSessionWatch';
 import { useWebSocket } from '../../../contexts/WebSocketContext';
 import MessagesPane from './MessagesPane';
-import { REVIEW_RESTORED_EVENT, useChatReview } from '../../chat-review/ChatReviewContext';
+import { REVIEW_RESTORED_EVENT, type ReviewRestoredDetail, useChatReview } from '../../chat-review/ChatReviewContext';
 import Composer from './Composer';
 import QueuedMessagesTray from './QueuedMessagesTray';
 import { buildReconnectStatusMessage, refreshSessionAfterReconnect, shouldRefreshSessionOnReconnect } from '../utils/reconnectRecovery';
@@ -242,15 +241,21 @@ function ChatInterface({
   }, [bindReview, selectedProject, selectedSession?.id, currentSessionId, isLoading, sessionIsReadOnly]);
   useEffect(() => {
     const restored = (event: Event) => {
-      const id = (event as CustomEvent<{ sessionId: string }>).detail?.sessionId;
-      if (!id || id !== (selectedSession?.id ?? currentSessionId) || !selectedProject) return;
+      const detail = (event as CustomEvent<ReviewRestoredDetail>).detail;
+      if (!detail?.sessionId || detail.mode === 'files') return;
+      const { sessionId: id, projectName, projectPath } = detail;
+      if (id !== (selectedSession?.id ?? currentSessionId)) {
+        if (sessionStore.has(id)) void sessionStore.refreshFromServer(id, { afterRestore: true, projectName, projectPath });
+        return;
+      }
+      if (!selectedProject || (projectName && projectName !== selectedProject.name)
+          || (projectPath && projectPath !== (selectedProject.fullPath || selectedProject.path || selectedProject.name))) return;
       resetStreamingState();
-      sessionStore.clearRealtime(id);
       void refreshSessionMessages({ afterRestore: true });
     };
     window.addEventListener(REVIEW_RESTORED_EVENT, restored);
     return () => window.removeEventListener(REVIEW_RESTORED_EVENT, restored);
-  }, [selectedSession?.id, currentSessionId, selectedProject, sessionStore.clearRealtime, refreshSessionMessages, resetStreamingState]);
+  }, [selectedSession?.id, currentSessionId, selectedProject, sessionStore.has, sessionStore.refreshFromServer, refreshSessionMessages, resetStreamingState]);
 
   useEffect(() => {
     const ready = !isLoadingSessionMessages && !sessionLoadError && currentSessionId && currentSessionId === selectedSession?.id && chatMessages.length > 0;
@@ -268,8 +273,17 @@ function ChatInterface({
     subscribe: subscribe || contextSubscribe,
   });
   const sendingInputs = React.useMemo(() => inputQueue.queueState.sessionId === watchedSessionId
-    ? inputQueue.queueState.items.filter(isSendingInput)
-    : [], [inputQueue.queueState, watchedSessionId]);
+    ? inputQueue.queueState.items
+      .filter(isSendingInput)
+      // Queue dispatch and the transcript echo arrive as separate frames.
+      // Hide the provisional row as soon as its stable queue/run identity is
+      // visible in the transcript, even if the queue snapshot is one render
+      // behind. Matching by identity preserves legitimate same-text sends.
+      .filter((item) => !chatMessages.some((message) => (
+        message.type === 'user'
+        && (message.runId === item.id || message.turnId === item.id)
+      )))
+    : [], [inputQueue.queueState, watchedSessionId, chatMessages]);
   const sendingInputIds = sendingInputs.map((item) => item.id).join(',');
   useEffect(() => {
     if (sendingInputIds) scheduleScrollToBottom();
@@ -333,7 +347,6 @@ function ChatInterface({
     syncInputOverlayScroll,
     handleAbortSession,
     handlePermissionDecision,
-    handleGrantToolPermission,
     handleGrantSessionToolPermission,
     handleInputFocusChange,
   } = useChatComposerState({
@@ -351,6 +364,7 @@ function ChatInterface({
     cycleRunMode,
     isLoading,
     canAbortSession,
+    activeRunId,
     inputQueuePaused: inputQueue.queueState.paused,
     enqueuePreparedInput: inputQueue.enqueue,
     tokenBudget,
@@ -388,6 +402,9 @@ function ChatInterface({
   const handleWebSocketReconnect = useCallback(async () => {
     if (!selectedProject || !selectedSession) return;
 
+    // An acknowledgement can be lost with the old socket. The status query
+    // below determines whether Stop can be retried on the new connection.
+    setIsAbortPending(false);
     // Reset streaming refs so stale accumulated text from the previous
     // connection doesn't merge with freshly-fetched server messages.
     if (streamTimerRef.current) {
@@ -421,7 +438,17 @@ function ChatInterface({
     sendMessage,
   ]);
 
+  const handleAbortFailed = useCallback(() => {
+    if (!isLoading || !isAbortPending) return;
+    setIsAbortPending(false);
+    setIsAborting(false);
+    setCanAbortSession(true);
+    setPilotDeckStatus(null);
+    addToast('error', t('input.stopNotSent'));
+  }, [addToast, isAbortPending, isLoading, setCanAbortSession, setIsAborting, setPilotDeckStatus, t]);
+
   useChatRealtimeHandlers({
+    onAbortFailed: handleAbortFailed,
     sessionScope,
     provider: 'pilotdeck',
     selectedProject,
@@ -449,20 +476,23 @@ function ChatInterface({
   });
 
   useEffect(() => {
-    if (!isLoading || !canAbortSession) {
-      setIsAbortPending(false);
-    }
-  }, [canAbortSession, isLoading]);
+    // Sending Stop itself disables the button. Only the end of the turn or
+    // a change of owner clears its pending indicator.
+    if (!isLoading) setIsAbortPending(false);
+  }, [isLoading]);
 
   useEffect(() => {
     setIsAbortPending(false);
-  }, [currentSessionId, selectedSession?.id]);
+  }, [currentSessionId, selectedSession?.id, activeRunId]);
 
   const handleAbortWithPending = useCallback(() => {
     if (!isLoading || !canAbortSession || isAbortPending) return;
-    handleAbortSession();
+    if (handleAbortSession() === false) {
+      addToast('error', t('input.stopNotSent'));
+      return;
+    }
     setIsAbortPending(true);
-  }, [canAbortSession, handleAbortSession, isAbortPending, isLoading]);
+  }, [addToast, canAbortSession, handleAbortSession, isAbortPending, isLoading, t]);
 
   const handleResumeInputQueue = useCallback(() => {
     void inputQueue.resume().then((result) => {
@@ -831,7 +861,6 @@ function ChatInterface({
       onModelSelectionChange={setModelSelection}
       pendingPermissionRequests={pendingPermissionRequests}
       handlePermissionDecision={handlePermissionDecision}
-      handleGrantToolPermission={handleGrantToolPermission}
       permissionMode={permissionMode}
       onPermissionModeChange={selectPermissionMode}
       runMode={runMode}
@@ -937,6 +966,7 @@ function ChatInterface({
           onShowSettings={onShowSettings}
           onGrantSessionToolPermission={handleGrantSessionToolPermission}
           autoExpandTools={autoExpandTools}
+          autoScrollToBottom={autoScrollToBottom}
           showThinking={showThinking}
           inlineThinking={inlineThinking}
           setInput={setInput}

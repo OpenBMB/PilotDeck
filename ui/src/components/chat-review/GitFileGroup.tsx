@@ -7,7 +7,7 @@ type Props = {
   label: string;
   files: GitEntry[];
   side: 'staged' | 'unstaged';
-  selected: string[];
+  isSelected: (path: string) => boolean;
   blocked: boolean;
   onSelection: (paths: string[], checked: boolean) => void;
   onAction: (files: GitEntry[]) => void;
@@ -17,10 +17,10 @@ const iconButton = 'inline-flex h-6 w-6 shrink-0 items-center justify-center rou
 const statusColor = (code: string) => code === 'A' || code === '?' ? 'text-emerald-600 dark:text-emerald-400'
   : code === 'D' ? 'text-red-500' : code === 'R' || code === 'C' ? 'text-blue-500' : 'text-amber-600 dark:text-amber-400';
 
-export default function GitFileGroup({ label, files, side, selected, blocked, onSelection, onAction, onDiff }: Props) {
+export default function GitFileGroup({ label, files, side, isSelected, blocked, onSelection, onAction, onDiff }: Props) {
   const [expanded, setExpanded] = useState(true);
   const checkbox = useRef<HTMLInputElement>(null), listId = useId();
-  const selectedFiles = files.filter(file => selected.includes(file.path));
+  const selectedFiles = files.filter(file => isSelected(file.path));
   const allSelected = files.length > 0 && selectedFiles.length === files.length;
   const partial = selectedFiles.length > 0 && !allSelected;
   useEffect(() => { if (checkbox.current) checkbox.current.indeterminate = partial; }, [partial]);
@@ -49,7 +49,7 @@ export default function GitFileGroup({ label, files, side, selected, blocked, on
     {expanded && <div id={listId}>{files.map(file => {
       const slash = file.path.lastIndexOf('/'), name = file.path.slice(slash + 1), directory = slash >= 0 ? file.path.slice(0, slash) : '';
       const code = file.untracked ? '?' : side === 'staged' ? file.indexStatus : file.worktreeStatus;
-      const checked = selected.includes(file.path);
+      const checked = isSelected(file.path);
       return <div key={file.path} className={`group flex h-8 items-center gap-2 px-2 hover:bg-neutral-50 dark:hover:bg-neutral-900 ${checked ? 'bg-[var(--pd-accent-soft,#f5f3ff)]' : ''}`}>
         <input type="checkbox" aria-label={`选择${label}文件 ${file.path}`} checked={checked}
           onChange={event => onSelection([file.path], event.target.checked)} className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-[var(--pd-focus,#7c3aed)]" />

@@ -87,6 +87,7 @@ export type SubAgentSessionOptions = {
  * (the parent constructs the writer and passes it in).
  */
 export type SidechainTranscriptWriter = {
+  transcriptPath?: string;
   recordAcceptedInput(
     sessionId: string,
     turnId: string,
@@ -331,6 +332,7 @@ export class SubAgentSession {
       : subagentSystem;
     return {
       ...(subagentModel ? parentWithoutTokenCaps : parent),
+      transcriptPath: this.options.sidechainTranscript?.transcriptPath,
       ...(subagentModel
         ? {
             provider: subagentModel.provider,

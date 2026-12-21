@@ -1,23 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render as renderView, screen } from '@testing-library/react';
+import { I18nextProvider } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createTestI18n } from '../../../i18n/testInstance';
 import type { Project } from '../../../types/app';
 import WorkspacePickerBar from './WorkspacePickerBar';
 
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({
-    t: (_key: string, options?: { defaultValue?: string }) => options?.defaultValue ?? _key,
-  }),
-}));
-
-vi.mock('lucide-react', () => ({
-  Check: () => null,
-  ChevronDown: () => null,
-  Folder: () => null,
-  MessageSquare: () => null,
-  Plus: () => null,
-  Search: () => null,
-}));
+const i18n = await createTestI18n();
+const render = (picker: React.ReactElement) => renderView(<I18nextProvider i18n={i18n}>{picker}</I18nextProvider>);
 
 const general: Project = {
   name: 'general',
@@ -35,6 +25,7 @@ const office: Project = {
 
 afterEach(() => {
   cleanup();
+  localStorage.clear();
 });
 
 describe('WorkspacePickerBar', () => {
@@ -85,7 +76,7 @@ describe('WorkspacePickerBar', () => {
     expect(onSelectNone).toHaveBeenCalledTimes(1);
   });
 
-  it('falls down the selected project name', () => {
+  it('shows the selected project name', () => {
     render(
       <WorkspacePickerBar
         projects={[general, office]}
@@ -99,7 +90,7 @@ describe('WorkspacePickerBar', () => {
     expect(screen.getByRole('button', { name: /office/ })).toBeTruthy();
   });
 
-  it('lists projects in the same lastActivity order as the sidebar', () => {
+  it('uses the sidebar sort order and searches renamed project labels', () => {
     const older: Project = {
       name: 'Users-wukai-test0806',
       displayName: 'test0806',
@@ -133,9 +124,17 @@ describe('WorkspacePickerBar', () => {
     );
 
     fireEvent.click(screen.getByRole('button', { name: /通用对话|General conversation/ }));
-    const labels = screen
+    const labels = () => screen
       .getAllByRole('option')
       .map((node) => node.textContent?.trim());
-    expect(labels).toEqual(['Desktop', 'test0807', 'test0806']);
+    expect(labels()).toEqual(['Desktop', 'test0807', 'test0806']);
+    localStorage.setItem('pilotdeck-settings', JSON.stringify({ projectSortOrder: 'name' }));
+    act(() => { window.dispatchEvent(new Event('pilotdeck-settings-changed')); });
+    expect(labels()).toEqual(['Desktop', 'test0806', 'test0807']);
+    localStorage.setItem('pilotdeck:customProjectNames', JSON.stringify({ [newer.name]: 'Archive' }));
+    act(() => { window.dispatchEvent(new Event('customnames:changed')); });
+    expect(labels()).toEqual(['Archive', 'Desktop', 'test0806']);
+    fireEvent.change(screen.getByPlaceholderText(/搜索项目|Search projects/), { target: { value: 'arch' } });
+    expect(labels()).toEqual(['Archive']);
   });
 });

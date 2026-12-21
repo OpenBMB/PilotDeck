@@ -139,6 +139,16 @@ describe('model block identity', () => {
 });
 
 describe('per-turn permission precedence', () => {
+    it('preserves the queued review snapshot and forwards only the decision metadata', () => {
+        expect(resolvePermissionMode({ permissionMode: 'autoReview' }, () => ({ skipPermissions: true }))).toBe('autoReview');
+        expect(resolvePermissionMode({}, () => ({ mode: 'autoReview', skipPermissions: false }))).toBe('autoReview');
+        const [prompt] = gatewayEventToFrames({ type: 'permission_request', requestId: 'r', toolName: 'bash',
+            payload: { command: 'pnpm test' }, proposedRules: ['bash:pnpm test'], reviewReason: 'timeout' }, 's', 'test');
+        expect(prompt.context).toEqual({ provider: 'test', proposedRules: ['bash:pnpm test'], reviewReason: 'timeout' });
+        const [result] = gatewayEventToFrames({ type: 'tool_call_finished', toolCallId: 't',
+            ok: true, resultPreview: 'done', autoApproved: true }, 's', 'test');
+        expect(result.autoApproved).toBe(true);
+    });
     it('lets an explicit default selection turn off persisted full access for one turn', () => {
         expect(resolvePermissionMode(
             { permissionMode: 'default' },
@@ -753,6 +763,21 @@ describe('gatewayEventToFrames agent status errors', () => {
             code: 'model_empty_response_exhausted',
             userHint: 'Increase max output tokens.',
         });
+    });
+
+    it('delivers omitted model images as a notice during the active turn', () => {
+        const key = 'chat:agentStatus.modelImagesOmitted.message';
+        const frames = gatewayEventToFrames({
+            type: 'agent_status',
+            event: 'model_images_omitted',
+            runId: 'run',
+            detail: { message: 'Images were omitted.', messageI18n: { key }, visible: true },
+        }, 'web:s_test', 'pilotdeck');
+        expect(frames).toMatchObject([{
+            id: 'model-images-omitted:run', kind: 'agent_notice', runId: 'run',
+            content: 'Images were omitted.', contentI18n: { key },
+        }]);
+        expect(frames[0]).not.toHaveProperty('terminal');
     });
 
     it('renders new semantic status events as error frames', () => {

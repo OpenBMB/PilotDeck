@@ -436,7 +436,7 @@ for (const replace of [false, true]) {
   });
 }
 
-test("closing a transcript drains in-flight writes and discards queued and future writes", async () => {
+test("closing a transcript drains queued metadata before deletion and ignores future writes", async () => {
   const directory = await mkdtemp(join(tmpdir(), "pilotdeck-writer-close-"));
   const path = join(directory, "session.jsonl");
   const writer = new JsonlTranscriptWriter({ path });
@@ -445,6 +445,7 @@ test("closing a transcript drains in-flight writes and discards queued and futur
     const queued = writer.recordSessionMetadata("s", "t", { aiTitle: "Queued" });
     await writer.close();
     await queued;
+    assert.match(await readFile(path, "utf8"), /Queued/);
     await rm(path);
     await writer.recordSessionMetadata("s", "t", { aiTitle: "Too late" });
     await assert.rejects(readFile(path), { code: "ENOENT" });

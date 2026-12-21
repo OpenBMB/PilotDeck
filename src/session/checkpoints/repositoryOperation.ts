@@ -1,3 +1,5 @@
+import type { SshWorkspace } from "../../runtime/workspace/SshWorkspace.js";
+import { remoteGit, remoteFileFingerprint } from "../../runtime/workspace/remoteGit.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
@@ -25,15 +27,21 @@ export async function repositoryFileFingerprint(root: string, relative: string):
   } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return "absent"; throw error; }
 }
 
-export async function runRepositoryOperation(workspace: string, input: RepositoryOperation) {
-  const git = (args: string[], cwd = workspace) => execute("git", args, { cwd, timeout: 90_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
+export async function runRepositoryOperation(workspace: string, input: RepositoryOperation, remote?: SshWorkspace) {
+  if (remote) workspace = remote.location.rootPath;
+  const git = (args: string[], cwd = workspace) => remote ? remoteGit(remote, cwd === workspace ? args : ["-C", cwd, ...args]) : execute("git", args, { cwd, timeout: 90_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
   if (input.operation === "init") {
     const result = await git(["init"]);
-    ensurePilotProjectGitIgnore(workspace);
+    if (!remote) ensurePilotProjectGitIgnore(workspace);
     return { success: true, output: result.stdout };
   }
   const root = (await git(["rev-parse", "--show-toplevel"])).stdout.trim();
-  if (input.operation === "legacy") return runLegacyRepositoryOperation(root, input, args => git(args, root));
+  if (remote && root !== remote.location.rootPath) throw new CheckpointError("INVALID_PATH", "Open the repository root as the remote project before modifying Git.");
+  if (input.operation === "legacy") return runLegacyRepositoryOperation(root, input, args => git(args, root), remote ? async file => {
+    const info = await remote.stat(file);
+    if (info.type === "directory") await remote.call("fs.removeTree", { path: file });
+    else await remote.call("fs.remove", { path: file, expectedVersion: (await remote.read(file)).version });
+  } : undefined);
   const files = () => {
     if (!Array.isArray(input.files) || !input.files.length || input.files.length > 5000) throw new CheckpointError("INVALID_FILES", "Select files to stage or unstage.");
     return input.files.map(file => {
@@ -49,7 +57,7 @@ export async function runRepositoryOperation(workspace: string, input: Repositor
       case "stage": {
         const selected = files();
         if (input.expectedFiles) for (const file of selected) {
-          if (input.expectedFiles[file] !== await repositoryFileFingerprint(root, file)) throw new CheckpointError("FILES_CHANGED", "Files changed after review. Refresh before staging.");
+          if (input.expectedFiles[file] !== await (remote ? remoteFileFingerprint(remote, file) : repositoryFileFingerprint(root, file))) throw new CheckpointError("FILES_CHANGED", "Files changed after review. Refresh before staging.");
         }
         args = ["--literal-pathspecs", "add", "--", ...selected]; break;
       }

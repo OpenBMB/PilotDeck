@@ -77,7 +77,6 @@ model:
       apiKey: synthetic-test-key
       models: { chat: {} }
 runtime: { python: { enabled: false } }
-telemetry: { enabled: false }
 `);
   const sessionId = 'web:s_fork_source';
   const chatDir = getPilotProjectChatDir(projectRoot, pilotHome);

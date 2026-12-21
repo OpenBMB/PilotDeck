@@ -209,3 +209,23 @@ test("an append failure rejects the snapshot and prevents later writes on that w
   await assert.rejects(writer.recordControlBoundary(base.sessionId, base.turnId, boundary));
   await assert.rejects(writer.recordAcceptedInput(base.sessionId, "next", oldMessages));
 });
+
+test("closing a writer drains accepted records in order and ignores later writes", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "compact-writer-close-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "transcript.jsonl");
+  const writer = new JsonlTranscriptWriter({ path });
+  const input = writer.recordAcceptedInput(base.sessionId, base.turnId, oldMessages);
+  const compact = writer.recordControlBoundary(base.sessionId, base.turnId, boundary);
+  const accepted = writer.snapshotState();
+  const closing = writer.close();
+  const late = writer.recordAcceptedInput(base.sessionId, "too-late", oldMessages);
+  await closing;
+  const { entries } = await readTranscript(path);
+  await Promise.all([input, compact, late, writer.close()]);
+  assert.deepEqual(entries.map((entry) => [entry.sequence, entry.type]), [[1, "accepted_input"], [2, "control_boundary"]]);
+  assert.equal(entries[1].parentEntryId, entries[0].entryId);
+  assert.equal(entries[1].entryId, accepted.lastEntryId);
+  assert.deepEqual(writer.snapshotState(), accepted);
+  assert.deepEqual(replayTranscriptEntries(entries).messages, snapshotMessages);
+});

@@ -1,6 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import type { ReactNode } from 'react';
-import { MessageSquare } from 'lucide-react';
+import BrandWordmark from '../../ui/BrandWordmark';
 import { IS_PLATFORM } from '../../../constants/config';
 
 type AuthScreenLayoutProps = {
@@ -8,7 +8,6 @@ type AuthScreenLayoutProps = {
   description: string;
   children: ReactNode;
   footerText: string;
-  logo?: ReactNode;
 };
 
 export default function AuthScreenLayout({
@@ -16,7 +15,6 @@ export default function AuthScreenLayout({
   description,
   children,
   footerText,
-  logo,
 }: AuthScreenLayoutProps) {
   const { t } = useTranslation('common');
   return (
@@ -25,11 +23,7 @@ export default function AuthScreenLayout({
         <div className="space-y-6 rounded-lg border border-border bg-card p-8 shadow-lg">
           <div className="text-center">
             <div className="mb-4 flex justify-center">
-              {logo ?? (
-                <div className="flex h-16 w-16 items-center justify-center rounded-lg bg-primary shadow-sm">
-                  <MessageSquare className="h-8 w-8 text-primary-foreground" />
-                </div>
-              )}
+              <BrandWordmark className="w-64" />
             </div>
             <h1 className="text-2xl font-bold text-foreground">{title}</h1>
             <p className="mt-2 text-muted-foreground">{description}</p>

@@ -85,7 +85,8 @@ export function createUpdateController(options: {
   let cancelled = false;
   let cancellationToken: { cancel: () => void } | undefined;
   let probeAbort: AbortController | undefined;
-  let installFailed = false;
+  let preparation = Promise.resolve();
+  let recovery: Promise<void> | null = null;
   let resumeWaiting: (() => void) | undefined;
   let speedSample: { transferred: number; time: number } | undefined;
   const status = () => ({ ...state });
@@ -108,17 +109,22 @@ export function createUpdateController(options: {
       bytesPerSecond: Number.isFinite(speed) ? Math.max(0, speed) : 0,
     };
   });
-  const recover = async () => {
-    installFailed = true;
+  const recover = () => {
+    if (recovery) return recovery;
     state = { ...state, state: "recovering", reason: "installFailed" };
-    try { await options.recoverRuntime(); }
-    catch { /* The user must restart the client if runtime recovery also fails. */ }
-    finally { state = { ...state, state: "failed", reason: "installFailed" }; }
+    // The native error event can overlap shutdown or accompany a thrown
+    // exception. Restore once, after the stop attempt has actually settled.
+    const restore = async () => {
+      try { await options.recoverRuntime(); }
+      catch { /* The user must restart the client if runtime recovery also fails. */ }
+      finally { state = { ...state, state: "failed", reason: "installFailed" }; }
+    };
+    recovery = preparation.then(restore, restore);
+    return recovery;
   };
   updater.on("error", () => {
-    // Check/download errors also reject their promise. Native installation errors
-    // happen later, after the Web server has stopped, so restore that runtime.
-    if (state.state === "installing") void recover().catch(() => {});
+    // Check and download errors are handled by their promise rejections.
+    if (state.state === "installing") void recover();
   });
 
   async function performCheck() {
@@ -144,16 +150,17 @@ export function createUpdateController(options: {
   }
 
   type CheckResult = Awaited<ReturnType<typeof performCheck>>;
+  const checkStatus = (result: CheckResult) => recovery ? { ...result, canDownload: false, reason: "installFailed" } : result;
   let lastCheck: CheckResult | null = null;
   let checking: Promise<CheckResult> | null = null;
   function check(): Promise<CheckResult> {
     if (checking) return checking;
-    if (busyStates.has(state.state) && lastCheck) return Promise.resolve(lastCheck);
+    if (busyStates.has(state.state) && lastCheck) return Promise.resolve(checkStatus(lastCheck));
     checking = performCheck().then(result => {
       // A fresh successful check acknowledges a previous download failure.
       // Native installation failures still require a full client restart.
-      lastCheck = installFailed ? { ...result, canDownload: false, reason: "installFailed" } : result;
-      if (!task && !installFailed && !result.checkUnavailable && ["failed", "cancelled"].includes(state.state)) {
+      lastCheck = checkStatus(result);
+      if (!task && !recovery && !result.checkUnavailable && ["failed", "cancelled"].includes(state.state)) {
         state = { state: "idle", progress: 0 };
       }
       return lastCheck;
@@ -199,12 +206,15 @@ export function createUpdateController(options: {
     }
     if (!verified) throw lastError;
     state = { ...state, state: "installing" };
+    // Publish the promise before invoking the adapter, even for synchronous errors.
+    preparation = Promise.resolve().then(() => options.prepareToInstall());
     try {
-      await options.prepareToInstall();
-      updater.quitAndInstall(options.platform !== "win32", options.platform !== "win32");
+      await preparation;
+      if (!recovery) updater.quitAndInstall(options.platform !== "win32", options.platform !== "win32");
     } catch {
-      await recover();
+      return recover();
     }
+    if (recovery) await recovery;
   }
 
   async function downloadAndVerify(base: string, release: Release, allowSlowSwitch: boolean, forceFull: boolean) {
@@ -268,7 +278,7 @@ export function createUpdateController(options: {
   return {
     check, status,
     start() {
-      if (task || busyStates.has(state.state) || installFailed) return status();
+      if (task || busyStates.has(state.state) || recovery) return status();
       lastCheck = null;
       cancelled = false;
       probeAbort = new AbortController();
@@ -307,6 +317,6 @@ export function createUpdateController(options: {
       }
       return status();
     },
-    wait: () => task,
+    wait: () => task ?? recovery,
   };
 }

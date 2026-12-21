@@ -128,3 +128,15 @@ for (const partial of [false, true]) test(`a server stream exception ${partial ?
     assert.equal(internals.streams.size, 0);
   } finally { internals.closePending(new Error('test cleanup')); await pending; }
 });
+
+test('a remote stream failure is delivered once, then the iterator stays complete', async () => {
+  const client = new GatewayWsClient({ url: 'ws://synthetic.invalid', token: 'synthetic' });
+  const internals = client as unknown as { ws: unknown; handleMessage(text: string): void };
+  internals.ws = { readyState: WebSocket.OPEN, send: (text: string) => {
+    const { id } = JSON.parse(text);
+    internals.handleMessage(JSON.stringify({ type: 'response', id, ok: false, error: { message: 'synthetic failure' } }));
+  } };
+  const iterator = client.stream('submit_turn', { sessionKey: 's' })[Symbol.asyncIterator]();
+  await assert.rejects(iterator.next(), /synthetic failure/);
+  assert.deepEqual(await iterator.next(), { done: true, value: undefined });
+});

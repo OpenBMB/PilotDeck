@@ -182,6 +182,7 @@ function convertSingleMessage(
             isError: Boolean(tr.isError),
             toolUseResult: tr.toolUseResult,
             errorCode: (tr as any).errorCode,
+            ...('autoApproved' in tr && tr.autoApproved === true ? { autoApproved: true } : {}),
             resultPath: (tr as any).resultPath,
             ...(toolResultImages && toolResultImages.length > 0 ? { images: toolResultImages } : {}),
             ...((tr as any).planFilePath ? {
@@ -371,6 +372,17 @@ function convertSingleMessage(
         };
       }
       return null;
+
+    case 'agent_notice':
+      return {
+        id: msg.id,
+        ...turnIdentity,
+        type: 'system',
+        content: msg.content,
+        contentI18n: msg.contentI18n,
+        timestamp: msg.timestamp,
+        isAgentNotice: true,
+      };
 
     case 'status':
     case 'complete': {

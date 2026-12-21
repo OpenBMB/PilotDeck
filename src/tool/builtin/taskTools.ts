@@ -121,7 +121,7 @@ function isTerminalTaskStatus(status: PilotDeckBackgroundTaskStatus): boolean {
   return TERMINAL_TASK_STATUSES.has(status);
 }
 
-function formatTaskOutputText(data: TaskOutputResult, requestedOffset: number): string {
+export function formatTaskOutputText(data: TaskOutputResult, requestedOffset: number): string {
   const exitCode = data.exitCode ?? "null";
   const header = `task_output taskId=${data.taskId} status=${data.status} offset=${requestedOffset} nextOffset=${data.nextOffset} totalBytes=${data.totalBytes} truncated=${data.truncated} exitCode=${exitCode}`;
   const hasNewOutput = data.content.length > 0;
@@ -141,7 +141,7 @@ function formatTaskOutputText(data: TaskOutputResult, requestedOffset: number): 
   return `${header}\n${data.content}`;
 }
 
-function formatTaskWaitText(data: TaskWaitResult, requestedOffset: number): string {
+export function formatTaskWaitText(data: TaskWaitResult, requestedOffset: number): string {
   const exitCode = data.exitCode ?? "null";
   const header = `task_wait taskId=${data.taskId} status=${data.status} waitedMs=${data.waitedMs} offset=${requestedOffset} nextOffset=${data.nextOffset} totalBytes=${data.totalBytes} truncated=${data.truncated} exitCode=${exitCode}`;
   const hasNewOutput = data.content.length > 0;
@@ -196,6 +196,7 @@ export function createTaskCreateTool(
     isDestructive: () => true,
     execute: async (input, context): Promise<PilotDeckToolExecutionOutput<TaskCreateOutput>> => {
       const rt = ensureRuntime(runtime);
+      const env = context.resolveCommandEnv ? await context.resolveCommandEnv() : context.env;
       const finishCommand = input.lifecycle === "finite"
         ? await context.fileHistory?.trackCommand?.({ background: true, signal: context.abortSignal }) : undefined;
       let task: PilotDeckBackgroundBashTask;
@@ -203,7 +204,7 @@ export function createTaskCreateTool(
         task = await rt.start({
           command: input.command,
           cwd: context.cwd,
-          env: context.env,
+          env,
           sessionId: context.sessionId,
           agentId: input.agentId,
           kind: input.kind,

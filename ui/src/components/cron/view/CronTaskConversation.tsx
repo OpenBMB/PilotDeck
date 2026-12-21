@@ -33,7 +33,7 @@ export default function CronTaskConversation({ job, projects, active = true, emp
           autoExpandTools={preferences.autoExpandTools} showThinking={preferences.showThinking} inlineThinking={preferences.inlineThinking}
           onFileOpen={(path, diff) => editor.handleFileOpen(path, diff)} />
       </div>
-      <EditorSidebar editorTabs={editor.editorTabs} activeEditorTabId={editor.activeEditorTabId} isMobile={isMobile}
+      <EditorSidebar editorTabs={editor.editorTabs} activeEditorTabId={editor.activeEditorTabId} isMobile={isMobile} isVisible={active}
         editorExpanded={editor.editorExpanded} editorWidth={editor.editorWidth} hasManualWidth={editor.hasManualWidth}
         resizeHandleRef={editor.resizeHandleRef} onResizeStart={editor.handleResizeStart} onTabSelect={editor.handleTabSelect}
         onTabClose={editor.handleTabClose} onTabsClose={editor.handleTabsClose} onTabDirtyChange={editor.handleTabDirtyChange}

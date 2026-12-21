@@ -193,6 +193,9 @@ out-of-window confirmed turns from both history and timeline projections,
 including their child details and activity. Eviction does not tombstone those
 turns: an older page can restore their complete ordered sequence. Newer live
 revisions within retained turns remain intact.
+A foreground load supersedes earlier visits before applying their HTTP history or
+stream snapshots. A persisted block also anchors a turn whose initial input was
+synthetic, keeping earlier replies in transcript order during live replay.
 Identical prompts in separate turns remain distinct. Loading failures preserve
 the current transcript and provide a localized retry action. Normal browsing
 does not require a load-all control; explicit search and distant navigation can

@@ -11,26 +11,13 @@ const artifact = {
 };
 
 describe('Markdown artifact file text', () => {
-  it('keeps a generated Unicode filename as plain text', () => {
-    render(
-      <Markdown artifactFiles={[artifact]} onFileOpen={vi.fn()}>
-        已完成今日热点总结并生成文件： 今日热点-2026-08-0803.docx
-      </Markdown>,
-    );
-
+  it.each([
+    ['plain filename', `已完成今日热点总结并生成文件： ${artifact.name}`, `已完成今日热点总结并生成文件： ${artifact.name}`],
+    ['Markdown link', `[打开 Word 文件：${artifact.name}](${artifact.name})`, `打开 Word 文件：${artifact.name}`],
+  ])('presents a generated Unicode artifact as text for a %s', (_, input, expected) => {
+    render(<Markdown artifactFiles={[artifact]} onFileOpen={vi.fn()}>{input}</Markdown>);
     expect(screen.queryByRole('link')).toBeNull();
-    expect(screen.getByText(/今日热点-2026-08-0803\.docx/u)).toBeTruthy();
-  });
-
-  it('turns a valid Markdown link for the card artifact back into plain text', () => {
-    render(
-      <Markdown artifactFiles={[artifact]} onFileOpen={vi.fn()}>
-        {`[打开 Word 文件：${artifact.name}](${artifact.name})`}
-      </Markdown>,
-    );
-
-    expect(screen.queryByRole('link')).toBeNull();
-    expect(screen.getByText(`打开 Word 文件：${artifact.name}`)).toBeTruthy();
+    expect(screen.getByText(expected)).toBeTruthy();
   });
 
   it('cleans malformed sandbox links with spaces without exposing the target', () => {
@@ -46,7 +33,7 @@ describe('Markdown artifact file text', () => {
 
     expect(screen.queryByRole('link')).toBeNull();
     expect(screen.getByText(`下载：${spacedArtifact.name}`)).toBeTruthy();
-    expect(screen.queryByText(/sandbox:\/\/mnt\/data/u)).toBeNull();
+    expect(document.body.textContent).not.toContain('sandbox:');
   });
 
   it('keeps external web links clickable', () => {

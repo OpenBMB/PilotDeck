@@ -236,58 +236,8 @@ export function createEditNotebookTool(): PilotDeckToolDefinition<EditNotebookIn
         }
 
         const originalContent = freshness.previousContent ?? await readNotebookJson(resolved.absolutePath);
-        const notebook = parseNotebook(originalContent);
-        notebook.cells ??= [];
-        const cells = notebook.cells;
-        const requestedMode = input.edit_mode ?? "replace";
-        const located = input.cell_id ? locateCellIndex(cells, input.cell_id) : { found: false, index: 0, parsedIndex: undefined };
-        let cellIndex = input.cell_id ? located.index : 0;
-        if (requestedMode === "insert" && input.cell_id) {
-          cellIndex += 1;
-        }
-
-        let effectiveMode = requestedMode;
-        let effectiveCellType = input.cell_type;
-        if (effectiveMode === "replace" && cellIndex === cells.length) {
-          effectiveMode = "insert";
-          effectiveCellType ??= "code";
-        }
-
-        const language = notebook.metadata?.language_info?.name ?? "python";
-        const supportsCellIds = supportsNotebookCellIds(notebook);
-        const resultCellId = effectiveMode === "insert"
-          ? (supportsCellIds ? createNotebookCellId() : input.cell_id)
-          : input.cell_id;
-
-        if (effectiveMode === "delete") {
-          if (cellIndex < 0 || cellIndex >= cells.length) {
-            throw new PilotDeckToolRuntimeError(
-              "invalid_tool_input",
-              `Cell ${input.cell_id ?? `cell-${cellIndex}`} does not exist in the notebook.`,
-            );
-          }
-          cells.splice(cellIndex, 1);
-        } else if (effectiveMode === "insert") {
-          cells.splice(cellIndex, 0, createInsertedCell(effectiveCellType ?? "code", input.new_source, resultCellId));
-        } else {
-          const targetCell = cells[cellIndex];
-          if (!targetCell) {
-            throw new PilotDeckToolRuntimeError(
-              "invalid_tool_input",
-              `Cell ${input.cell_id ?? `cell-${cellIndex}`} does not exist in the notebook.`,
-            );
-          }
-          targetCell.source = input.new_source;
-          if (targetCell.cell_type === "code") {
-            targetCell.execution_count = null;
-            targetCell.outputs = [];
-          }
-          if (input.cell_type && input.cell_type !== targetCell.cell_type) {
-            targetCell.cell_type = input.cell_type;
-          }
-        }
-
-        const updatedContent = `${JSON.stringify(notebook, null, 1)}\n`;
+        const output = editNotebookContent(originalContent, input);
+        const updatedContent = output.updated_file;
         await writeTextFile(resolved.absolutePath, updatedContent, { allowOverwrite: freshness.exists });
         await context.fileHistory?.recordEdit?.(resolved.absolutePath, context.messageId ?? context.turnId, updatedContent);
         const fileStat = await stat(resolved.absolutePath);
@@ -304,23 +254,12 @@ export function createEditNotebookTool(): PilotDeckToolDefinition<EditNotebookIn
         await context.fileUpdateNotifier?.didChange?.(update);
         await context.fileUpdateNotifier?.didSave?.(update);
 
-        const output: EditNotebookOutput = {
-          notebook_path: resolved.absolutePath,
-          cell_id: resultCellId,
-          new_source: input.new_source,
-          cell_type: effectiveCellType ?? inferResultCellType(cells, cellIndex, effectiveMode),
-          language,
-          edit_mode: effectiveMode,
-          original_file: originalContent,
-          updated_file: updatedContent,
-        };
-
         return {
           content: [{
             type: "text",
-            text: buildNotebookResultText(resolved.relativePath, effectiveMode, resultCellId),
+            text: buildNotebookResultText(resolved.relativePath, output.edit_mode, output.cell_id),
           }],
-          data: output,
+          data: { ...output, notebook_path: resolved.absolutePath },
           metadata: {
             bytesWritten: Buffer.byteLength(updatedContent, "utf8"),
             mtimeMs: Math.floor(fileStat.mtimeMs),
@@ -329,6 +268,83 @@ export function createEditNotebookTool(): PilotDeckToolDefinition<EditNotebookIn
       });
     },
   };
+}
+
+/** Shared cell mutation semantics for local and SSH workspaces. */
+export function editNotebookContent(originalContent: string, input: EditNotebookInput): EditNotebookOutput {
+  const notebook = parseNotebook(originalContent);
+  notebook.cells ??= [];
+  const cells = notebook.cells;
+    const mode = input.edit_mode ?? "replace";
+    if (!input.cell_id && mode !== "insert") throw new PilotDeckToolRuntimeError("invalid_tool_input", "cell_id is required unless edit_mode is insert.");
+    if (mode === "insert" && !input.cell_type) throw new PilotDeckToolRuntimeError("invalid_tool_input", "insert requires cell_type.");
+    if (input.cell_id) {
+      const found = locateCellIndex(cells, input.cell_id);
+      if (!found.found && !(mode === "replace" && found.parsedIndex === cells.length)) throw new PilotDeckToolRuntimeError("invalid_tool_input", `Cell ${input.cell_id} does not exist in the notebook.`);
+    }
+  const requestedMode = input.edit_mode ?? "replace";
+  const located = input.cell_id ? locateCellIndex(cells, input.cell_id) : { found: false, index: 0, parsedIndex: undefined };
+  let cellIndex = input.cell_id ? located.index : 0;
+  if (requestedMode === "insert" && input.cell_id) {
+    cellIndex += 1;
+  }
+
+  let effectiveMode = requestedMode;
+  let effectiveCellType = input.cell_type;
+  if (effectiveMode === "replace" && cellIndex === cells.length) {
+    effectiveMode = "insert";
+    effectiveCellType ??= "code";
+  }
+
+  const language = notebook.metadata?.language_info?.name ?? "python";
+  const supportsCellIds = supportsNotebookCellIds(notebook);
+  const resultCellId = effectiveMode === "insert"
+    ? (supportsCellIds ? createNotebookCellId() : input.cell_id)
+    : input.cell_id;
+
+  if (effectiveMode === "delete") {
+    if (cellIndex < 0 || cellIndex >= cells.length) {
+      throw new PilotDeckToolRuntimeError(
+        "invalid_tool_input",
+        `Cell ${input.cell_id ?? `cell-${cellIndex}`} does not exist in the notebook.`,
+      );
+    }
+    cells.splice(cellIndex, 1);
+  } else if (effectiveMode === "insert") {
+    cells.splice(cellIndex, 0, createInsertedCell(effectiveCellType ?? "code", input.new_source, resultCellId));
+  } else {
+    const targetCell = cells[cellIndex];
+    if (!targetCell) {
+      throw new PilotDeckToolRuntimeError(
+        "invalid_tool_input",
+        `Cell ${input.cell_id ?? `cell-${cellIndex}`} does not exist in the notebook.`,
+      );
+    }
+    targetCell.source = input.new_source;
+    if ((input.cell_type ?? targetCell.cell_type) === "code") {
+      targetCell.execution_count = null;
+      targetCell.outputs = [];
+    } else {
+      delete targetCell.execution_count;
+      delete targetCell.outputs;
+    }
+    if (input.cell_type && input.cell_type !== targetCell.cell_type) {
+      targetCell.cell_type = input.cell_type;
+    }
+  }
+
+  const updatedContent = `${JSON.stringify(notebook, null, 1)}\n`;
+  const output: EditNotebookOutput = {
+    notebook_path: input.notebook_path,
+    cell_id: resultCellId,
+    new_source: input.new_source,
+    cell_type: effectiveCellType ?? inferResultCellType(cells, cellIndex, effectiveMode),
+    language,
+    edit_mode: effectiveMode,
+    original_file: originalContent,
+    updated_file: updatedContent,
+  };
+  return output;
 }
 
 async function readNotebookJson(filePath: string): Promise<string> {
@@ -342,7 +358,9 @@ async function readNotebookJson(filePath: string): Promise<string> {
 
 function parseNotebook(raw: string): NotebookContent {
   try {
-    return JSON.parse(raw) as NotebookContent;
+    const document = JSON.parse(raw) as NotebookContent;
+    if (!document || !Array.isArray(document.cells)) throw new Error("Notebook cells must be an array.");
+    return document;
   } catch (error) {
     throw new PilotDeckToolRuntimeError(
       "invalid_tool_input",

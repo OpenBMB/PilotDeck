@@ -24,10 +24,6 @@ export class SessionMetadataStore {
   }
 
   async saveAiTitle(aiTitle: string, turnId = "metadata"): Promise<void> {
-    if (this.metadata.title) {
-      await this.record(turnId, { aiTitle, updatedAt: this.now().toISOString() });
-      return;
-    }
     await this.record(turnId, { aiTitle, updatedAt: this.now().toISOString() });
   }
 

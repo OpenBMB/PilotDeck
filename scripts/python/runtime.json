@@ -6,6 +6,7 @@
   "targets": {
     "win32-x64": {
       "triple": "x86_64-pc-windows-msvc",
+      "msvcp140Sha256": "a4c2229bdc2a2a630acdc095b4d86008e5c3e3bc7773174354f3da4f5beb9cde",
       "python": {
         "name": "cpython-3.12.16+20261026-x86_64-pc-windows-msvc-install_only_stripped.tar.gz",
         "sha256": "1f2ab53880fc67ea323398c6388e05af28addc99a8e389209f08a51fdff4b149"
@@ -17,6 +18,7 @@
     },
     "win32-arm64": {
       "triple": "aarch64-pc-windows-msvc",
+      "msvcp140Sha256": "9cb625fcbc2fbbd6fca1aee8b24b0ebe8fb223a3c7a672a55a17c072f67b146d",
       "python": {
         "name": "cpython-3.12.16+20261026-aarch64-pc-windows-msvc-install_only_stripped.tar.gz",
         "sha256": "3b2e4da9209cec3e0eaf4db31176977a88df32d598ff94a7899c34cd8304db04"

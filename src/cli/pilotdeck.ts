@@ -16,10 +16,9 @@ import {
 } from "../extension/skills/index.js";
 import { loadPilotConfig, resolvePilotHome } from "../pilot/index.js";
 import { createLocalGateway } from "./createLocalGateway.js";
-import { startPilotDeckServer } from "./pilotdeckServer.js";
+import { bindWeixinLogin, startPilotDeckServer } from "./pilotdeckServer.js";
 import { installGlobalProxy, reinstallGlobalProxy } from "./proxy.js";
 import { createShutdownAndExit } from "./shutdownCoordinator.js";
-import { createTelemetryCollector } from "../telemetry/index.js";
 
 await installGlobalProxy();
 
@@ -31,11 +30,6 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
     const pilotHome = resolvePilotHome(env);
     const snapshot = loadPilotConfig({ projectRoot, env });
     registerDiagnosticSecrets(snapshot.config);
-    const telemetry = createTelemetryCollector({
-      env, pilotHome,
-      enabled: snapshot.config.telemetry?.enabled,
-    });
-
     // Apply proxy from config (env-based proxy from top-level installGlobalProxy
     // takes precedence; this fills in when only pilotdeck.yaml has a proxy).
     if (snapshot.config.proxy?.url) {
@@ -69,7 +63,6 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
         pilotHome,
         sessionOverrides,
         logger: alwaysOnLogger,
-        telemetry,
         onWorktreeCreated: (runId, cwd) => {
           deferredBroadcast?.("worktree_created", { runId, cwd });
         },
@@ -89,7 +82,6 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
         pilotHome,
         sessionOverrides,
         logger: cronLogger,
-        telemetry,
         onTurnEvent: (sessionKey, channelKey, event) => {
           deferredBroadcast?.("always-on:turn-event", { sessionKey, channelKey, event });
         },
@@ -113,7 +105,6 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       extraTools: [...(alwaysOn?.getTools() ?? []), ...(cron?.getTools() ?? [])],
       sessionOverrides,
       cron,
-      telemetry,
     });
 
     const standaloneApply = createApplyHandler({
@@ -121,7 +112,6 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       pilotHome,
       sessionOverrides,
       alwaysOnConfig: snapshot.config.alwaysOn,
-      telemetry,
       onTurnEvent: (sessionKey, channelKey, event) => {
         deferredBroadcast?.("always-on:turn-event", { sessionKey, channelKey, event });
       },
@@ -152,10 +142,6 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
     let reloadChain = Promise.resolve();
 
     configStore.subscribe((event) => {
-      if (event.changedPaths.some((p) => p.startsWith("telemetry.") || p === "telemetry")) {
-        telemetry.setEnabled(event.nextSnapshot.config.telemetry?.enabled ?? false);
-      }
-
       const aoChanged = event.changedPaths.some((p) => p.startsWith("alwaysOn.") || p === "alwaysOn");
       const cronChanged = event.changedPaths.some((p) => p.startsWith("cron.") || p === "cron");
       const proxyChanged = event.changedPaths.some((p) => p.startsWith("proxy.") || p === "proxy");
@@ -214,7 +200,6 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
         pilotHome,
         sessionOverrides,
         alwaysOnConfig: config.alwaysOn,
-        telemetry,
         onTurnEvent: (sessionKey, channelKey, event) => {
           deferredBroadcast?.("always-on:turn-event", { sessionKey, channelKey, event });
         },
@@ -373,51 +358,55 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       extraChannels.map((ch) => [ch.channelKey, extraChannelFingerprint(snapshot.config.adapters, ch.channelKey)] as const),
     );
     const feishuCfg = snapshot.config.adapters?.feishu;
-    const savedFeishuState = await channelStatePersistence.load<FeishuSessionMapperState>("feishu");
-    const feishuChannel = feishuCfg?.enabled === true
-      ? new (await import('../adapters/channel/feishu/FeishuChannel.js')).FeishuChannel({
-          appId: feishuCfg.appId,
-          appSecret: feishuCfg.appSecret,
-          encryptKey: feishuCfg.encryptKey,
-          verifyToken: feishuCfg.verifyToken,
-          connectionMode: feishuCfg.connectionMode,
-          domainName: feishuCfg.domainName,
-          permissionMode: feishuCfg.permissionMode,
-          mapper: savedFeishuState ? new (await import('../adapters/channel/feishu/FeishuSessionMapper.js')).FeishuSessionMapper(savedFeishuState) : undefined,
-          onStateChange: (state) => channelStatePersistence.save("feishu", state),
-        })
-      : undefined;
+    let feishuChannel;
+    if (feishuCfg?.enabled === true) {
+      const savedFeishuState = await channelStatePersistence.load<FeishuSessionMapperState>("feishu");
+      feishuChannel = new (await import('../adapters/channel/feishu/FeishuChannel.js')).FeishuChannel({
+        appId: feishuCfg.appId,
+        appSecret: feishuCfg.appSecret,
+        encryptKey: feishuCfg.encryptKey,
+        verifyToken: feishuCfg.verifyToken,
+        connectionMode: feishuCfg.connectionMode,
+        domainName: feishuCfg.domainName,
+        permissionMode: feishuCfg.permissionMode,
+        mapper: savedFeishuState ? new (await import('../adapters/channel/feishu/FeishuSessionMapper.js')).FeishuSessionMapper(savedFeishuState) : undefined,
+        onStateChange: (state) => channelStatePersistence.save("feishu", state),
+      });
+    }
     const weixinCfg = snapshot.config.adapters?.weixin;
-    const savedWeixinState = await channelStatePersistence.load<WeixinSessionMapperState>("weixin");
-    const weixinChannel = weixinCfg?.enabled === true
-      ? new (await import('../adapters/channel/weixin/WeixinChannel.js')).WeixinChannel({
-          mapper: savedWeixinState ? new (await import('../adapters/channel/weixin/WeixinSessionMapper.js')).WeixinSessionMapper(savedWeixinState) : undefined,
-          onStateChange: (state) => channelStatePersistence.save("weixin", state),
-        })
-      : undefined;
+    let weixinChannel;
+    if (weixinCfg?.enabled === true) {
+      const savedWeixinState = await channelStatePersistence.load<WeixinSessionMapperState>("weixin");
+      weixinChannel = new (await import('../adapters/channel/weixin/WeixinChannel.js')).WeixinChannel({
+        mapper: savedWeixinState ? new (await import('../adapters/channel/weixin/WeixinSessionMapper.js')).WeixinSessionMapper(savedWeixinState) : undefined,
+        onStateChange: (state) => channelStatePersistence.save("weixin", state),
+      });
+    }
     const qqCfg = snapshot.config.adapters?.qq;
-    const savedQQState = await channelStatePersistence.load<QQSessionMapperState>("qq");
-    const qqChannel = qqCfg?.enabled === true
-      ? new (await import('../adapters/channel/qq/QQChannel.js')).QQChannel({
-          appId: qqCfg.appId,
-          clientSecret: qqCfg.clientSecret,
-          allowGroups: qqCfg.allowGroups,
-          triggerPrefixes: qqCfg.triggerPrefixes,
-          maxMessageLength: qqCfg.maxMessageLength,
-          mapper: savedQQState ? new (await import('../adapters/channel/qq/QQSessionMapper.js')).QQSessionMapper(savedQQState) : undefined,
-          onStateChange: (state) => channelStatePersistence.save("qq", state),
-        })
-      : undefined;
+    let qqChannel;
+    if (qqCfg?.enabled === true) {
+      const savedQQState = await channelStatePersistence.load<QQSessionMapperState>("qq");
+      qqChannel = new (await import('../adapters/channel/qq/QQChannel.js')).QQChannel({
+        appId: qqCfg.appId,
+        clientSecret: qqCfg.clientSecret,
+        allowGroups: qqCfg.allowGroups,
+        triggerPrefixes: qqCfg.triggerPrefixes,
+        maxMessageLength: qqCfg.maxMessageLength,
+        mapper: savedQQState ? new (await import('../adapters/channel/qq/QQSessionMapper.js')).QQSessionMapper(savedQQState) : undefined,
+        onStateChange: (state) => channelStatePersistence.save("qq", state),
+      });
+    }
     const wecomCfg = snapshot.config.adapters?.wecom;
-    const savedWeComState = await channelStatePersistence.load<WeComSessionMapperState>("wecom");
-    const wecomChannel = wecomCfg?.enabled === true
-      ? new (await import('../adapters/channel/wecom/WeComChannel.js')).WeComChannel({
-          botKey: wecomCfg.token,
-          extra: wecomCfg.extra,
-          mapper: savedWeComState ? new (await import('../adapters/channel/wecom/WeComSessionMapper.js')).WeComSessionMapper(savedWeComState) : undefined,
-          onStateChange: (state) => channelStatePersistence.save("wecom", state),
-        })
-      : undefined;
+    let wecomChannel;
+    if (wecomCfg?.enabled === true) {
+      const savedWeComState = await channelStatePersistence.load<WeComSessionMapperState>("wecom");
+      wecomChannel = new (await import('../adapters/channel/wecom/WeComChannel.js')).WeComChannel({
+        botKey: wecomCfg.token,
+        extra: wecomCfg.extra,
+        mapper: savedWeComState ? new (await import('../adapters/channel/wecom/WeComSessionMapper.js')).WeComSessionMapper(savedWeComState) : undefined,
+        onStateChange: (state) => channelStatePersistence.save("wecom", state),
+      });
+    }
     const allChannels = [...extraChannels, ...(wecomChannel ? [wecomChannel] : [])];
     const server = await startPilotDeckServer({
       gateway,
@@ -430,20 +419,7 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
       config: snapshot.config,
     });
     serverRef = server;
-    (
-      gateway as {
-        setPrepareWeixinLogin?: (
-          handler: () => Promise<{ requested: boolean; requestedAt: string; reason?: "unsupported" }>
-        ) => void;
-      }
-    ).setPrepareWeixinLogin?.(async () => {
-      const requestedAt = new Date().toISOString();
-      if (!serverRef) {
-        return { requested: false, requestedAt, reason: "unsupported" };
-      }
-      await hotStartWeixinChannel();
-      return { requested: true, requestedAt };
-    });
+    bindWeixinLogin(gateway, hotStartWeixinChannel);
     bindServer(server);
     deferredBroadcast = (name, payload) => server.broadcastNotification(name, payload);
     console.log(`PilotDeck server listening: ${server.url}`);
@@ -457,11 +433,9 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
     const stop = async () => {
       try {
         await channelStatePersistence.flush();
-        console.log(`[telemetry] shutdown snapshot ${JSON.stringify(telemetry.snapshot())}`);
         disposeGateway();
         await alwaysOn?.stop();
         await cron?.stop();
-        await telemetry.shutdown();
       } catch (error) {
         console.warn(`[runtime] stop failed: ${error instanceof Error ? error.message : String(error)}`);
       }
@@ -469,12 +443,10 @@ async function main(argv = process.argv.slice(2)): Promise<void> {
     const shutdownAndExit = createShutdownAndExit(stop, (exitCode) => process.exit(exitCode));
     process.on("uncaughtException", (error) => {
       console.error('[runtime] uncaughtException:', error.stack ?? error.message);
-      telemetry.trackError(error, { module: "runtime", metadata: { source: "uncaughtException" } });
       void shutdownAndExit(1);
     });
     process.on("unhandledRejection", (reason) => {
       console.error('[runtime] unhandledRejection:', reason instanceof Error ? reason.stack ?? reason.message : String(reason));
-      telemetry.trackError(reason, { module: "runtime", metadata: { source: "unhandledRejection" } });
       void shutdownAndExit(1);
     });
     process.on("SIGINT", () => {

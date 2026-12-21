@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { createLocalUserIfNeeded } from '../services/server-startup.js';
 import express from 'express';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import viteConfig from '../../vite.config.js';
@@ -27,7 +28,7 @@ afterEach(async () => {
 
 const flagCases = [
   [undefined, true], ['', true], ['1', true], ['true', true],
-  ['0', false], ['false', false], ['typo', false],
+  ['0', false], ['false', false], ['typo', false], ['TRUE', false], [' ', false],
 ];
 const authCases = [undefined, '0.0.0.0'].flatMap(host => flagCases.map(([value, disabled]) => [host, value, disabled]));
 it.each(authCases)('keeps Web build, HTTP and WebSocket authentication consistent on host %s with flag %s', async (host, value, disabled) => {
@@ -50,7 +51,18 @@ it.each(authCases)('keeps Web build, HTTP and WebSocket authentication consisten
   const user = await fetch(`${base}/user`);
   expect(user.status).toBe(disabled ? 200 : 401);
   if (disabled) expect((await user.json()).user.username).toBe('local');
-  expect(Boolean(authenticateWebSocket(null))).toBe(disabled);
+  if (disabled) {
+    expect(authenticateWebSocket(null).userId).toBe(mocks.user.id);
+  } else {
+    expect(authenticateWebSocket(null)).toBeNull();
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(authenticateWebSocket('invalid-token')).toBeNull();
+      expect((await fetch(`${base}/user`, { headers: { Authorization: 'Bearer invalid-token' } })).status).toBe(403);
+    } finally {
+      log.mockRestore();
+    }
+  }
   const token = generateToken(mocks.user);
   expect((await fetch(`${base}/user`, { headers: { Authorization: `Bearer ${token}` } })).status).toBe(200);
   expect(authenticateWebSocket(token).userId).toBe(mocks.user.id);
@@ -61,4 +73,14 @@ it.each(authCases)('keeps Web build, HTTP and WebSocket authentication consisten
     // Disabled entry points reject requests; explicit account mode retains input validation.
     expect(response.status).toBe(disabled ? 403 : 400);
   }
+});
+
+it.each([
+  [true, false, false, true], [false, true, false, true],
+  [false, false, false, false], [true, false, true, false], [false, true, true, false],
+])('initializes local user for platform=%s bypass=%s existing=%s', async (isPlatform, disableLocalAuth, existing, expected) => {
+  const userDb = { hasUsers: () => existing, createUser: vi.fn() };
+  expect(await createLocalUserIfNeeded({ isPlatform, disableLocalAuth, userDb })).toBe(expected);
+  expect(userDb.createUser).toHaveBeenCalledTimes(Number(expected));
+  if (expected) expect(userDb.createUser).toHaveBeenCalledWith('local', expect.any(String));
 });

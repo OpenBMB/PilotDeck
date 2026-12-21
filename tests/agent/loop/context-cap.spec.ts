@@ -366,7 +366,12 @@ test("subagent loop applies baseline caps after router keeps the baseline model"
   ]);
 });
 
-test("subagent loop uses routed model caps when router picks a smaller model than the baseline", async () => {
+const small = { maxContextTokens: 32_000, maxOutputTokens: 4_096 };
+const large = { maxContextTokens: 200_000, maxOutputTokens: 32_768 };
+
+async function evaluateRoutedBudgets(baselineLimits: typeof small, routedLimits: typeof small) {
+  const baseline = { model: "baseline", ...baselineLimits };
+  const routed = { model: "routed", ...routedLimits };
   const tokenBudget = new TokenBudgetManager();
   const budgetEvaluations: Array<{ maxContextTokens?: number; reservedOutputTokens?: number }> = [];
 
@@ -397,7 +402,7 @@ test("subagent loop uses routed model caps when router picks a smaller model tha
     invalidateSticky: () => ({ orchestrating: false }),
     decide: async () => ({
       provider: "child",
-      model: "small-routed",
+      model: routed.model,
       scenarioType: "default",
       isSubagent: true,
       orchestrating: false,
@@ -416,14 +421,12 @@ test("subagent loop uses routed model caps when router picks a smaller model tha
 
   const loop = new AgentLoop({
     provider: "child",
-    model: "large-baseline",
+    model: baseline.model,
     cwd: "/workspace/project",
     isSubagent: true,
     subagentModel: {
       provider: "child",
-      model: "large-baseline",
-      maxContextTokens: 200_000,
-      maxOutputTokens: 32_768,
+      ...baseline,
     },
     permissionMode: "bypassPermissions",
     permissionContext: createDefaultPermissionContext({
@@ -449,24 +452,25 @@ test("subagent loop uses routed model caps when router picks a smaller model tha
     } as unknown as AgentRuntimeDependencies["tokenAccounting"],
     getModelTokenLimits(provider, model) {
       if (provider !== "child") return undefined;
-      if (model === "large-baseline") {
-        return { maxContextTokens: 200_000, maxOutputTokens: 32_768 };
-      }
-      if (model === "small-routed") {
-        return { maxContextTokens: 32_000, maxOutputTokens: 4_096 };
-      }
+      if (model === baseline.model) return baseline;
+      if (model === routed.model) return routed;
       return undefined;
     },
   });
 
   for await (const _event of loop.run({
-    sessionId: "subagent-routed-smaller-caps",
-    turnId: "turn-routed-smaller-caps",
+    sessionId: "subagent-routed-caps",
+    turnId: "turn-routed-caps",
     messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
   })) {
     // Drain the turn.
   }
 
+  return budgetEvaluations;
+}
+
+test("subagent loop uses routed model caps when router picks a smaller model than the baseline", async () => {
+  const budgetEvaluations = await evaluateRoutedBudgets(large, small);
   assert.deepEqual(budgetEvaluations, [
     { maxContextTokens: 1_000_000, reservedOutputTokens: 32_768 },
     { maxContextTokens: 32_000, reservedOutputTokens: 0 },
@@ -474,106 +478,7 @@ test("subagent loop uses routed model caps when router picks a smaller model tha
 });
 
 test("subagent loop does not precompress to a smaller baseline when router picks a larger model", async () => {
-  const tokenBudget = new TokenBudgetManager();
-  const budgetEvaluations: Array<{ maxContextTokens?: number; reservedOutputTokens?: number }> = [];
-
-  const context: AgentRuntimeDependencies["context"] = {
-    prepareForModel: async (input) => ({
-      messages: input.messages,
-      systemPrompt: undefined,
-      systemPromptParts: [],
-      tools: input.tools,
-      diagnostics: [],
-      boundaries: [],
-    }),
-    applyToolResults: async (input) => ({ messages: input.messages, diagnostics: [] }),
-    recoverFromModelError: async () => ({ type: "give_up", reason: "test" }),
-    captureTurn: async () => undefined,
-    tryAutoCompact: async (input) => {
-      await input.budgetEvaluator?.(input.messages);
-      return {
-        type: "skipped",
-        snapshot: tokenBudget.snapshotFromTokens(1_000, input.maxContextTokens ?? 1_000_000, {
-          reservedOutputTokens: input.reservedOutputTokens,
-        }),
-      };
-    },
-  };
-
-  const router: AgentRouterRuntime = {
-    invalidateSticky: () => ({ orchestrating: false }),
-    decide: async () => ({
-      provider: "child",
-      model: "large-routed",
-      scenarioType: "default",
-      isSubagent: true,
-      orchestrating: false,
-      resolvedFrom: "tokenSaver",
-      mutations: {},
-    }),
-    execute: async function* (): AsyncIterable<CanonicalModelEvent> {
-      yield { type: "message_start", role: "assistant" };
-      yield { type: "text_delta", text: "done" };
-      yield { type: "message_end", finishReason: "stop" };
-    },
-    stream: async function* (): AsyncIterable<CanonicalModelEvent> {},
-    materializeRequest: (decision, request) => ({ ...request, provider: decision.provider, model: decision.model }),
-    observeUsage: () => undefined,
-  };
-
-  const loop = new AgentLoop({
-    provider: "child",
-    model: "small-baseline",
-    cwd: "/workspace/project",
-    isSubagent: true,
-    subagentModel: {
-      provider: "child",
-      model: "small-baseline",
-      maxContextTokens: 32_000,
-      maxOutputTokens: 4_096,
-    },
-    permissionMode: "bypassPermissions",
-    permissionContext: createDefaultPermissionContext({
-      cwd: "/workspace/project",
-      mode: "bypassPermissions",
-      canPrompt: false,
-      bypassAvailable: true,
-    }),
-  }, {
-    router,
-    tools: { registry: new ToolRegistry(), scheduler: { async executeAll() { return []; } } },
-    context,
-    tokenAccounting: {
-      evaluateRequestBudget: async (_request: unknown, options: { maxContextTokens: number; reservedOutputTokens?: number }) => {
-        budgetEvaluations.push({
-          maxContextTokens: options.maxContextTokens,
-          reservedOutputTokens: options.reservedOutputTokens,
-        });
-        return tokenBudget.snapshotFromTokens(1_000, options.maxContextTokens, {
-          reservedOutputTokens: options.reservedOutputTokens,
-        });
-      },
-    } as unknown as AgentRuntimeDependencies["tokenAccounting"],
-    getModelTokenLimits(provider, model) {
-      if (provider !== "child") return undefined;
-      if (model === "small-baseline") {
-        return { maxContextTokens: 32_000, maxOutputTokens: 4_096 };
-      }
-      if (model === "large-routed") {
-        return { maxContextTokens: 200_000, maxOutputTokens: 32_768 };
-      }
-      return undefined;
-    },
-  });
-
-  for await (const _event of loop.run({
-    sessionId: "subagent-routed-larger-caps",
-    turnId: "turn-routed-larger-caps",
-    messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
-  })) {
-    // Drain the turn.
-  }
-
+  const budgetEvaluations = await evaluateRoutedBudgets(small, large);
   assert.deepEqual(budgetEvaluations, [
     { maxContextTokens: 1_000_000, reservedOutputTokens: 4_096 },
     { maxContextTokens: 200_000, reservedOutputTokens: 0 },

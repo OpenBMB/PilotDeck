@@ -36,7 +36,6 @@ extension:
   builtinPluginsEnabled: { windows-skills: false, browser-use: false, funasr: false }
 runtime: { python: { enabled: false } }
 memory: { enabled: false }
-telemetry: { enabled: false }
 `);
   const sessionOverrides = new SessionConfigOverrides(), events: GatewayEvent[] = [], cwds: string[] = [], requests: CanonicalModelRequest[] = [];
   const cron = createCronManager({ config: defaultCronConfig(), pilotHome: home, sessionOverrides, onTurnEvent: (_session, _channel, event) => { events.push(event); } });

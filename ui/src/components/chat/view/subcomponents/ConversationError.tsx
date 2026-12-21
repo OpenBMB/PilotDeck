@@ -12,6 +12,7 @@ export default function ConversationError({ message }: { message: ChatMessage })
       <p className="m-0 text-muted-foreground">
         <span className="mr-2 font-medium text-red-600 dark:text-red-400">{t('conversationError.label')}</span>
         {error.title}
+        {error.retryCount && <> {t('conversationError.retryCount', { count: error.retryCount })}</>}
       </p>
       <details className="group/error-details mt-0.5 text-[12px] text-muted-foreground">
         <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded py-0.5 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">

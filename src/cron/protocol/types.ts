@@ -22,6 +22,11 @@ export type CronReminder = {
   runId?: string;
 };
 export type CronReminderListInput = { scope: string };
+export type CronReminderListResult = {
+  reminders: CronReminder[];
+  /** Keep existing notifications while their project store is unavailable. */
+  deferredIds?: string[];
+};
 export type CronReminderDismissInput = { scope: string; id: string };
 
 export type CronTask = {

@@ -9,6 +9,7 @@ export type PilotDeckPermissionAuditRecord = {
   toolName: string;
   mode: PermissionMode;
   decision: PermissionDecision["type"];
+  review?: import("../../permission/review/ApprovalReviewer.js").ReviewRecord;
   reason: PermissionDecisionReason;
   createdAt: string;
 };

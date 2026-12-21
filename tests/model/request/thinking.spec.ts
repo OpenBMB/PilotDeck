@@ -11,6 +11,29 @@ function body(protocol: ModelProtocol, state: ModelThinkingSettings['state'] | u
   } } } });
   return JSON.parse(JSON.stringify(buildModelRequest({ provider, model, messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }], thinking: { enabled: true, mode: effort } }, config)));
 }
+test('permission review requests off without changing conversation settings or forcing unsupported formats', () => {
+  const config = parseModelConfig({ providers: { custom: { protocol: 'openai', url: 'https://example.test/v1', apiKey: 'test', models: {
+    enabled: { thinking: { state: 'enabled', format: 'provider', efforts: ['high'] } },
+    normal: { thinking: { state: 'default' } },
+    server: { thinking: { state: 'default', format: 'server-default' } },
+    cloud: { thinking: { state: 'enabled', format: 'qwen-cloud' } },
+    unset: {},
+  } } } });
+  function request(model: string, purpose = 'permission_review') {
+    return JSON.parse(JSON.stringify(buildModelRequest({
+      provider: 'custom', model, metadata: { purpose }, thinking: { enabled: false, mode: 'off' },
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Check' }] }],
+    }, config)));
+  }
+  assert.equal(request('enabled').reasoning_effort, 'none');
+  assert.equal(request('normal').reasoning_effort, 'none');
+  assert.equal(request('server').reasoning_effort, undefined);
+  assert.equal(request('unset').reasoning_effort, undefined);
+  assert.equal(request('cloud').enable_thinking, false);
+  assert.equal(request('cloud', 'chat').enable_thinking, true);
+  assert.equal(request('enabled', 'chat').reasoning_effort, undefined);
+});
+
 const controls = ['thinking', 'reasoning', 'reasoning_effort', 'enable_thinking', 'chat_template_kwargs', 'output_config', 'thinking_budget', 'budget_tokens'];
 for (const protocol of ['openai', 'openai-responses', 'anthropic', 'google'] as const) {
   test(`${protocol}: missing/default state ignores legacy request effort and emits no controls`, () => {

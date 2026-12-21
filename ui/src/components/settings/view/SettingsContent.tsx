@@ -221,7 +221,7 @@ export default function SettingsContent({
         ) : selectedKey === "usage" ? (
           <UsageSections />
         ) : selectedKey === "privacy" ? (
-          <PrivacySections title={title} />
+          <PrivacySections title={title} projects={projects} />
         ) : selectedKey === "advanced" ? (
           <AdvancedSections title={title} />
         ) : selectedKey === "about" ? (

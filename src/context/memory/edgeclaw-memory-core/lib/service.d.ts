@@ -92,11 +92,13 @@ export declare class EdgeClawMemoryService {
         recentMessages?: MemoryMessage[];
         workspaceHint?: string;
         retrievalMode?: "auto" | "explicit";
+        signal?: AbortSignal;
     }): Promise<RetrievalResult>;
     retrieveContext(query: string, options?: {
         recentMessages?: MemoryMessage[];
         workspaceHint?: string;
         retrievalMode?: "auto" | "explicit";
+        signal?: AbortSignal;
     }): Promise<RetrieveContextResult>;
     runDueScheduledMaintenance(reason?: string): Promise<{
         indexRan: boolean;

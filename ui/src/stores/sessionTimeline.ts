@@ -207,8 +207,8 @@ export class SessionTimeline {
 /** Turn identity locates a transcript section; protocol order locates its blocks.
  * Legacy content is supplied by the compatibility reducer, never text-matched here.
  */
-export function mergeTimeline(legacy: NormalizedMessage[], rows: NormalizedMessage[]): NormalizedMessage[] {
-  if (!rows.length) return legacy;
+export function mergeTimeline(transcript: NormalizedMessage[], rows: NormalizedMessage[]): NormalizedMessage[] {
+  if (!rows.length) return transcript.some(isTimelineMessage) ? transcript.filter(message => !isTimelineMessage(message)) : transcript;
   const groups = new Map<string, NormalizedMessage[]>();
   for (const row of rows) {
     const items = groups.get(turn(row)) ?? [];
@@ -218,23 +218,24 @@ export function mergeTimeline(legacy: NormalizedMessage[], rows: NormalizedMessa
   for (const items of groups.values()) items.sort((a, b) => a.timeline!.order - b.timeline!.order);
   const output: NormalizedMessage[] = [];
   const emitted = new Set<string>();
-  for (let index = 0; index < legacy.length; index++) {
-    const message = legacy[index];
+  const isInitialUser = (message: NormalizedMessage) =>
+    message.kind === 'text' && message.role === 'user' && !message.isSteer;
+  const userTurns = new Set(transcript.filter(isInitialUser).map(turn));
+  for (const message of transcript) {
     const runId = turn(message);
     const group = groups.get(runId);
-    // Initial user input precedes the turn's protocol. Status/terminal rows
-    // cannot become insertion anchors ahead of user input.
-    const initialUser = message.kind === 'text' && message.role === 'user' && !message.isSteer;
-    if (group && !emitted.has(runId) && !initialUser && !legacy.slice(index + 1).some(m =>
-      turn(m) === runId && m.kind === 'text' && m.role === 'user' && !m.isSteer)) {
+    const initialUser = isInitialUser(message);
+    const protocolSeat = isTimelineMessage(message);
+    if (initialUser && !protocolSeat) output.push(message);
+    // Some turns have no visible initial user input. Their persisted protocol
+    // row still locates them in the transcript, even if a newer live turn was
+    // observed first. Transient statuses must not move a turn ahead of history.
+    if (group && !emitted.has(runId) && (initialUser || (!userTurns.has(runId)
+        && (protocolSeat || message.kind !== 'status')))) {
       output.push(...group);
       emitted.add(runId);
     }
-    output.push(message);
-    if (group && initialUser && !emitted.has(runId)) {
-      output.push(...group);
-      emitted.add(runId);
-    }
+    if (!initialUser && !protocolSeat) output.push(message);
   }
   for (const [runId, group] of groups) if (!emitted.has(runId)) output.push(...group);
   return output;

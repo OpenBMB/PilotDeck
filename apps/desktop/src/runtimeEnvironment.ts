@@ -31,7 +31,13 @@ export function withRuntimeCommandPath(
   const pathKey = platform === 'win32'
     ? Object.keys(nextEnv).find(key => key.toUpperCase() === 'PATH') ?? 'Path' : 'PATH';
   const pathApi = platform === 'win32' ? path.win32 : path.posix;
-  nextEnv[pathKey] = [pathApi.dirname(nodeBinary), ...(bundledGit?.pathEntries ?? []),
+  // Git for Windows also ships ssh.exe, which cannot use the Windows
+  // OpenSSH agent service. Keep the native client ahead of that bundled copy.
+  const systemRoot = platform === 'win32' && bundledGit
+    ? Object.entries(nextEnv).find(([key]) => key.toUpperCase() === 'SYSTEMROOT')?.[1] : undefined;
+  const nativeSshPath = systemRoot && pathApi.isAbsolute(systemRoot)
+    ? pathApi.join(systemRoot, 'System32', 'OpenSSH') : undefined;
+  nextEnv[pathKey] = [pathApi.dirname(nodeBinary), nativeSshPath, ...(bundledGit?.pathEntries ?? []),
     pathApi.join(runtimeRoot, 'node_modules', '.bin'), nextEnv[pathKey],
   ].filter(Boolean).join(pathApi.delimiter);
   if (bundledGit) {

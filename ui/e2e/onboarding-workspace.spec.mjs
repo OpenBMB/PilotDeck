@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { readable, token } from './theme-assertions.mjs';
 
 test.use({ serviceWorkers: 'block' });
 
@@ -75,3 +76,68 @@ for (const scenario of ['create', 'clone', 'retry completion', 'skip']) {
     expect(errors).toEqual([]);
   });
 }
+
+test('first-run setup follows system appearance through model testing and workspace validation', async ({ page, context }) => {
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'reduce' });
+  await context.routeWebSocket('**/ws**', socket => socket.onMessage(() => {}));
+  await context.addInitScript(() => localStorage.setItem('userLanguage', 'en'));
+  const responses = {
+    '/api/auth/status': { authDisabled: true },
+    '/api/user/onboarding-status': { hasCompletedOnboarding: false },
+    '/api/projects': [],
+    '/api/v1/providers': { providers: [{ id: 'ollama', displayName: 'Ollama', requiresApiKey: false }] },
+    '/api/config/provider': { exists: false, provider: null },
+    '/api/config/models': { models: [{ id: 'fixture-model' }] },
+    '/api/config/test-connections': { status: 'manual_input_required', testId: 'fixture' },
+    '/api/config': { config: {}, raw: '', exists: false, success: true },
+  };
+  await context.route('**/api/**', route => route.fulfill({ json: responses[new URL(route.request().url()).pathname] ?? {} }));
+  await page.goto('/');
+  const content = page.locator('.setup-content');
+  const next = page.getByRole('button', { name: 'Continue', exact: true });
+  const checkText = async (...selectors) => {
+    for (const selector of selectors) await readable(page.locator(selector).first(), selector);
+  };
+  await expect(content).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(page.locator('html')).toHaveClass(/dark/);
+  const surface = await token(page, '--pd-surface');
+  const elevated = await token(page, '--pd-elevated');
+  await expect(content).toHaveCSS('background-color', surface);
+  await expect(page.locator('.setup-sidebar h2')).toHaveCSS('color', await token(page, '--pd-sidebar-ink'));
+  await checkText('.page-intro h1', '.intro-copy', '.language-fieldset legend', '.language-option:not(.selected) strong', '.language-option.selected small');
+
+  await page.getByRole('button', { name: 'Start setup' }).click();
+  await checkText('.provider-card.selected strong', '.provider-card:not(.selected) strong');
+  await next.click();
+  await page.locator('#custom-provider-id').fill('openai');
+  await expect(page.locator('#custom-provider-id')).toHaveCSS('background-color', surface);
+  await checkText('.field-error', '#custom-protocol', '#custom-provider-id');
+  await page.locator('.button.secondary').click();
+  await page.getByRole('button', { name: 'Ollama' }).click();
+  await next.click();
+  await expect(page.locator('.connection-form')).toHaveCSS('background-color', elevated);
+  await checkText('.select-control', '.model-id-section-label', '.model-chip-label');
+  await page.getByRole('button', { name: 'fixture-model', exact: true }).click();
+  await checkText('.selected-model-name', '.selected-model-test-button');
+  await page.locator('.selected-model-test-button').click();
+  await expect(page.getByRole('dialog')).toHaveCSS('background-color', elevated);
+  await checkText('.image-capability-model', '.image-capability-choice');
+  await page.locator('.image-capability-cancel').click();
+  await checkText('.selected-model-status.error', '.connection-failure-reason span');
+  await next.click();
+
+  const path = page.locator('.workspace-path-control input');
+  await expect(path).toHaveCSS('background-color', surface);
+  await checkText('.workspace-form-row', '.workspace-name-help');
+  await page.getByRole('button', { name: 'Create workspace' }).click();
+  await expect(path).toHaveAttribute('aria-invalid', 'true');
+  await checkText('.invalid .workspace-name-help');
+  await page.getByRole('textbox', { name: /^GitHub URL / }).fill('https://github.com/example/demo.git');
+  const credential = page.locator('.workspace-simple-form input[type=password]');
+  await expect(credential).toHaveCSS('background-color', surface);
+  await readable(credential, 'GitHub token placeholder', '::placeholder');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(content).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await expect(path).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+});

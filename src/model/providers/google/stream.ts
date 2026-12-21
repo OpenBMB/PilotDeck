@@ -1,5 +1,6 @@
 import type { CanonicalModelEvent, CanonicalToolCall } from "../../protocol/canonical.js";
 import {
+  isGooglePromptBlocked,
   normalizeGoogleFinishReason,
   normalizeGoogleUsage,
 } from "./response.js";
@@ -29,6 +30,7 @@ export function createGoogleStreamState(): GoogleStreamState {
 export function normalizeGoogleStreamEvent(
   raw: unknown,
   state: GoogleStreamState = createGoogleStreamState(),
+  provider = "google",
 ): CanonicalModelEvent[] {
   const chunk = asRecord(raw);
   const events: CanonicalModelEvent[] = [];
@@ -47,6 +49,12 @@ export function normalizeGoogleStreamEvent(
     events.push({ type: "usage", usage, raw });
   }
 
+  if (isGooglePromptBlocked(chunk.promptFeedback)) {
+    state.ended = true;
+    events.push({ type: "message_end", finishReason: "content_filter", raw });
+    return events;
+  }
+
   for (const candidate of readCandidates(chunk)) {
     for (const part of readParts(candidate)) {
       events.push(...partEvents(part, state, raw));
@@ -56,7 +64,7 @@ export function normalizeGoogleStreamEvent(
       state.ended = true;
       events.push({
         type: "message_end",
-        finishReason: normalizeGoogleFinishReason(candidate.finishReason),
+        finishReason: normalizeGoogleFinishReason(candidate.finishReason, provider),
         raw,
       });
     }

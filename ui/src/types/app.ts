@@ -135,7 +135,7 @@ export interface CronJobOverview {
   workspaceCwd?: string;
   workspaceMode?: 'local' | 'worktree';
   notificationPolicy?: 'all' | 'findings' | 'failures';
-  mode?: 'default' | 'bypassPermissions';
+  mode?: 'default' | 'autoReview' | 'bypassPermissions';
   modelSelection?: { provider: string; model: string };
   originSessionKey?: string;
   targetSessionKey?: string;
@@ -280,6 +280,9 @@ export interface ProjectTaskmasterInfo {
 }
 
 export interface Project {
+  location?: { kind: "local" | "ssh"; rootPath: string; connectionId?: string };
+  remoteLabel?: string;
+  executionHost?: string;
   name: string;
   displayName: string;
   fullPath: string;

@@ -20,6 +20,8 @@ export type AgentSubmitOptions = {
   metadata?: Record<string, unknown>;
   runMode?: AgentRunMode;
   permissionMode?: PermissionMode;
+  /** Raw user text, never the attachment-enriched or synthetic model input. */
+  interactiveRequest?: string;
   allowedReadFiles?: string[];
   /** The user's actual permission preference before plan-mode override. */
   basePermissionMode?: PermissionMode;

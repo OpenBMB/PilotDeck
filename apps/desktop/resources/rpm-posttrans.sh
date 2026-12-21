@@ -7,4 +7,7 @@ if [ -x '/opt/PilotDeck/pilotdeck-desktop' ]; then
   else
     ln -sf '/opt/PilotDeck/pilotdeck-desktop' '/usr/bin/pilotdeck-desktop'
   fi
+  # Replacing a PNG in place may leave the theme directory timestamp unchanged.
+  # Let desktop icon loaders recheck it even on systems without a file trigger.
+  touch -c /usr/share/icons/hicolor || :
 fi

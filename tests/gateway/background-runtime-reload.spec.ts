@@ -23,7 +23,6 @@ model:
       models: { model: {} }
 extension:
   builtinPluginsEnabled: { windows-skills: false, browser-use: false, funasr: false }
-telemetry: { enabled: false }
 `);
   const entered = deferred(), firstTask = deferred(), createFirst = deferred(), createDetached = deferred();
   let round = 0;

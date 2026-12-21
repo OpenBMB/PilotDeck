@@ -57,6 +57,8 @@ export type ContextPrepareInput = {
   protocol?: ModelProtocol;
   /** Whether this concrete model explicitly supports prompt caching. */
   supportsPromptCache?: boolean;
+  /** Durable transcript path available for post-compaction lookup. */
+  transcriptPath?: string;
   /** Permission mode label for prompt assembly. */
   permissionMode: string;
   /** Run mode label for prompt assembly. */

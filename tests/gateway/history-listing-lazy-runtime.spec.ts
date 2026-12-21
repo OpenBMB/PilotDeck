@@ -21,7 +21,6 @@ model:
       models: { model: {} }
 extension:
   builtinPluginsEnabled: { windows-skills: false, browser-use: false, funasr: false }
-telemetry: { enabled: false }
 `);
   let modelInitializations = 0;
   const local = createLocalGateway({

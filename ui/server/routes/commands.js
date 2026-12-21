@@ -894,6 +894,7 @@ router.post('/list', async (req, res) => {
       return res.json({ ...legacy, count: legacy.builtIn.length + legacy.custom.length });
     }
     const data = await gateway.commandsList({
+      ...(req.body?.preconnect === true ? { preconnect: true } : {}),
       projectKey: projectKey || projectPath,
       query,
       cursor,

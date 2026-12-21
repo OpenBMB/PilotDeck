@@ -14,6 +14,9 @@ Run from the repository root unless noted.
 | Checkpoint execution and restore | `pnpm test:checkpoints` (build Core first) |
 | Changed/related imports | `pnpm --dir ui test:changed` or `pnpm --dir ui test:related src/path/to/file.ts` |
 | Model protocol/streaming | `node --import tsx --test "tests/model/**/*.spec.ts"` |
+| Persistent terminal / permissions / session ownership | `node --import tsx --test tests/runtime/persistent-terminal.spec.ts tests/tool/builtin/terminal.spec.ts tests/gateway/persistent-terminal.spec.ts` |
+| Built native terminal and checkpoint suite (three-platform CI) | `pnpm run test:terminal` (build Core first) |
+| Bundled Python | `pnpm run test:python` or select `test:python:contracts`, `test:python:runtime`, or `test:python:native` |
 | Desktop helpers | `pnpm --filter pilotdeck-desktop test` |
 | Complete built backend suite | `pnpm test` |
 | UI type check / build | `pnpm --dir ui typecheck` / `pnpm --dir ui build` |
@@ -21,7 +24,9 @@ Run from the repository root unless noted.
 
 Changed/related selection follows import edges, not every dynamically read template, workflow, icon or plugin. Broaden checks for shared protocols, native resources, dependency locks and build inputs. Real browser acceptance belongs under ui/e2e/ and is separate from Vitest discovery.
 
-Run chat browser regressions with `pnpm --dir ui exec playwright test -c e2e/streaming-scroll.config.mjs`. With desktop Electron installed, set `PILOTDECK_SCROLL_ELECTRON=1` and select `streaming-scroll.spec.mjs chat-media-scroll.spec.mjs chat-navigation.spec.mjs` to repeat scroll gestures, keyboard navigation, live generation/disclosure interactions and media reflow in isolated native renderer profiles. These fixtures start no application services or model providers.
+Terminal tests require Node 22 with the installed `node-pty` native module. For an explicitly authorized SSH host, run `PILOTDECK_TEST_SSH_HOST=user@example.com node --import tsx --test tests/runtime/terminal-ssh.spec.ts`. This opt-in test uses the caller's SSH authentication, verifies remote shell PID/environment/directory persistence and delayed output, then exits and rejects further input. It changes only that shell's environment, working directory and terminal echo setting, creates no remote files, and skips without the environment variable. Keep host-specific output in ignored artifacts. Windows/Linux native PTY behavior must also be checked on their corresponding runners.
+
+Run chat, editor tab, model selection and settings browser regressions with `pnpm --dir ui exec playwright test -c e2e/streaming-scroll.config.mjs`. With desktop Electron installed, set `PILOTDECK_SCROLL_ELECTRON=1` and select `streaming-scroll.spec.mjs chat-media-scroll.spec.mjs chat-navigation.spec.mjs` to repeat scroll gestures, keyboard navigation, live generation/disclosure interactions and media reflow in isolated native renderer profiles. These fixtures start no application services or model providers.
 
 For VM renderer tests, `PILOTDECK_SCROLL_ELECTRON_PATH` selects a guest-native Electron executable and `PILOTDECK_SCROLL_BASE_URL` selects an already-running synthetic fixture server instead of starting Vite in the guest. Serve it on a host-only interface. Linux requires a display or `xvfb-run`; media cases also require a Playwright Chromium installation. The scroll suite includes delayed native input under a busy renderer, so timer-based gesture expiry cannot silently restore an obsolete reading position.
 
@@ -36,12 +41,36 @@ job-level conditions retain existing check names for unrelated changes.
 | --- | --- |
 | Chat/UI components and styles | Full Web/client suite and browser acceptance; no unrelated checkpoint matrix, desktop helpers or Docker rebuild |
 | Backend, workspace or checkpoint paths | Web regression and the existing three-platform checkpoint suite; Docker for runtime/image inputs |
-| Desktop, installer or release inputs | Desktop helper checks and the complete relevant native packaging matrix |
+| Shared desktop, runtime, or release inputs | Desktop helper checks and all eight native package targets |
+| Platform-specific installer, signature or build files | Desktop checks and both architectures for every affected OS, including both Linux formats |
+| Selected helper tests and diagnostic scripts | Desktop checks without native packaging. Web and Docker selection is independent. |
 | Dependency locks, shared package inputs or routing policy | All affected execution boundaries |
 | Maintained documentation | Routing checks; runtime skills/resources Markdown still selects builds |
 | OBS scripts/workflows | Credential-free OBS tests; no live OBS access from PRs |
 
-The Web browser job pins Ubuntu 24.04 for the locked Playwright version. New PR
+Changes to the Python runtime manager, native Python test or its workload
+fixtures select all native packages. Changes to the simulated runtime test
+alone use the three checkpoint hosts without building installers. If a package
+job already covers a host, that host skips the extra runtime step.
+
+The classifier combines targets across all changed files. For example, changes
+to NSIS and macOS entitlements select both Windows and macOS. Unknown desktop
+inputs keep the full matrix. Changes to the classifier itself exercise every
+boundary. Run `node --test apps/desktop/scripts/{classify-ci-changes,desktop-smoke-workflow,workflow-boundaries}.test.mjs`
+to verify selection and workflow dependencies.
+
+When Web Regression runs, its full Ubuntu Vitest suite covers the focused
+checkpoint files. Desktop runs those files on Ubuntu for standalone checks.
+The macOS checkpoint job leaves overlapping Computer Use service tests to
+macOS packaging when selected. Windows retains the two full Vitest shards.
+Native Computer Use lifecycle tests run in Desktop Checks on Ubuntu and
+in the selected macOS and Windows packages, with checkpoint jobs covering
+any missing hosts. The macOS checkpoint job also tests node-pty helper
+permissions. Desktop Checks verifies the application icons.
+
+The Web browser job installs the pinned Playwright Chromium and headless shell
+on the hosted Ubuntu 24.04 image. The standalone PWA test needs the full browser.
+The runner supplies the system libraries. New PR
 pushes cancel superseded Web runs. Web Regression owns the single Docker build,
 with GHA layer caching and isolated runtime-import verification. Main pushes
 still run full Web/browser and Docker checks; manual Desktop runs and formal
@@ -116,3 +145,5 @@ Chromium browser for its ordinary file-input fallback. Set
 `PILOTDECK_TEST_BROWSER_CHANNEL` to opt into an installed browser such as Edge.
 
 Record commands, outcomes and limits in the PR/CI artifacts. Put temporary screenshots, logs, request dumps and benchmark data in ignored artifacts/<topic>/ or outputs/<topic>/, never in a new tracked delivery report. The [session timeline](architecture/session-timeline.md) and [reasoning reference](reasoning-settings.md) are durable contracts, not test-run logs.
+
+Linux remote workspace tests and opt-in SSH validation are documented in [Remote workspaces](remote-workspaces.md#validation). `pnpm test:remote-worker` requires a native Worker build and never contacts a server by default.

@@ -30,7 +30,7 @@ const modelError: CanonicalModelEvent = {
   },
 };
 
-test("agent loop strips images and retries a rejected multimodal request", async () => {
+test("agent loop summarizes images before stripping them and retrying", async () => {
   const seenRequests: CanonicalModelRequest[] = [];
   const loop = createLoop(async function* (_decision, request) {
     seenRequests.push(request);
@@ -61,7 +61,7 @@ test("agent loop strips images and retries a rejected multimodal request", async
   assert.ok(!events.some((event) => event.type === "turn_failed"));
 });
 
-test("agent loop attempts image-strip recovery only once per failing request", async () => {
+test("agent loop attempts summary and image-strip recovery only once per failing request", async () => {
   let executeCalls = 0;
   const loop = createLoop(async function* () {
     executeCalls += 1;
@@ -81,8 +81,28 @@ test("agent loop attempts image-strip recovery only once per failing request", a
   assert.ok(events.some((event) => event.type === "turn_failed"));
 });
 
+test("failed summarization leaves historical images intact and stops recovery", async () => {
+  const messages = imageMessages();
+  const original = structuredClone(messages);
+  let executeCalls = 0;
+  const loop = createLoop(async function* () {
+    executeCalls++;
+    yield modelError;
+  }, false);
+  const events: Array<{ type: string }> = [];
+  for await (const event of loop.run({
+    sessionId: "image-summary-failure",
+    turnId: "turn",
+    messages,
+  })) events.push(event);
+  assert.equal(executeCalls, 1);
+  assert.deepEqual(messages, original);
+  assert.ok(events.some(event => event.type === "turn_failed"));
+});
+
 function createLoop(
   execute: AgentRouterRuntime["execute"],
+  summarySucceeds = true,
 ): AgentLoop {
   const tokenBudget = new TokenBudgetManager();
   const router: AgentRouterRuntime = {
@@ -121,6 +141,31 @@ function createLoop(
       type: "strip_images_and_retry",
       reason: "multimodal-processor-error",
     }),
+    tryAutoCompact: async (input) => {
+      if (!input.force || !summarySucceeds) {
+        return { type: "skipped", snapshot: tokenBudget.snapshotFromTokens(10, 32_768) };
+      }
+      assert.deepEqual(input.messages, imageMessages());
+      const summaryMessage: CanonicalMessage = { role: "assistant", content: [{ type: "text", text: "Image inspected" }] };
+      return {
+        type: "compacted",
+        tier: "full",
+        messages: input.messages,
+        snapshot: tokenBudget.snapshotFromTokens(10, 32_768),
+        result: {
+          compactionId: "image-recovery-summary",
+          trigger: "reactive",
+          preTokens: 10,
+          messagesSummarized: 1,
+          summaryMessage,
+          boundaryMarker: { role: "user", content: [{ type: "text", text: "boundary" }] },
+          messagesToKeep: input.messages,
+          attachments: [],
+          hookResults: [],
+          diagnostics: [],
+        },
+      };
+    },
     captureTurn: async () => undefined,
   };
   const config: AgentRuntimeConfig = {

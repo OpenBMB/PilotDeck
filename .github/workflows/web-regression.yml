@@ -60,6 +60,12 @@ jobs:
       - name: Install Web/Gateway dependencies only
         run: pnpm install --frozen-lockfile --filter pilotdeck --filter pilotdeck-ui
 
+      - name: Prepare native terminal for Web integration tests
+        # A restored pnpm store can contain node-pty without its native build.
+        run: |
+          pnpm rebuild node-pty
+          node -e "require('node-pty')"
+
       - name: Build Gateway and Web UI
         run: pnpm run build:web
 
@@ -83,6 +89,7 @@ jobs:
           dist/tests/gateway/session-runtime-invalidation.spec.js
           dist/tests/gateway/turn-ownership.spec.js
           dist/tests/gateway/transport-ownership.spec.js
+          dist/tests/gateway/weixin-settings-runtime-flow.spec.js
           dist/tests/agent/runtime-lease.spec.js
 
       - name: Test tool, prompt and extension contracts
@@ -94,12 +101,10 @@ jobs:
           dist/tests/tool/scheduler-ordering.spec.js
           dist/tests/context/prompt-preparation-contracts.spec.js
           dist/tests/context/cache-runtime.spec.js
-          dist/tests/context/python-awareness.spec.js
           dist/tests/extension/plugins/prompt-contributions.spec.js
           dist/tests/agent/loop/request-preparation.spec.js
           dist/tests/agent/loop/request-attempt.spec.js
           dist/tests/model/request/media-preparation.spec.js
-          dist/tests/agent/sub/SubAgentSession.spec.js
           dist/tests/mcp/live-catalog.spec.js
           dist/tests/mcp/client/McpClient.spec.js
           dist/tests/mcp/runtime/McpRuntime.spec.js
@@ -107,6 +112,11 @@ jobs:
           dist/tests/router/cache-plan-routing.spec.js
           dist/tests/router/tokenSaver.spec.js
           dist/tests/router/scenario/subagentDetector.spec.js
+
+      - name: Test Python, Gateway and subagent contracts
+        env:
+          PILOT_HOME: ${{ runner.temp }}/pilotdeck-python-contracts
+        run: pnpm run test:python:contracts
 
       - name: Test scheduled tasks and their conversation workspaces
         run: >-
@@ -128,11 +138,14 @@ jobs:
           --exclude 'server/services/desktopAutoUpdate.test.ts'
           --exclude 'server/services/jsonReleaseProvider.test.ts'
 
-      - name: Install Chromium for chat scrolling regressions
+      - name: Install Chromium and its headless shell
         if: github.event_name != 'pull_request' || needs.changes.outputs.browser == 'true'
-        run: pnpm --dir ui exec playwright install --with-deps chromium
+        # The hosted Ubuntu image has the runtime libraries. Refreshing all
+        # APT sources here makes browser tests depend on unrelated mirrors.
+        # The standalone PWA test also needs the full Chromium executable.
+        run: pnpm --dir ui exec playwright install chromium
 
-      - name: Test chat scrolling, history, search, media and settings
+      - name: Test chat, search, editor tabs, model selection and settings
         if: github.event_name != 'pull_request' || needs.changes.outputs.browser == 'true'
         run: pnpm --dir ui exec playwright test -c e2e/streaming-scroll.config.mjs
 

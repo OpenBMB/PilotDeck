@@ -11,10 +11,11 @@ export type GatewaySessionContext = {
   workspaceCwd?: string;
 };
 
-export type GatewaySessionFactory = (context: GatewaySessionContext) => AgentSession | Promise<AgentSession>;
+export type GatewaySessionFactory = (context: GatewaySessionContext, signal?: AbortSignal) => AgentSession | Promise<AgentSession>;
 export type GatewaySessionRecreator = (
   context: GatewaySessionContext,
   previousSession: AgentSession,
+  signal?: AbortSignal,
 ) => AgentSession | Promise<AgentSession>;
 
 export type SessionRouterOptions = {
@@ -77,7 +78,7 @@ export class SessionRouter {
     }
   }
 
-  async getOrCreate(context: GatewaySessionContext, turnRunId?: string): Promise<AgentSession> {
+  async getOrCreate(context: GatewaySessionContext, turnRunId?: string, signal?: AbortSignal): Promise<AgentSession> {
     if (this.isShutdown) throw new Error("Session router is closed.");
     this.sweepIdle();
     const sessionGeneration = this.sessionGenerations.get(context.sessionKey) ?? Symbol(context.sessionKey);
@@ -106,7 +107,7 @@ export class SessionRouter {
         if (cached.dirtyReason && this.options.recreateSession && (!activeRunId || activeRunId === turnRunId)) {
           await this.emitSessionEvict(context.sessionKey, cached, "dirty_recreate");
           if (sessionClosed()) throw new Error("Session was closed while recreating.");
-          const recreated = await this.createTrackedSession(cached.context, () => this.options.recreateSession!(cached.context, cached.session));
+          const recreated = await this.createTrackedSession(cached.context, () => this.options.recreateSession!(cached.context, cached.session, signal));
           if (sessionClosed() || generation !== this.projectGenerations.get(context.projectKey ?? "")) {
             await recreated.dispose?.();
             throw new Error("Session or project was closed while recreating the session.");
@@ -118,7 +119,7 @@ export class SessionRouter {
         return cached.session;
       }
 
-      const session = await this.createTrackedSession(context, () => this.options.createSession(context));
+      const session = await this.createTrackedSession(context, () => this.options.createSession(context, signal));
       if (sessionClosed() || generation !== this.projectGenerations.get(context.projectKey ?? "")) {
         await session.dispose?.();
         throw new Error("Session or project was closed while creating the session.");
@@ -213,7 +214,7 @@ export class SessionRouter {
 
   steer(
     sessionKey: string,
-    input: { turnId: string; itemId: string; message: CanonicalMessage; allowedReadFiles?: string[] },
+    input: { turnId: string; itemId: string; message: CanonicalMessage; interactiveRequest?: string; allowedReadFiles?: string[] },
   ): AgentSteerResult {
     const record = this.sessions.get(sessionKey);
     if (!record) return { accepted: false, reason: "no_active_turn" };

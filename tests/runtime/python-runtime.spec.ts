@@ -3,7 +3,7 @@ import test from 'node:test';
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { PythonRuntimeManager, withPythonMcpEnvironment, pythonRuntimeContext } from '../../src/runtime/pythonRuntime.js';
+import { PythonRuntimeManager, withPythonMcpEnvironment, pythonRuntimeContext, needsArmv8Blas } from '../../src/runtime/pythonRuntime.js';
 import type { PilotDeckMcpServerSpec } from '../../src/mcp/protocol/types.js';
 
 async function fixture(t: test.TestContext) {
@@ -135,6 +135,38 @@ test('invalid manifests fail closed, and a repaired installation can be retried'
   assert.equal((await f.manager.resolve()).status.state, 'ready');
 });
 
+test('background Python failures back off, resume after the deadline and allow immediate manual repair', async t => {
+  const f = await fixture(t);
+  let now = 1000, attempts = 0;
+  t.mock.method(Date, 'now', () => now);
+  const manager = new PythonRuntimeManager({ pilotHome: f.home, env: f.env, run: async (command, args) => {
+    if (args.includes('venv') && ++attempts <= 2) throw new Error('missing runtime');
+    return f.run(command, args);
+  } });
+  const start = () => manager.resolve(true, { wait: false });
+  assert.equal((await manager.resolve()).status.state, 'unavailable');
+  now += 59999;
+  assert.equal((await start()).status.state, 'unavailable');
+  assert.equal((await manager.inspect()).state, 'unavailable');
+  assert.equal(attempts, 1);
+  now++;
+  assert.equal((await start()).status.state, 'initializing');
+  assert.equal((await manager.resolve()).status.state, 'unavailable');
+  assert.equal(attempts, 2);
+  assert.equal((await manager.resolve()).status.state, 'ready');
+  assert.equal((await start()).status.state, 'ready');
+  assert.equal(attempts, 3);
+});
+
+test('only generic Arm guests with SME but without SVE require the BLAS workaround', () => {
+  const cpu = 'Features\t: fp asimd sme sme2\nCPU implementer\t: 0x41\nCPU part\t: 0x000\n';
+  assert.equal(needsArmv8Blas(cpu), true);
+  for (const other of ['', cpu.replace('sme ', ''), cpu.replace('sme2', 'sve sme2'),
+    cpu.replace('0x41', '0x61'), cpu.replace('0x000', '0xd49')]) {
+    assert.equal(needsArmv8Blas(other), false);
+  }
+});
+
 test('MCP receives only the capability variables and preserves explicit overrides', async t => {
   const f = await fixture(t), runtime = await f.manager.resolve();
   const bare = { id: 'fixture', transport: 'stdio' as const, command: 'python', env: { CUSTOM: 'value' } };
@@ -143,6 +175,12 @@ test('MCP receives only the capability variables and preserves explicit override
   if (patched.transport !== 'stdio') throw new Error('wrong transport');
   assert.equal(patched.env?.UV_PYTHON, runtime.status.executable);
   assert.equal(patched.env?.CUSTOM, 'value'); assert.equal(patched.env?.SECRET, undefined);
+  const arm = { ...runtime, env: { ...runtime.env, OPENBLAS_CORETYPE: 'ARMV8' } };
+  const inherited = withPythonMcpEnvironment(bare, arm);
+  const overridden = withPythonMcpEnvironment({ ...bare, env: { OPENBLAS_CORETYPE: 'custom' } }, arm);
+  assert.ok(inherited.transport === 'stdio' && overridden.transport === 'stdio');
+  assert.equal(inherited.env?.OPENBLAS_CORETYPE, 'ARMV8');
+  assert.equal(overridden.env?.OPENBLAS_CORETYPE, 'custom');
   const explicit: PilotDeckMcpServerSpec[] = [{ ...bare, command: join(f.home, 'project-python') }, { ...bare, command: './.venv/bin/python' },
     { ...bare, env: { Path: '/custom' } }, { ...bare, env: { UV_PYTHON: '/custom/python' } },
     { id: 'http', transport: 'streamable_http' as const, url: 'https://example.test' }];

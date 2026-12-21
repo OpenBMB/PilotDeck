@@ -55,6 +55,29 @@ test('an unset uppercase override does not erase a defined Windows Path', () => 
   assert.equal('PATH' in next, false);
 });
 
+test('bundled Git does not shadow the Windows OpenSSH agent-compatible client', () => {
+  const git = { bash: 'C:\\App\\git\\bin\\bash.exe', git: 'C:\\App\\git\\cmd\\git.exe', pathEntries: ['C:\\App\\git\\usr\\bin'] };
+  const env = withRuntimeCommandPath({ systemroot: 'D:\\Windows', Path: 'C:\\UserTools' }, 'C:\\App', 'C:\\App\\node\\node.exe', git, { platform: 'win32' });
+  assert.deepEqual(env.Path.split(';').slice(0, 3), ['C:\\App\\node', 'D:\\Windows\\System32\\OpenSSH', 'C:\\App\\git\\usr\\bin']);
+  assert.equal(env.PILOTDECK_GIT_PATH, git.git);
+});
+
+test('real Windows command lookup prefers native SSH when bundled Git also has ssh.exe', { skip: process.platform !== 'win32' }, t => {
+  const nativeSsh = path.join(process.env.SystemRoot, 'System32', 'OpenSSH', 'ssh.exe');
+  if (!fs.existsSync(nativeSsh)) return t.skip('Windows OpenSSH client is not installed');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pilotdeck-ssh-path-'));
+  try {
+    const gitDirectory = path.join(root, 'git with spaces');
+    fs.mkdirSync(gitDirectory);
+    fs.copyFileSync(nativeSsh, path.join(gitDirectory, 'ssh.exe'));
+    const git = { bash: path.join(gitDirectory, 'bash.exe'), git: path.join(gitDirectory, 'git.exe'), pathEntries: [gitDirectory] };
+    const env = withRuntimeCommandPath(process.env, root, process.execPath, git, { packaged: true });
+    const result = spawnSync(path.join(process.env.SystemRoot, 'System32', 'where.exe'), ['ssh'], { env, encoding: 'utf8', windowsHide: true, timeout: 10000 });
+    assert.equal(result.status, 0, result.stderr || String(result.error));
+    assert.equal(result.stdout.trim().split(/\r?\n/)[0].toLowerCase(), nativeSsh.toLowerCase());
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('real Windows runtime starts from a Unicode/spaced path despite stale PATH and a failing preload', { skip: process.platform !== 'win32' }, () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pilotdeck-env-'));
   try {

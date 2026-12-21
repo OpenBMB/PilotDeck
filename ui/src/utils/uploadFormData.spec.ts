@@ -26,10 +26,10 @@ describe('shared upload transport', () => {
     await result;
     expect(localStorage.getItem('auth-token')).toBe('new-user');
   });
-  it('adds first-party diagnostics without setting a multipart content type', async () => {
+  it('sends neither attribution headers nor a manual multipart content type', async () => {
     const result = postFormDataWithProgress({ url: '/api/uploads', formData: new FormData(), signal: new AbortController().signal, onProgress: vi.fn() });
     const xhr = FakeXhr.latest;
-    expect(xhr.setRequestHeader).toHaveBeenCalledWith('x-pilotdeck-request-id', expect.any(String));
+    expect(xhr.setRequestHeader).not.toHaveBeenCalledWith(expect.stringMatching(/^x-pilotdeck-/i), expect.anything());
     expect(xhr.setRequestHeader.mock.calls.some(([name]) => name.toLowerCase() === 'content-type')).toBe(false);
     xhr.onload();
     await result;

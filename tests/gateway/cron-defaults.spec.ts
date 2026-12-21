@@ -26,8 +26,6 @@ extension:
     windows-skills: false
     browser-use: false
     funasr: false
-telemetry:
-  enabled: false
 `;
 
 for (const [name, yaml, enabled] of [

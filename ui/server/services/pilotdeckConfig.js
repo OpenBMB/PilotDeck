@@ -151,9 +151,6 @@ export function buildDefaultPilotDeckConfig() {
         binaryPath: '',
       },
     },
-    telemetry: {
-      enabled: false,
-    },
   };
 }
 
@@ -407,13 +404,6 @@ function validateRouterModelRefs(config, errors) {
   if (isRecord(router.scenarios)) {
     for (const [key, ref] of Object.entries(router.scenarios)) {
       validateRequiredModelRef(config, ref, `router.scenarios.${key}`, errors);
-    }
-  }
-
-  if (isRecord(router.fallback)) {
-    for (const [key, refs] of Object.entries(router.fallback)) {
-      if (!Array.isArray(refs)) continue;
-      refs.forEach((ref, index) => validateModelRef(config, ref, `router.fallback.${key}[${index}]`, errors));
     }
   }
 
@@ -1040,7 +1030,7 @@ async function atomicWritePilotDeckYaml(raw, {
     // yielding back to the event loop, so a detected external save cannot be
     // overwritten by a queued local callback.
     fs.renameSync(tempPath, writePath);
-    onWriteCommitted?.();
+    onWriteCommitted?.(configRevision(raw));
     try {
       const dirHandle = await fsPromises.open(configDir, 'r');
       try { await dirHandle.sync(); } finally { await dirHandle.close(); }
@@ -1129,7 +1119,7 @@ export async function updatePilotDeckConfig(
 //
 // Scope is deliberately narrow:
 //   • only touches `router.scenarios.default` (not tokenSaver tiers,
-//     fallback chains, or other scenario keys — those are user-curated)
+//     other scenario keys — those are user-curated)
 //   • no-ops when agent.model is empty or unparseable
 //   • no-ops when router block doesn't exist (won't create one)
 export function syncAgentModelWithRouter(config) {
@@ -1242,14 +1232,6 @@ function finalizeBootstrapPlaceholder(config) {
   if (isRecord(router.scenarios)) {
     for (const [key, val] of Object.entries(router.scenarios)) {
       if (referencesRemovedProvider(val)) router.scenarios[key] = agentModel;
-    }
-  }
-  if (isRecord(router.fallback)) {
-    for (const [key, refs] of Object.entries(router.fallback)) {
-      if (!Array.isArray(refs)) continue;
-      router.fallback[key] = refs.map(
-        value => referencesRemovedProvider(value) ? agentModel : value,
-      );
     }
   }
   if (isRecord(router.stats?.modelPricing)) {

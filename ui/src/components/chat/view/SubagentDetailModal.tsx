@@ -18,6 +18,9 @@ interface SubagentDetailModalProps {
   createDiff: (oldStr: string, newStr: string) => DiffLine[];
   onFileOpen?: (filePath: string, diffInfo?: unknown) => void;
   showThinking?: boolean;
+  inlineThinking?: boolean;
+  autoExpandTools?: boolean;
+  autoScrollToBottom?: boolean;
   isRunning?: boolean;
   onClose: () => void;
 }
@@ -32,6 +35,9 @@ export default function SubagentDetailModal({
   createDiff,
   onFileOpen,
   showThinking = true,
+  inlineThinking,
+  autoExpandTools,
+  autoScrollToBottom = true,
   isRunning = false,
   onClose,
 }: SubagentDetailModalProps) {
@@ -79,6 +85,9 @@ export default function SubagentDetailModal({
         createDiff={createDiff}
         onFileOpen={onFileOpen}
         showThinking={showThinking}
+        inlineThinking={inlineThinking}
+        autoExpandTools={autoExpandTools}
+        autoScrollToBottom={autoScrollToBottom}
         isRunning={isRunning}
       />
     );

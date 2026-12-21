@@ -9,6 +9,7 @@ type Options = {
   requestQuit: () => Promise<void>;
   reportError: (error: unknown) => void;
   notificationImage?: (count: number) => NativeImage;
+  companion?: { enabled: () => boolean; toggle: () => boolean };
 };
 
 /** Keep the native tray/status item referenced until the application really exits. */
@@ -29,8 +30,13 @@ export function createDesktopTray(options: Options) {
     if (options.notificationImage) tray!.setImage(options.notificationImage(notificationCount));
     tray!.setContextMenu(options.buildMenu([
       { label: zh ? '打开主界面' : 'Open main window', enabled: !quitting, click: () => invoke(options.open) },
+      ...(options.companion ? [{
+        id: 'pico', label: zh ? '显示桌面伙伴 Pico' : 'Show Pico on desktop', type: 'checkbox' as const,
+        enabled: !quitting, checked: options.companion.enabled(),
+        click: () => invoke(async () => { options.companion?.toggle(); }),
+      }] : []),
       { type: 'separator' },
-      { label: quitting ? quittingLabel : zh ? '退出程序' : 'Quit', enabled: !quitting, click: () => invoke(options.requestQuit) },
+      { id: 'quit', label: quitting ? quittingLabel : zh ? '退出程序' : 'Quit', enabled: !quitting, click: () => invoke(options.requestQuit) },
     ]));
   }
   function dispose() {

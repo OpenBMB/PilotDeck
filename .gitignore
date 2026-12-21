@@ -223,3 +223,6 @@ resources/cua-driver/
 resources/.cua-driver-download-*/
 apps/desktop/resources/python-runtime/
 apps/desktop/resources/.python-download-*/
+
+# Linux remote workspace release binaries
+resources/remote-worker/

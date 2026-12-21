@@ -42,7 +42,6 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { promises as fsPromises } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { currentRequestContext } from '../../src/network/requestContext.js';
 
 import { installGlobalProxy } from '../../src/cli/proxy.js';
 await installGlobalProxy();
@@ -865,7 +864,7 @@ export function uiFilesToAttachments(files) {
 
 function normalizePermissionMode(value) {
     if (value === undefined || value === null || value === '') return undefined;
-    if (value === 'default' || value === 'plan' || value === 'bypassPermissions') return value;
+    if (value === 'default' || value === 'autoReview' || value === 'plan' || value === 'bypassPermissions') return value;
     return undefined;
 }
 
@@ -881,6 +880,7 @@ export function resolvePermissionMode(options, readPersisted = readPermissionSet
     // override). Later preference changes must not alter an already submitted turn.
     if (explicit) return explicit;
     const persisted = readPersisted();
+    if (persisted.mode === 'autoReview') return 'autoReview';
     if (persisted.skipPermissions === true) {
         return 'bypassPermissions';
     }
@@ -1015,6 +1015,7 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                     toolId: event.toolCallId,
                     content: limitToolResultPreview(event.resultPreview),
                     isError: !event.ok,
+                    ...(event.autoApproved ? { autoApproved: true } : {}),
                     // errorCode lets the UI distinguish permission denials
                     // (`permission_denied` / `permission_required`) from
                     // ordinary execution failures (`tool_execution_failed`,
@@ -1064,7 +1065,11 @@ export function gatewayEventToFrames(event, sessionId, provider) {
                     requestId: event.requestId,
                     toolName: event.toolName,
                     input: event.payload,
-                    context: { provider },
+                    context: {
+                        provider,
+                        ...(event.reviewReason ? { reviewReason: event.reviewReason } : {}),
+                        ...(Array.isArray(event.proposedRules) ? { proposedRules: event.proposedRules } : {}),
+                    },
                 }),
             ];
         case 'elicitation_request':
@@ -1202,6 +1207,15 @@ export function gatewayEventToFrames(event, sessionId, provider) {
             if (subagentFrames && subagentFrames.length > 0) return subagentFrames;
 
             const detail = event.detail || {};
+            if (event.event === 'model_images_omitted' && detail.visible !== false) {
+                return [createNormalizedMessage({
+                    ...base,
+                    ...(event.runId ? { id: `model-images-omitted:${event.runId}` } : {}),
+                    kind: 'agent_notice',
+                    content: detail.message,
+                    contentI18n: detail.messageI18n,
+                })];
+            }
             if (event.event === 'compact_started') {
                 const compactProgress = {
                     compaction_id: detail.compactionId,
@@ -1426,6 +1440,14 @@ function createSubagentStatusFrames(event, base) {
 }
 
 function toolPresentationFields(toolName, data) {
+    // Only a successful tool's resulting list includes unchanged items in a
+    // merged update. Never infer a denominator from partial tool arguments.
+    if (toolName === 'todo_write' && Array.isArray(data?.todos)) {
+        const active = data.todos.filter(item => ['pending', 'in_progress', 'completed'].includes(item?.status));
+        return { checklist: active.length
+            ? { done: active.filter(item => item.status === 'completed').length, total: active.length }
+            : null };
+    }
     return data && (isSearchToolName(toolName) || ['ask_user_question', 'AskUserQuestion', 'generate_image', 'edit_image', 'save_generated_image', 'generate_video', 'save_generated_video'].includes(toolName))
         ? { toolUseResult: data }
         : {};
@@ -1596,14 +1618,7 @@ function sendBridgeStatusEvent(writer, statusEvent, sessionKey, provider, runId)
  * it). The transcript on disk is named after the same key, so
  * `/api/sessions/<sessionKey>/messages` resolves cleanly.
  *
- * Permission grants accumulated via the in-banner "Allow + remember"
- * action are stored server-side for the duration of the agent session
- * (see `createGatewayPermissionHook`) — `toolsSettings.allowedTools`
- * pre-population from the legacy settings panel is currently NOT
- * re-played here because the override map lives in another process.
- * That feature can be restored by extending `submitTurn` to carry an
- * optional `permissionAllow[]` payload; not needed for the common
- * banner-driven flow.
+ * Project grants are computed and saved in the gateway for the pending call.
  *
  * @param {string} command User prompt text.
  * @param {object} options Legacy options blob from the WS frame.
@@ -1618,15 +1633,6 @@ export async function runChatViaGateway(
     provider = 'pilotdeck',
     hooks = {},
 ) {
-    // HTTP handlers carry authenticated attribution in ALS; queued WebSocket
-    // messages carry their own snapshot. Never mix a queued sender with the
-    // request that happened to trigger dispatch, and only serialize wire fields.
-    const sourceContext = options.requestContext ?? currentRequestContext();
-    const requestContext = Object.fromEntries(
-        ['userId', 'deviceId', 'clientVersion', 'parentRequestId']
-            .filter(key => sourceContext[key] !== undefined)
-            .map(key => [key, sourceContext[key]]),
-    );
     const projectKey = options.projectPath || options.cwd || GENERAL_HOME;
     const isGeneralConversation = path.resolve(projectKey) === path.resolve(GENERAL_HOME);
     const channelKey = 'web';
@@ -1699,6 +1705,10 @@ export async function runChatViaGateway(
             ? await ensureGeneralWorkspaceDirectory(process.env)
             : options.workspaceCwd;
 
+        // Stop may have completed while this submission was still in preflight.
+        if (state.runId !== runId) {
+            return { sessionKey, runId, inputAccepted, sawTurnCompleted, sawGatewayError };
+        }
         const stream = gw.submitTurn({
             sessionKey,
             channelKey,
@@ -1708,7 +1718,6 @@ export async function runChatViaGateway(
             mode: resolvedMode,
             runId,
             ...(Array.isArray(options?.uploadedAttachments) ? { uploadedAttachments: options.uploadedAttachments } : {}),
-            ...(Object.keys(requestContext).length > 0 ? { requestContext } : {}),
             ...(options?.modelOverride ? { modelOverride: options.modelOverride } : {}),
             ...(options?.modelSelection ? { modelSelection: options.modelSelection } : {}),
             ...(basePermissionMode ? { basePermissionMode } : {}),
@@ -2383,21 +2392,23 @@ async function recordGatewayStatusMessage(gateway, { sessionKey, turnId, project
     }
 }
 
-export async function abortViaGateway(sessionId, _provider = 'pilotdeck') {
-    const gw = await ensureGateway();
+export async function abortViaGateway(sessionId, requestedRunId, writer) {
     const sessionKey = isPilotDeckSessionKey(sessionId) ? sessionId : null;
-    if (!sessionKey) return false;
+    if (!sessionKey) return { status: 'failed', runId: requestedRunId };
     const state = sessionState.get(sessionKey);
+    const runId = requestedRunId || state?.runId;
+    // A late Stop must not pause a newer turn's queue, even while connecting.
+    if (state?.runId && state.runId !== runId) return { status: 'stale', runId };
+    pauseInputQueueViaGateway(sessionKey, writer, 'user_stopped');
     try {
-        const runId = state?.runId;
+        const gw = await ensureGateway();
         await gw.abortTurn({ sessionKey, runId });
-        if (state && (!runId || state.runId === runId)) {
-            setLocalActiveRun(state, undefined);
-        }
-        return true;
+        clearActiveRunIfCurrent(state, runId);
+        return { status: 'completed', runId };
     } catch (error) {
+        if (error?.code === 'STOP_PENDING') return { status: 'pending', runId };
         console.warn('[pilotdeck-bridge] abortTurn failed:', error);
-        return false;
+        return { status: 'failed', runId };
     }
 }
 
@@ -2464,6 +2475,7 @@ export async function decidePermissionViaGateway(requestId, decision, options = 
                 requestId,
                 decision: decision === 'allow' || decision === true ? 'allow' : 'deny',
                 remember: options.remember,
+                ...(options.saveRules === true ? { saveRules: true } : {}),
                 reason: options.reason,
             });
             if (result?.delivered) return true;

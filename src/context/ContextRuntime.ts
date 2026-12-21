@@ -1,4 +1,4 @@
-import type { CanonicalMessage } from "../model/index.js";
+import type { CanonicalMessage, CanonicalModelRequest } from "../model/index.js";
 import type {
   ContextBoundary,
   ContextCaptureTurnInput,
@@ -21,8 +21,8 @@ export type AgentContextDiagnostic = ContextDiagnostic;
 
 /**
  * Optional reactive-recovery input the loop hands to context. When the
- * underlying context runtime returns a `truncate_head_and_retry` decision the
- * loop slices `messages` and retries the model call once per turn.
+ * underlying runtime requests history reduction, the loop summarizes before
+ * changing history and retries only after a successful summary.
  */
 export type AgentContextRecoveryInput = ContextRecoveryInput;
 export type AgentContextToolResultInput = ContextToolResultInput;
@@ -62,6 +62,7 @@ export type AgentContextRuntime = {
    * context window after a routing decision.
    */
   tryAutoCompact?(input: {
+    transcriptPath?: string;
     sessionId?: string;
     turnId?: string;
     messages: CanonicalMessage[];
@@ -71,5 +72,8 @@ export type AgentContextRuntime = {
     /** Legacy compatibility flag; summary failures never fabricate a checkpoint. */
     allowFallbackOnFailure?: boolean;
     budgetEvaluator?: (messages: CanonicalMessage[]) => Promise<TokenBudgetSnapshot>;
+    prepareSummaryRequest?: (messages: CanonicalMessage[]) => Promise<CanonicalModelRequest>;
+    force?: boolean;
+    maxMessages?: number;
   }): Promise<AutoCompactResult>;
 };

@@ -42,3 +42,22 @@ test("turn environment inherits the process environment when no override is conf
     }
   }
 });
+
+test("only a matching command hook joins the pending execution environment", async t => {
+  const { HookRuntime, CommandHookExecutor } = await import("../../src/extension/index.js");
+  const { LifecycleRuntime } = await import("../../src/lifecycle/runtime/LifecycleRuntime.js");
+  const executor = new CommandHookExecutor();
+  const command = t.mock.method(executor, "execute", async () => ({
+    stdout: "", stderr: "", exitCode: 0, outcome: "success", output: { type: "sync" },
+  }));
+  const lifecycle = new LifecycleRuntime(new HookRuntime({
+    PreToolUse: [{ matcher: "bash", hooks: [{ type: "command", command: "fixture" }] }],
+  }, executor));
+  const resolveCommandEnv = t.mock.fn(async () => ({ UV_PYTHON: "verified" }));
+  const input = { baseInput: { sessionId: "test", transcriptPath: "", cwd: process.cwd() }, resolveCommandEnv };
+  await lifecycle.dispatch({ ...input, event: "UserPromptSubmit" });
+  assert.equal(resolveCommandEnv.mock.callCount(), 0);
+  await lifecycle.dispatch({ ...input, event: "PreToolUse", matchQuery: "bash" });
+  assert.equal(resolveCommandEnv.mock.callCount(), 1);
+  assert.equal(command.mock.calls[0]!.arguments[0]!.env?.UV_PYTHON, "verified");
+});

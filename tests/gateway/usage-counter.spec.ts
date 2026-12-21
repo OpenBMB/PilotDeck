@@ -22,7 +22,6 @@ model:
       models: { model: {} }
 router: { enabled: false }
 memory: { enabled: false }
-telemetry: { enabled: false }
 extension:
   builtinPluginsEnabled: { windows-skills: false, browser-use: false, funasr: false, computer-use: false }
 `);
@@ -47,7 +46,7 @@ extension:
               headers: { 'content-type': 'text/event-stream' },
             });
           }
-          assert.equal(body.metadata?.purpose, 'session_title_generation');
+          assert.equal(body.metadata, undefined);
           assert.equal(body.stream_options, undefined);
           titles++;
           return new Response(JSON.stringify({

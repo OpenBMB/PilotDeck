@@ -1,23 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { createRequire } from 'node:module';
-import fs from 'node:fs';
-import ts from 'typescript';
-const require = createRequire(import.meta.url);
-const source = fs.readFileSync(new URL('../src/appearance.ts', import.meta.url), 'utf8');
-const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-const mod = { exports: {} };
-const lightSource = fs.readFileSync(new URL('../src/lightAppearance.ts', import.meta.url), 'utf8');
-const lightMod = { exports: {} };
-new Function('module', 'exports', ts.transpileModule(lightSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText)(lightMod, lightMod.exports);
-const preferencesMod = { exports: {} };
-const styleMod = { exports: {} };
-new Function('module', 'exports', ts.transpileModule(fs.readFileSync(new URL('../src/startupStyle.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText)(styleMod, styleMod.exports);
-const startupMod = { exports: {} };
-new Function('module', 'exports', ts.transpileModule(fs.readFileSync(new URL('../src/startupPresentation.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText)(startupMod, startupMod.exports);
-new Function('module', 'exports', ts.transpileModule(fs.readFileSync(new URL('../src/interfacePreferences.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText)(preferencesMod, preferencesMod.exports);
-new Function('module', 'exports', 'require', compiled)(mod, mod.exports, id => id === './startupStyle' ? styleMod.exports : id === './startupPresentation' ? startupMod.exports : id === './lightAppearance' ? lightMod.exports : id === './interfacePreferences' ? preferencesMod.exports : require(id));
-const { normalizeAppearance, renderLoadingHtml, startupText } = mod.exports;
+import { require as requireTS } from 'tsx/cjs/api';
+
+const { normalizeAppearance, renderLoadingHtml, startupText } = requireTS('../src/appearance.ts', import.meta.url);
 
 test('missing and malformed appearance uses system theme and OS language', () => {
   assert.deepEqual(normalizeAppearance(null, 'zh-Hans-CN'), { language: 'zh-CN', themeMode: 'system' });

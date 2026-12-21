@@ -67,6 +67,29 @@ test('a fatal line at the start of one oversized stderr chunk is not discarded',
   assert.match(diagnostics.exited(134, null), /GATEWAY_OUT_OF_MEMORY/);
 });
 
+test('redacts sensitive values before clipping an oversized diagnostic excerpt', () => {
+  for (const suffix of ['', '\n']) {
+    const diagnostics = new RuntimeProcessDiagnostics('gateway', '/logs/runtime.log');
+    diagnostics.captureStderr(Buffer.from('Authorization: Bearer ' + 'synthetic-value'.repeat(1500) + suffix));
+    const detail = diagnostics.exited(1, null);
+    assert.doesNotMatch(detail, /synthetic-value/);
+    assert.match(detail, /Bearer \[redacted\]/);
+  }
+});
+
+test('one unbounded line is omitted without losing the next complete diagnostic', () => {
+  const lines = [];
+  const diagnostics = new RuntimeProcessDiagnostics('gateway', '/logs/runtime.log', line => lines.push(line));
+  diagnostics.captureStderr(Buffer.from('Authorization: Bearer '));
+  const chunk = Buffer.alloc(65_536, 'x');
+  for (let i = 0; i < 18; ++i) diagnostics.captureStderr(chunk);
+  diagnostics.captureStderr(Buffer.from('synthetic-value\r\nCheck failed: worker\n'));
+  assert.deepEqual(lines, ['[oversized runtime line omitted]', 'Check failed: worker']);
+  const detail = diagnostics.exited(134, null);
+  assert.match(detail, /GATEWAY_NATIVE_FAILURE/);
+  assert.doesNotMatch(detail, /synthetic-value/);
+});
+
 test('fragmented compact reports are kept out of the error excerpt and save failures are nonfatal', () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pilotdeck-runtime-diagnostics-'));
   const logPath = path.join(directory, 'runtime.log');

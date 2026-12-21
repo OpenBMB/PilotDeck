@@ -47,7 +47,7 @@ function formatBytes(bytes: number | undefined): string | null {
 
 function fullDisplayPath(filePath: string, project: Project | null): string {
   if (filePath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(filePath)) return filePath;
-  const root = project?.fullPath || project?.path || '';
+  const root = project?.location?.rootPath || project?.fullPath || project?.path || '';
   return root ? `${root.replace(/[\\/]$/, '')}/${filePath.replace(/^\.\//, '')}` : filePath;
 }
 

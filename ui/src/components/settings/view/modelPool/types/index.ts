@@ -15,6 +15,7 @@ export type V2Provider = {
 };
 
 export type PilotDeckConfig = {
+  approval?: { model?: string };
   runtime?: { python?: { enabled?: boolean } };
   agent?: {
     model?: string;
@@ -99,7 +100,6 @@ export type PilotDeckConfig = {
   router?: {
     enabled?: boolean;
     scenarios?: Record<string, string>;
-    fallback?: Record<string, string[]>;
     zeroUsageRetry?: {
       enabled?: boolean;
       maxAttempts?: number;

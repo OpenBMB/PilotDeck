@@ -26,6 +26,9 @@ router.get('/permissions', async (_req, res) => {
 
 router.put('/permissions', async (req, res) => {
   try {
+    if (req.body?.mode !== undefined && !['default', 'autoReview', 'bypassPermissions'].includes(req.body.mode)) {
+      return res.status(400).json({ error: 'Unknown permission mode' });
+    }
     const permissions = writePermissionSettings(req.body || {});
     res.json({ success: true, permissions });
   } catch (error) {

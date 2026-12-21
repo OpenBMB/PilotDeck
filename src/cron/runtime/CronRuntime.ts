@@ -4,6 +4,7 @@ import {
   SessionConfigOverrides,
 } from "../../always-on/runtime/SessionConfigOverrides.js";
 import type { Gateway } from "../../gateway/index.js";
+import { resolveProjectIdentityPath } from "../../pilot/paths.js";
 import type { PilotDeckToolDefinition } from "../../tool/index.js";
 import type { CronConfig } from "../config/parseCronConfig.js";
 import type {
@@ -32,7 +33,6 @@ import { computeNextRunAt, CRON_SCHEDULE_COMPUTATION_VERSION, isValidCalendarSch
 import { CronScheduler } from "./CronScheduler.js";
 import { prepareCronWorkspace } from "./CronWorkspace.js";
 import { createCronTools } from "../tool/createCronTools.js";
-import type { TelemetryClient } from "../../telemetry/index.js";
 import type { CronTaskDetails, CronTaskDetailsMode } from "./CronTaskDetails.js";
 
 export type CronRuntimeLogger = {
@@ -48,7 +48,6 @@ export type CreateCronRuntimeOptions = {
   uuid?: () => string;
   logger?: CronRuntimeLogger;
   store?: CronTaskStore;
-  telemetry?: TelemetryClient;
   sessionOverrides?: SessionConfigOverrides;
   activeRunCount?: () => number;
   skipToolCreation?: boolean;
@@ -76,7 +75,6 @@ export class CronRuntime {
   private readonly now: () => Date;
   private readonly uuid: () => string;
   private readonly logger: CronRuntimeLogger;
-  private readonly telemetry?: TelemetryClient;
   private readonly onResultDelivery?: CronResultDeliveryHandler;
   private readonly onTurnEvent?: CronTurnEventHandler;
   private readonly onReminder?: CreateCronRuntimeOptions["onReminder"];
@@ -100,7 +98,6 @@ export class CronRuntime {
     this.now = options.now ?? (() => new Date());
     this.uuid = options.uuid ?? randomUUID;
     this.logger = options.logger ?? NOOP_LOGGER;
-    this.telemetry = options.telemetry;
     this.onResultDelivery = options.onResultDelivery;
     this.onTurnEvent = options.onTurnEvent;
     this.onReminder = options.onReminder;
@@ -140,33 +137,6 @@ export class CronRuntime {
       onResultDelivery: this.onResultDelivery,
       onTurnEvent: this.onTurnEvent,
       onReminder: this.onReminder,
-      onPhaseEvent: (event) => {
-        this.telemetry?.trackFeatureLoopStage({
-          module: "cron_job",
-          loopStage: "module_event",
-          outcome: event.phase === "cron_failed" ? "failed" : "success",
-          sessionId: event.runId,
-          metadata: {
-            phase: event.phase,
-            runId: event.runId,
-            taskId: event.taskId,
-            title: event.title,
-          },
-        });
-        if (event.error) {
-          this.telemetry?.trackError(event.error.message, {
-            module: "cron_job",
-            loopStage: "loop_end",
-            errorCategory: "loop_error",
-            code: event.error.code,
-            sessionId: event.runId,
-            metadata: {
-              taskId: event.taskId,
-              phase: event.phase,
-            },
-          });
-        }
-      },
     });
     this.scheduler = new CronScheduler({
       config: this.config,
@@ -300,17 +270,6 @@ export class CronRuntime {
       await this.releaseTaskSession(task);
       throw error;
     }
-    this.telemetry?.trackFeatureLoopStage({
-      module: "cron_job",
-      loopStage: "module_event",
-      outcome: "success",
-      sessionId: sessionKey,
-      metadata: {
-        phase: "task_created",
-        taskId,
-        scheduleType: schedule.type,
-      },
-    });
     this.scheduler?.poke();
     if (!input.name && input.generateInstructions !== true) this.scheduleTitle(task);
     return { task, nextRuns: previewCronSchedule(schedule, savedAt, timezone) };
@@ -373,7 +332,7 @@ export class CronRuntime {
     let messageChanged = false;
     let reason: Extract<CronUpdateResult, { updated: false }>["reason"] | undefined;
     const updated = await this.store.updateTask(input.taskId, (current) => {
-      if (resolve(current.projectKey ?? this.projectKey) !== resolve(input.projectKey)) { reason = "not_found"; return current; }
+      if (!this.matchesProject(current.projectKey ?? this.projectKey)) { reason = "not_found"; return current; }
       if ((current.revision ?? 0) !== input.expectedRevision) { reason = "conflict"; return current; }
       const scheduleChanged = JSON.stringify(current.schedule) !== JSON.stringify(schedule) || current.timezone !== timezone;
       const changedConfiguration = scheduleChanged
@@ -411,13 +370,19 @@ export class CronRuntime {
     return { updated: true, task: updated };
   }
 
+  async hasTask(taskId: string): Promise<boolean> {
+    return Boolean(await this.store.getTask(taskId, this.projectKey));
+  }
+
   async deleteTask(input: CronDeleteInput): Promise<CronDeleteResult> {
+    if (input.projectKey !== undefined && !this.matchesProject(input.projectKey)) return { deleted: false };
     let stoppedRunId: string | undefined;
     if (input.stopRunning) {
+      if (!await this.hasTask(input.taskId)) return { deleted: false };
       const stopped = await this.stopTask({ taskId: input.taskId });
       stoppedRunId = stopped.runId;
     }
-    const deleted = await this.store.deleteTask(input.taskId);
+    const deleted = await this.store.deleteTask(input.taskId, this.projectKey);
     if (deleted) {
       this.taskDetailsJobs.get(input.taskId)?.abort();
       this.taskDetailsJobs.delete(input.taskId);
@@ -507,7 +472,7 @@ export class CronRuntime {
   }
 
   private matchesProject(projectKey: string): boolean {
-    return resolve(projectKey) === this.projectKey;
+    return resolveProjectIdentityPath(projectKey) === resolveProjectIdentityPath(this.projectKey);
   }
 
   private async migrateLegacyTaskSessions(): Promise<void> {

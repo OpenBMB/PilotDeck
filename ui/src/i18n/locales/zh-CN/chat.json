@@ -26,6 +26,12 @@
   "conversationError": {
     "label": "请求未完成",
     "details": "错误详情",
+    "retryCount": "已重试 {{count}} 次。",
+    "outputLimit": { "title": "模型回复达到了输出上限", "hint": "可以让模型缩短回复或分步完成。如果模型支持更长的输出，也可以到模型设置中提高输出上限。" },
+    "invalidToolCall": { "title": "模型返回的工具参数格式有误", "hint": "本次无效调用已跳过。可以重试这一步，或切换到其他支持工具调用的模型。" },
+    "toolCall": { "title": "模型返回的工具参数不完整", "hint": "本次不完整的调用已跳过。可以让模型从上一步继续，每次只编辑一小段，或把工具输入拆成几步。" },
+    "stream": { "title": "接收模型回复时连接中断", "hint": "请检查到模型服务的网络连接，然后继续对话。已完成的工具结果保留在会话中。" },
+    "unknownFinish": { "title": "模型服务结束了回复，但未返回可识别的结束原因", "hint": "可以重试或切换模型。如果反复出现，请检查提供商的流式接口兼容性。" },
     "authDetails": "认证错误的提供商原文不在对话中显示，请检查 API 密钥与访问权限。",
     "generic": { "title": "这次请求未能完成", "hint": "可以重试，或在对话中切换模型。若持续出现，请展开详情排查。" },
     "auth": { "title": "模型服务的身份验证未通过", "hint": "请检查模型池中该提供商的 API 密钥和访问权限。" },
@@ -190,6 +196,7 @@
     "retrying": "重连中 {{attempt}}/{{max}}{{delay}}",
     "retryDelay": "（{{seconds}} 秒后）",
     "retryReasons": {
+      "fallback": "切换模型",
       "network_error": "网络连接中断",
       "server_error": "服务商暂时不可用",
       "continuation": "继续中断的回复",
@@ -335,17 +342,37 @@
     "error": "无法授予本聊天权限。请重试。",
     "openSettings": "打开设置"
   },
+  "decisionQuestion": {
+    "single": "单选",
+    "multiple": "可多选"
+  },
   "permissionBanner": {
-    "title": "需要授权",
-    "titleCount": "需要授权（{{count}}）",
-    "tool": "工具：",
-    "allowRule": "允许规则：",
-    "viewToolInput": "查看工具输入",
-    "viewToolInputs": "查看 {{count}} 个工具输入",
-    "allowOnce": "仅允许一次",
-    "allowRemember": "允许并记住",
-    "allowSaved": "允许（已保存）",
-    "deny": "拒绝"
+    "prompt": {
+      "command": "允许执行这条命令吗？",
+      "edit": "允许修改此文件吗？",
+      "write": "允许写入此文件吗？",
+      "tool": "允许使用 {{tool}} 吗？"
+    },
+    "commands": "允许执行这 {{count}} 条命令吗？",
+    "batch": "允许执行这 {{count}} 项操作吗？",
+    "collapse": "收起",
+    "allowOnce": "允许一次",
+    "allowAlways": "始终允许",
+    "onceOnly": "这次操作只能单次授权。",
+    "allowBatch": "本次全部允许",
+    "deny": "拒绝",
+    "denyAll": "全部拒绝",
+    "review": {
+      "manual": "这类操作需要你亲自确认。",
+      "risk": "审批模型检测到风险，请检查操作。",
+      "scope": "这项操作可能超出你的请求范围。",
+      "uncertain": "审批模型无法确定操作是否安全。",
+      "timeout": "模型审批超时，已转交给你。",
+      "unavailable": "审批模型不可用，已转交给你。",
+      "invalid": "未获得有效的审批结果，请你确认。"
+    },
+    "projectScope": "仅在当前项目记住以下规则",
+    "exactScope": "仅在当前项目允许这条完整命令。命令内容改变时需重新审批。"
   },
   "todo": {
     "updated": "待办列表已成功更新",
@@ -355,13 +382,16 @@
     "viewPlan": "📋 查看实施计划",
     "title": "实施计划",
     "exitMode": {
-      "header": "计划已准备好",
-      "subtitle": "确认后会退出 Plan 模式，并让模型开始按计划执行。",
+      "header": "按这份计划执行吗？",
+      "subtitle": "批准后将退出计划模式并开始执行。",
       "syncingPlan": "计划正文正在同步，请确认是否执行。",
-      "feedbackLabel": "继续讨论时可以补充说明",
+      "feedbackLabel": "修改意见",
       "feedbackPlaceholder": "例如：再补充测试方案，或者先不要改数据库。",
-      "continueButton": "发送继续交流消息",
-      "executeButton": "按计划执行"
+      "continueButton": "提出修改",
+      "executeButton": "批准并执行",
+      "expand": "展开",
+      "sendFeedback": "发送修改意见",
+      "cancel": "取消"
     },
     "approvedCard": {
       "viewPlan": "查看计划"
@@ -444,10 +474,12 @@
     "contextStatusBlocking": "已使用 {{percentLabel}}。已用 {{used}} / {{total}} tokens。已执行压缩，但上下文仍处于保护阈值。",
     "contextStatusUnknown": "上下文用量未知，将在下次模型响应后显示。",
     "permissions": {
-      "default": "默认权限",
-      "defaultDescription": "需要风险操作时先询问",
+      "default": "请求批准",
+      "defaultDescription": "需要批准时询问我",
+      "autoReview": "帮我审批",
+      "autoReviewDescription": "由模型审批，风险或不确定操作仍询问我",
       "bypassPermissions": "完全访问权限",
-      "bypassPermissionsDescription": "跳过确认并允许完全访问",
+      "bypassPermissionsDescription": "跳过个人工具规则和审批",
       "change": "选择权限模式",
       "saveFailed": "权限设置读取或保存失败，请重试后再发送。",
       "retry": "重试"
@@ -496,6 +528,8 @@
     },
     "sending": "发送中…",
     "queueSend": "加入发送队列",
+    "stopWait": "正在等待停止确认…",
+    "stopNotSent": "停止请求未发送，请检查连接后重试。",
     "stopping": "正在停止…"
   },
   "documentReferences": {
@@ -715,6 +749,9 @@
     }
   },
   "agentStatus": {
+    "modelImagesOmitted": {
+      "message": "有图片无法发送给当前模型，已用文字占位。"
+    },
     "modelRequestFailed": {
       "message": "{{providerMessage}}\n\n请查看下方建议操作。",
       "actions": {
@@ -729,6 +766,7 @@
         "payloadTooLarge": "请减少附件/上下文大小，运行 /compact，或开启新会话后重试。",
         "maxOutput": "请在“设置 → 模型 Provider”中增加最大输出 token，或让 agent 将回答拆成更小部分。",
         "imageTooLarge": "请缩小或移除大型图片后重试。",
+        "network": "请检查网络、代理和模型服务地址后重试。",
         "providerRetry": "请稍后重试、检查 provider API 状态，若反复出现则在设置中切换 provider/model。"
       }
     },
@@ -760,8 +798,8 @@
       "hint": "准备好后可重试。如果这不是预期行为，请检查是否点击了停止、运行中切换了会话，或 gateway 连接丢失。"
     },
     "toolCallRecoveryExhausted": {
-      "message": "{{message}}",
-      "hint": "请用更短 prompt 重试，让 agent 把大型工具输入拆成更小步骤，或在“设置 → 模型 Provider”中切换到工具调用能力更强的模型。"
+      "message": "$t(chat:conversationError.toolCall.title)",
+      "hint": "$t(chat:conversationError.toolCall.hint)"
     }
   },
   "fork": {

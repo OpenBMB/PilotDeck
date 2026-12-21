@@ -74,6 +74,7 @@ export type AgentSubagentTranscriptHooks = {
     errored?: boolean;
   }): Promise<void>;
   subagentTranscriptResolver?(subagentId: string): {
+    transcriptPath?: string;
     recordAcceptedInput(
       sessionId: string,
       turnId: string,

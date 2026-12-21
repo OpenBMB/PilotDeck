@@ -11,6 +11,7 @@ type StartSessionOptions = {
   userVisibleInput?: string;
   sessionId?: string | null;
   temporarySessionId?: string;
+  background?: boolean;
   permissionMode?: PermissionMode | string;
   basePermissionMode?: PermissionMode | string;
   runMode?: ChatRunMode | string;
@@ -105,6 +106,7 @@ export function startSessionCommand({
   userVisibleInput,
   sessionId,
   temporarySessionId,
+  background,
   permissionMode = 'default',
   basePermissionMode,
   runMode,
@@ -129,6 +131,7 @@ export function startSessionCommand({
 
   const delivered = sendMessage({
     type: 'pilotdeck-command',
+    ...(background && !sessionId ? { background: true } : {}),
     command,
     options: {
       ...(sessionId ? { sessionId, resume: true } : {}),
