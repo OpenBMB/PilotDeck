@@ -111,28 +111,46 @@ test('closing flushes pending geometry and runtime zoom without saving startup o
     webContents, getBounds: () => bounds, getNormalBounds: () => bounds, isDestroyed: () => false,
     isFullScreen: () => false, isMaximized: () => maximized, isMinimized: () => minimized,
   });
+  fs.writeFileSync(file, JSON.stringify({ zoom: 1.2 }));
   prepareWindow(directory, screen, false).track(win);
   t.after(() => win.emit('closed'));
   win.emit('show');
   webContents.emit('dom-ready');
   win.emit('hide');
-  assert.equal(JSON.parse(fs.readFileSync(file)).zoom, undefined);
+  assert.equal(zoom, 1);
   url = 'http://127.0.0.1:5173/';
+  // Navigation has committed but a slow renderer has not reached DOM ready.
+  win.emit('hide');
+  assert.equal(JSON.parse(fs.readFileSync(file)).zoom, 1.2);
   webContents.emit('dom-ready');
-  zoom = 1.2;
+  assert.equal(zoom, 1.2);
+  zoom = 1.5;
+  webContents.ipc.emit('pilotdeck:zoom-changed');
   const normal = { ...bounds, width: 1168 };
   bounds = normal;
   win.emit('resize');
   win.emit('close');
   assert.deepEqual(JSON.parse(fs.readFileSync(file)).bounds, normal);
-  bounds = primary.workArea;
+  bounds = { ...normal, width: 1070 };
+  win.emit('resize');
+  minimized = true;
+  win.emit('minimize');
+  win.emit('close');
+  assert.equal(JSON.parse(fs.readFileSync(file)).bounds.width, 1070);
+  minimized = false;
+
+  // A resize is followed immediately by maximize, before the timer.
+  const resized = { ...normal, width: 1197 };
+  bounds = resized;
+  win.emit('resize');
   maximized = true;
   win.emit('maximize');
+  bounds = primary.workArea;
   win.emit('hide');
   minimized = true;
   win.emit('session-end');
   const restored = prepareWindow(directory, screen, false);
-  assert.equal(restored.options.width, normal.width);
+  assert.equal(restored.options.width, resized.width);
   assert.equal(JSON.parse(fs.readFileSync(file)).maximized, true);
-  assert.equal(JSON.parse(fs.readFileSync(file)).zoom, 1.2);
+  assert.equal(JSON.parse(fs.readFileSync(file)).zoom, 1.5);
 });

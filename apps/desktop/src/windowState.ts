@@ -71,10 +71,13 @@ export function prepareWindow(directory: string, screen: Screen, wayland: boolea
     const runtimeLoaded = () => !contents.isDestroyed() && contents.getURL().startsWith('http://127.0.0.1:');
 
     // Ignore the data: startup screen. Chromium zoom alone is origin-specific.
+    let zoomReady = false;
     const restoreZoom = () => {
       if (!runtimeLoaded()) return;
       if (zoom !== undefined) contents.setZoomFactor(zoom);
+      zoomReady = true;
       contents.off('dom-ready', restoreZoom);
+      schedule();
     };
     contents.on('dom-ready', restoreZoom);
     contents.ipc.on('pilotdeck:zoom-changed', schedule);
@@ -87,7 +90,7 @@ export function prepareWindow(directory: string, screen: Screen, wayland: boolea
           maximized = win.isMaximized();
           if (!maximized) bounds = win.getNormalBounds();
         }
-        const currentZoom = runtimeLoaded() ? contents.getZoomFactor() : undefined;
+        const currentZoom = zoomReady && runtimeLoaded() ? contents.getZoomFactor() : undefined;
         if (validZoom(currentZoom)) zoom = currentZoom;
         const display = screen.getDisplayMatching(bounds);
         const state: WindowState = { bounds, displayId: display.id, workArea: display.workArea, maximized, zoom };
@@ -151,7 +154,16 @@ export function prepareWindow(directory: string, screen: Screen, wayland: boolea
     });
     win.on('move', schedule);
     win.on('resize', schedule);
+    // A resize can still be waiting for its debounced write when the user
+    // maximizes or minimizes. Electron keeps the last normal frame available.
+    function captureNormalFrame() {
+      if (!maximized && !restoreTimer && !fullscreen && !win.isFullScreen()) {
+        bounds = win.getNormalBounds();
+      }
+    }
+    win.on('minimize', captureNormalFrame);
     win.on('maximize', () => {
+      captureNormalFrame();
       if (!restoreTimer && !fullscreen) maximized = true;
       schedule();
     });
