@@ -147,6 +147,17 @@ try {
   await expect(page.locator('.appearance-settings')).toBeVisible();
   expect(await pane.evaluate(e => e.scrollTop)).toBe(0);
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1320, 900));
+  // Fail the atomic write, leaving the last valid file readable.
+  const beforeFailure = await fs.readFile(path.join(profile, 'appearance.json'), 'utf8');
+  const blocked = path.join(profile, 'appearance.json.tmp');
+  await fs.mkdir(blocked);
+  try {
+    await page.getByRole('button', { name: '深色', exact: true }).click();
+    await expect(page.getByRole('alert').filter({ hasText: '外观保存失败' })).toBeVisible();
+    await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
+    expect(await fs.readFile(path.join(profile, 'appearance.json'), 'utf8')).toBe(beforeFailure);
+    await page.getByRole('button', { name: 'Dismiss' }).click();
+  } finally { await fs.rmdir(blocked); }
   await verifyBackgroundAndSharedStyle(page, 'desktop');
   for (const [name, preset] of [['鸢尾紫', 'default'], ['石墨灰', 'gray'], ['雾霭蓝', 'blue'], ['薄荷绿', 'mint'], ['暖杏橙', 'apricot'], ['蔷薇粉', 'rose']]) {
     await page.locator('#appearance-palette').getByRole('button', { name: name, exact: true }).click();

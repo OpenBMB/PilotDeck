@@ -1,3 +1,4 @@
+import { readLayoutItem, saveLayoutItem } from '../../../lib/desktopLayout';
 import { useSyncExternalStore } from 'react';
 
 const keys = {
@@ -26,7 +27,7 @@ function subscribe(update: () => void) {
 
 function read(key: keyof Settings) {
   try {
-    return localStorage.getItem(keys[key]);
+    return readLayoutItem(keys[key]);
   } catch {
     return null;
   }
@@ -54,9 +55,9 @@ export function useCodeEditorSettings() {
   };
 }
 
-export function saveCodeEditorSetting<K extends keyof Settings>(key: K, value: Settings[K]) {
+export async function saveCodeEditorSetting<K extends keyof Settings>(key: K, value: Settings[K]) {
   try {
-    localStorage.setItem(keys[key], String(value));
+    await saveLayoutItem(keys[key], String(value));
     window.dispatchEvent(new Event(changed));
     return true;
   } catch {

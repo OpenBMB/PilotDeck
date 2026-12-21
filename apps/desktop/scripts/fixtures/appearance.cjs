@@ -35,6 +35,8 @@ function publishWindowState() {
 }
 nativeTheme.on('updated', publishWindowState);
 ipcMain.on('pilotdeck:get-runtime-status', event => { event.returnValue = { phase: 'ready', progress: 100, completed: true }; });
+ipcMain.handle('pilotdeck:get-layout', () => ({}));
+ipcMain.handle('pilotdeck:set-layout', () => {});
 ipcMain.on('pilotdeck:get-appearance', e => { e.returnValue = read(); });
 ipcMain.on('pilotdeck:get-window-state', e => { e.returnValue = windowState(); });
 ipcMain.handle('pilotdeck:set-appearance', (_e, value) => {

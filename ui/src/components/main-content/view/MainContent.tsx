@@ -1,3 +1,4 @@
+import { readLayoutItem, savePanelPreference } from "../../../lib/desktopLayout";
 import { createFrameBatcher } from '../../../utils/frameBatcher';
 import React, {
   Suspense,
@@ -95,7 +96,7 @@ type FilesDockEdge = "top" | "right" | "bottom" | "left";
 
 function readStoredFilesPanelLayout(): FilesPanelLayout {
   try {
-    return localStorage.getItem(FILES_PANEL_LAYOUT_STORAGE_KEY) === "horizontal"
+    return readLayoutItem(FILES_PANEL_LAYOUT_STORAGE_KEY) === "horizontal"
       ? "horizontal"
       : "vertical";
   } catch {
@@ -105,7 +106,7 @@ function readStoredFilesPanelLayout(): FilesPanelLayout {
 
 function readStoredFilesPanelOrder(): FilesPanelOrder {
   try {
-    return localStorage.getItem(FILES_PANEL_ORDER_STORAGE_KEY) ===
+    return readLayoutItem(FILES_PANEL_ORDER_STORAGE_KEY) ===
       "assistant-first"
       ? "assistant-first"
       : "explorer-first";
@@ -173,13 +174,22 @@ const DASHBOARD_PANEL_META: Record<
   "always-on": { labelKey: "tabs.alwaysOn", icon: Radio },
 };
 
+function useLayoutPreference(key: string, value: string, resizing = false) {
+  const previous = useRef(value);
+  useEffect(() => {
+    if (resizing || previous.current === value) return;
+    previous.current = value;
+    savePanelPreference(key, value);
+  }, [key, value, resizing]);
+}
+
 function readStoredFilesAssistantWidth(): number {
   try {
-    const stored = Number(localStorage.getItem(FILES_ASSISTANT_STORAGE_KEY));
+    const stored = Number(readLayoutItem(FILES_ASSISTANT_STORAGE_KEY));
     return Number.isFinite(stored) && stored > 0
       ? Math.min(
           Math.max(stored, FILES_ASSISTANT_MIN_WIDTH),
-          FILES_ASSISTANT_MAX_WIDTH,
+          FILES_ASSISTANT_HORIZONTAL_MAX_WIDTH,
         )
       : FILES_ASSISTANT_DEFAULT_WIDTH;
   } catch {
@@ -189,7 +199,7 @@ function readStoredFilesAssistantWidth(): number {
 
 function readStoredToolPanelWidth(): number {
   try {
-    const stored = Number(localStorage.getItem(TOOL_PANEL_STORAGE_KEY));
+    const stored = Number(readLayoutItem(TOOL_PANEL_STORAGE_KEY));
     return Number.isFinite(stored) && stored > 0
       ? stored
       : TOOL_PANEL_DEFAULT_WIDTH;
@@ -770,7 +780,7 @@ function SplitBody(props: SplitBodyProps) {
   const filesSplitContainerRef = useRef<HTMLDivElement | null>(null);
   const filesSidePanelRef = useRef<HTMLDivElement | null>(null);
   const dockDragSourceRef = useRef<FilesDockPanel | null>(null);
-  const [filesAssistantWidth, setFilesAssistantWidth] = useState(
+  const [preferredFilesAssistantWidth, setFilesAssistantWidth] = useState(
     readStoredFilesAssistantWidth,
   );
   const [filesResizeTarget, setFilesResizeTarget] = useState<
@@ -794,7 +804,7 @@ function SplitBody(props: SplitBodyProps) {
   const [workbenchWidth, setWorkbenchWidth] = useState(0);
   const [workbenchHeight, setWorkbenchHeight] = useState(0);
   const [activeDockPanel, setActiveDockPanel] = useState<FilesDockPanel>("assistant");
-  const [toolPanelWidth, setToolPanelWidth] = useState(
+  const [preferredToolPanelWidth, setToolPanelWidth] = useState(
     readStoredToolPanelWidth,
   );
   const [toolPanelResizing, setToolPanelResizing] = useState(false);
@@ -844,48 +854,16 @@ function SplitBody(props: SplitBodyProps) {
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    setToolPanelWidth((width) =>
-      Math.min(Math.max(width, TOOL_PANEL_MIN_WIDTH), toolPanelMaxWidth),
-    );
-  }, [toolPanelMaxWidth]);
-
-  useEffect(() => {
-    if (toolPanelResizing) return;
-    try {
-      localStorage.setItem(
-        TOOL_PANEL_STORAGE_KEY,
-        String(Math.round(toolPanelWidth)),
-      );
-    } catch {
-      // The panel remains usable when localStorage is unavailable.
-    }
-  }, [toolPanelWidth, toolPanelResizing]);
+  // Constrain only the rendered widths. A smaller screen must not replace the user's preference.
+  const toolPanelWidth = Math.min(Math.max(preferredToolPanelWidth, TOOL_PANEL_MIN_WIDTH), toolPanelMaxWidth);
+  useLayoutPreference(TOOL_PANEL_STORAGE_KEY, String(Math.round(preferredToolPanelWidth)), toolPanelResizing);
+  useLayoutPreference(FILES_ASSISTANT_STORAGE_KEY, String(Math.round(preferredFilesAssistantWidth)), !!filesResizeTarget);
+  useLayoutPreference(FILES_PANEL_LAYOUT_STORAGE_KEY, filesPanelLayout);
+  useLayoutPreference(FILES_PANEL_ORDER_STORAGE_KEY, filesPanelOrder);
 
   useEffect(() => {
     if (!isNarrowWorkbench) setAssistantOverlayOpen(false);
   }, [isNarrowWorkbench]);
-
-  useEffect(() => {
-    if (filesResizeTarget) return;
-    try {
-      localStorage.setItem(
-        FILES_ASSISTANT_STORAGE_KEY,
-        String(Math.round(filesAssistantWidth)),
-      );
-    } catch {
-      // Resizing remains available when persistent storage is unavailable.
-    }
-  }, [filesAssistantWidth, filesResizeTarget]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(FILES_PANEL_LAYOUT_STORAGE_KEY, filesPanelLayout);
-      localStorage.setItem(FILES_PANEL_ORDER_STORAGE_KEY, filesPanelOrder);
-    } catch {
-      // Layout remains usable when persistent storage is unavailable.
-    }
-  }, [filesPanelLayout, filesPanelOrder]);
 
   const dockedHorizontally =
     filesPanelLayout === "horizontal" &&
@@ -914,15 +892,13 @@ function SplitBody(props: SplitBodyProps) {
   const handleFilesAssistantResizeBy = useCallback(
     (delta: number) => {
       setFilesAssistantWidth((width) =>
-        clampFilesAssistantWidth(width + delta),
+        clampFilesAssistantWidth(clampFilesAssistantWidth(width) + delta),
       );
     },
     [clampFilesAssistantWidth],
   );
 
-  useEffect(() => {
-    setFilesAssistantWidth((width) => clampFilesAssistantWidth(width));
-  }, [clampFilesAssistantWidth]);
+  const filesAssistantWidth = clampFilesAssistantWidth(preferredFilesAssistantWidth);
 
   const handleFilesResizeStart = useCallback(
     (target: "assistant", event: React.MouseEvent<HTMLDivElement>) => {
@@ -1062,7 +1038,7 @@ function SplitBody(props: SplitBodyProps) {
 
   const handleToolPanelResizeBy = useCallback(
     (delta: number) => {
-      setToolPanelWidth((width) => clampToolPanelWidth(width + delta));
+      setToolPanelWidth((width) => clampToolPanelWidth(clampToolPanelWidth(width) + delta));
     },
     [clampToolPanelWidth],
   );
