@@ -5,6 +5,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { isRendererEditingShortcut, windowChromeOptions, windowPalette, WINDOWS_CAPTION_HEIGHT } = require('../../dist/windowChrome');
 const { buildApplicationMenu } = require('../../dist/applicationMenu');
+const { saveAppearancePatch } = require('../../dist/appearanceStorage');
+const { normalizeLayout } = require('../../dist/layoutPreferences');
 const { WindowsCaptionMenu } = require('../../dist/windowsCaptionMenu');
 const { normalizeMenuState, emptyMenuState, commandEnabled } = require('../../dist/desktopCommands');
 const { desktopAboutInfo, presentDesktopAbout } = require('../../dist/desktopAbout');
@@ -16,6 +18,7 @@ let window;
 let loaded = false;
 let state = { ...emptyMenuState };
 let appearance = { language: 'en', themeMode: 'dark' };
+let layout = {};
 let checks = 0;
 let menuRequests = [];
 const openedDirectories = [];
@@ -52,7 +55,14 @@ function publish() {
 }
 ipcMain.on('pilotdeck:get-appearance', e => { e.returnValue = appearance; });
 ipcMain.on('pilotdeck:get-window-state', e => { e.returnValue = { fullscreen: window.isFullScreen(), dark: nativeTheme.shouldUseDarkColors, palette: windowPalette(nativeTheme.shouldUseDarkColors, process.platform, appearance.lightAppearance) }; });
-ipcMain.handle('pilotdeck:set-appearance', (_e, value) => { appearance = value; nativeTheme.themeSource = value.themeMode; publish(); refresh(); });
+ipcMain.handle('pilotdeck:get-layout', () => layout);
+ipcMain.handle('pilotdeck:set-layout', (_e, patch) => { Object.assign(layout, normalizeLayout(patch)); });
+ipcMain.handle('pilotdeck:set-appearance', (_e, value) => {
+  appearance = saveAppearancePatch(profile, appearance, value, app.getLocale());
+  nativeTheme.themeSource = appearance.themeMode;
+  publish();
+  refresh();
+});
 ipcMain.handle('pilotdeck:menu-state', (_e, value) => {
   const next = normalizeMenuState(value);
   // Match production: unchanged renderer state must not rebuild native menus.
