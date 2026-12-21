@@ -2,6 +2,7 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { basename, dirname } from "node:path";
 
 function sha256(file) {
   return createHash("sha256").update(readFileSync(file)).digest("hex");
@@ -108,6 +109,17 @@ export function verifyInstall({ before, after, evaluated, allowedScope = [], exp
   for (const err of validateFrontmatter(newDoc.frontmatter)) {
     result.ok = false;
     result.errors.push(err);
+  }
+  const parentDir = basename(dirname(after));
+  if (/^v\d+$/i.test(parentDir)) {
+    result.ok = false;
+    result.errors.push(`installed SKILL.md must be at skills/<slug>/SKILL.md, not nested inside version directory ${parentDir}/: ${after}`);
+  } else if (/[/\\]skills[/\\]/i.test(after)) {
+    const nameMatch = newDoc.frontmatter.match(/^name:\s*(\S+)\s*$/m);
+    if (nameMatch && nameMatch[1] !== parentDir) {
+      result.ok = false;
+      result.errors.push(`installed directory name (${parentDir}) must match frontmatter name (${nameMatch[1]}): ${after}`);
+    }
   }
   for (const err of validateBodyHygiene(readFileSync(after, "utf8"))) {
     result.ok = false;
