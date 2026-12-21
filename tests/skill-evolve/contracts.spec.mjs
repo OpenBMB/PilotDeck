@@ -53,6 +53,8 @@ test("mock-eval enforces two-phase catalog recall/precision, real-entry replay, 
   assert.match(mockEval, /Negative Exclusion/);
   assert.match(mockEval, /Phase B/);
   assert.match(mockEval, /Natural-First/);
+  assert.match(mockEval, /Mock-Eval Contract Fixtures/i);
+  assert.match(mockEval, /references\//);
   assert.match(mockEval, /Frozen Oracle Integrity/);
   assert.match(mockEval, /Environment Probe/i);
   assert.match(mockEval, /Paired Same-Case Acceptance Gate/);
@@ -88,6 +90,7 @@ test("segment-sessions enforces D7 100% chunk reading, setup folding, and Subtas
   assert.match(extract, /failing_step/);
   assert.match(extract, /Abstraction Floor/i);
   assert.match(extract, /Domain-Mechanism/i);
+  assert.match(extract, /Mock-Eval Contract Fixtures/i);
   assert.match(extract, /De-Pollution ≠ De-Domain/);
 });
 
@@ -138,10 +141,11 @@ test("validate-segments enforces exact D7 turn coverage, zero gaps/overlaps, and
 
 test("draft-evolve enforces prefix-grounded triggers, description completeness, environment-first grounding, EIT/bounded patches, and routing cases", () => {
   const draft = readFileSync(join(root, "subskills", "draft-evolve", "SKILL.md"), "utf8");
-  assert.match(draft, /Prefix-Grounded/i);
-  assert.match(draft, /direct operational entry state/i);
+  assert.match(draft, /Intent-Based Prefix-Grounded/i);
+  assert.match(draft, /question-proposal intents/i);
   assert.match(draft, /Description Completeness/i);
-  assert.match(draft, /De-Pollution ≠ De-Domain/);
+  assert.match(draft, /Portable Body \(No Hardcoded Contract Symbols\)/i);
+  assert.match(draft, /references\//);
   assert.match(draft, /Environment-First Grounding/i);
   assert.match(draft, /Workspace-Relative/i);
   assert.match(draft, /Mandatory Final Edit-and-Verify Step/i);

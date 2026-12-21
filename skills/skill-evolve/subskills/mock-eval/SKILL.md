@@ -42,9 +42,9 @@ Test whether the executing model naturally selects the right skill from a realis
 
 Test end-to-end natural opening, environment-grounded adherence, and non-regression in an isolated sandbox with a **frozen evaluation oracle**.
 
-1. Materialize the minimal `exec-1` fixture into `<work>/sandbox/<slug>/exec-1/` (**≤3 small files, ≤100 total lines, `<1s` local test** containing both a primary fail-before-fix check and protected regression/boundary checks; never write heavy fixture generators) and confirm **fail-before-fix** (pre-fix test exits non-zero).
+1. Materialize the minimal `exec-1` fixture into `<work>/sandbox/<slug>/exec-1/` (**≤3 small files, ≤100 total lines, `<1s` local test**) grounded in the **Mock-Eval Contract Fixtures** recorded in `<work>/evidence/<slug>.md` (concrete API/protocol contracts and regression boundaries live inside this sandbox fixture and its frozen oracle, NOT hardcoded in `SKILL.md`). Include both a primary fail-before-fix contract check (which fails if the student invents undocumented parameters or breaks phase ordering/payload branching) and protected backward-compatibility/regression checks; confirm **fail-before-fix** (pre-fix test exits non-zero).
 2. **Freeze the Oracle**: Save a read-only backup (e.g., `<work>/sandbox/<slug>/<case_id>/.oracle-backup/`) or SHA256 digest of all pre-existing test/evaluation files before any rollout. Never shrink case count or weaken frozen checks if a candidate fails.
-3. Install the candidate `v{k}/SKILL.md` (alongside any existing/sibling project skills) into `<work>/sandbox/<slug>/<case_id>/.pilotdeck/skills/`.
+3. Install the candidate `v{k}/SKILL.md` (and any sibling `v{k}/references/` files, alongside existing/sibling project skills) into `<work>/sandbox/<slug>/<case_id>/.pilotdeck/skills/<slug>/`.
 4. Launch a fresh **write-capable** subagent (never a read-only `explore` subagent) inside `<work>/sandbox/<slug>/<case_id>/` with ONLY the realistic user `Request` from `cases.md`. When evaluating multiple candidates, launch their Phase B subagents **in parallel** in one turn.
    - **CRITICAL**: Do **NOT** tell the subagent to read `<work>/<slug>/v{k}/SKILL.md` or name the skill slug in the prompt.
 5. **Enforce Frozen Oracle Integrity & Paired Gate**:

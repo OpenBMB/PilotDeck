@@ -71,6 +71,12 @@ For each identified stage, produce `<work>/evidence/<slug>.md` (batch multiple f
   - Recovery action: `<correct step that finally succeeded>`
   - Accepted output: `<concrete accepted result>`
 
+## Mock-Eval Contract Fixtures (Evidence-Only — Do NOT Copy Into SKILL.md)
+- Re-read the decisive turn slice (`node "$SESSIONS" read <sessionId> --source auto --turns <start>-<end> --tool-chars 1200`) for every `success: false` / user-correction / defect-fix segment and record here:
+  - **Observed Local API / Protocol / Payload Contracts**: `<exact method signatures, payload field shapes, ordering invariants, and backward-compatible legacy path observed in the raw turns>`
+  - **Forbidden Fabrications / Regression Boundaries**: `<undocumented params/methods that must NOT be invented, and pre-existing checks that must stay green>`
+- **Portability Boundary**: Keep these concrete contract symbols strictly inside `<work>/evidence/<slug>.md` for Step 6 `mock-eval` Phase B fixtures — **NEVER** copy repo-specific contract symbols verbatim into `SKILL.md` (Step 5 must abstract them into portable invariants + workspace-probing steps).
+
 ## De-pollution & Recoverability
 - **Recoverable Input**: `<exact self-contained input snippet or minimal fixture sketch>`
 - **Task Specifics To Mask**:

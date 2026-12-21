@@ -19,7 +19,7 @@ Install ONLY candidates whose `eval-report.md` recorded **`Final Status: PASSED`
 ## 3. Backup, Frontmatter Gate & Byte-for-Byte Verification
 
 1. Before modifying, replacing, merging, or deleting any existing installed skill, create `<work>/backup/<slug>/` and copy the current `SKILL.md` there.
-2. Write the approved `<work>/<slug>/v{k}/SKILL.md` to the resolved target path.
+2. Write the approved `<work>/<slug>/v{k}/SKILL.md` (and copy `<work>/<slug>/v{k}/references/` if present) to the resolved target skill directory.
 3. Run the verification CLI for **every** installed skill (both `NEW` and updated) and record its JSON output (`"ok": true`) in `<work>/install-report.md`:
    ```bash
    node "$VERIFY" [--before <backup>] --after <installed> --evaluated <work>/<slug>/v{k}/SKILL.md
