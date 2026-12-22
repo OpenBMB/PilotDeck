@@ -902,6 +902,7 @@ class ProjectRuntimeRegistry {
 
   constructor(private readonly options: ProjectRuntimeRegistryOptions) {
     this.python = new PythonRuntimeManager({ pilotHome: options.pilotHome, env: options.env,
+      onDiagnostic: message => console.info('[pilotdeck] Bundled Python verification:', message),
       onError: error => console.warn('[pilotdeck] Bundled Python initialization failed:', error instanceof Error ? error.message : String(error)),
     });
     this._extraTools = options.extraTools ? [...options.extraTools] : [];

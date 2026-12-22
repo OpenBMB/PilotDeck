@@ -191,3 +191,70 @@ test('MCP receives only the capability variables and preserves explicit override
   assert.match(pythonRuntimeContext(runtime.status), /requests==2.0/);
   assert.ok(!pythonRuntimeContext(runtime.status).includes('never-publish'));
 });
+
+test('a timed out import retries in the same staging environment before publication', async t => {
+  const f = await fixture(t);
+  const budgets: number[] = [], diagnostics: string[] = [];
+  const firstImport = new AbortController();
+  t.mock.method(AbortSignal, 'timeout', (ms: number) => {
+    budgets.push(ms);
+    return budgets.length === 2 ? firstImport.signal : new AbortController().signal;
+  });
+  const manager: PythonRuntimeManager = new PythonRuntimeManager({
+    pilotHome: f.home, env: f.env, onDiagnostic: line => diagnostics.push(line),
+    run: async (command, args, _env, signal) => {
+      const result = await f.run(command, args);
+      if (signal === firstImport.signal) {
+        firstImport.abort();
+        signal.throwIfAborted();
+      }
+      if (args.at(-1)?.includes('importlib.import_module')) {
+        assert.equal((await manager.inspect()).state, 'initializing');
+        assert.equal((await manager.resolve(true, { wait: false })).status.state, 'initializing');
+        await assert.rejects(readFile(join(dirname(dirname(command)), '.pilotdeck-ready')), { code: 'ENOENT' });
+      }
+      return result;
+    },
+  });
+  const [ready, joined] = await Promise.all([manager.resolve(), manager.resolve()]);
+  assert.equal(ready, joined);
+  assert.equal(ready.status.state, 'ready');
+  assert.deepEqual(budgets, [60_000, process.platform === 'win32' ? 180_000 : 60_000, 60_000, 60_000]);
+  assert.equal(f.calls[1].command, f.calls[2].command);
+  assert.equal(f.calls[3].command, ready.status.executable);
+  assert.deepEqual(diagnostics.map(line => {
+    const { phase, attempt, timedOut, retry } = JSON.parse(line);
+    return [phase, attempt, !!timedOut, !!retry];
+  }), [['create', 1, false, false], ['imports', 1, true, true], ['imports', 2, false, false], ['identity', 1, false, false]]);
+});
+
+test('timeouts are bounded and ordinary process failures never trigger an import retry', async t => {
+  for (const failure of ['create', 'imports', 'identity', 'dll', 'signal']) await t.test(failure, async t => {
+    const f = await fixture(t);
+    const logs: string[] = [];
+    let deadline: AbortController, attempts = 0;
+    t.mock.method(AbortSignal, 'timeout', () => (deadline = new AbortController()).signal);
+    const manager = new PythonRuntimeManager({
+      pilotHome: f.home, env: f.env, onDiagnostic: line => logs.push(line),
+      onError: error => logs.push((error as Error).message),
+      run: async (command, args, _env, signal) => {
+        const phase = args.includes('venv') ? 'create' : args.at(-1)?.includes('importlib.import_module') ? 'imports' : 'identity';
+        if (phase !== (['dll', 'signal'].includes(failure) ? 'imports' : failure)) return f.run(command, args);
+        attempts++;
+        if (failure === 'dll') throw Object.assign(new Error(command), { code: 1, stderr: 'ImportError: DLL load failed never-publish' });
+        if (failure === 'signal') throw Object.assign(new Error(command), { signal: 'SIGTERM', killed: true });
+        deadline.abort();
+        signal.throwIfAborted();
+        throw new Error('Expected an aborted signal');
+      },
+    });
+    assert.equal((await manager.resolve()).status.state, 'unavailable');
+    assert.equal(attempts, failure === 'imports' ? 2 : 1);
+    const last = JSON.parse(logs.at(-1)!);
+    assert.equal(last.retry, false);
+    assert.equal(last.timedOut, !['dll', 'signal'].includes(failure));
+    if (failure === 'dll') assert.equal(last.category, 'DLL load failed');
+    if (failure === 'signal') assert.equal(last.signal, 'SIGTERM');
+    assert.doesNotMatch(logs.join(''), /never-publish|pilotdeck-python-/);
+  });
+});

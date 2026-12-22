@@ -6,7 +6,7 @@
     "toggleHint": "默认开启。切换对后续轮次生效，正在运行的任务继续使用原环境。后续安装的包保存在用户目录中。",
     "checking": "正在检查执行主机的 Python 环境…",
     "available": "已安装内置 Python。任务需要时自动准备环境，也可手动检查。",
-    "initializing": "正在准备 Python 环境，可稍后重新检查结果。",
+    "initializing": "正在准备 Python 环境，完成后会自动更新状态。",
     "statusTimedOut": "环境检查耗时过长，可重新检查；正在进行的初始化仍可在后台完成。",
     "ready": "执行主机上的环境已就绪",
     "disabled": "后续轮次已停用内置 Python",

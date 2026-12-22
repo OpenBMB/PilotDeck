@@ -34,6 +34,21 @@ it('returns Python capability from the executing Gateway and handles disconnecte
   expect((await requestStatus('/api/config/python-runtime')).status).toBe(503);
 });
 
+it('returns 202 for an opted-in slow Python check and allows read-only follow-up', async () => {
+  const pending = { enabled: true, state: 'initializing' };
+  const ready = { enabled: true, state: 'ready' };
+  let finish;
+  const check = new Promise(resolve => { finish = resolve; });
+  const pythonStatus = vi.fn().mockReturnValueOnce(check).mockResolvedValueOnce(pending).mockResolvedValue(ready);
+  const { requestStatus } = await createConfigApp({ pythonStatus });
+  try {
+    const result = await requestStatus('/api/config/python-runtime/check', { method: 'POST', headers: { Prefer: 'respond-async' } });
+    expect(result).toEqual({ status: 202, body: pending });
+  } finally { finish(ready); }
+  expect((await requestStatus('/api/config/python-runtime')).body).toEqual(ready);
+  expect(pythonStatus.mock.calls).toEqual([[], [{ initialize: false }], [{ initialize: false }]]);
+});
+
 it('performs a full Python check only on explicit POST and reports Gateway Git', async () => {
   const pythonStatus = vi.fn().mockResolvedValue({ enabled: true, state: 'ready' });
   const git = { state: 'ready', source: 'bundled', executable: '/host/git', version: '2.51.2' };
