@@ -1,5 +1,6 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, screen } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
+import { renderReview as render } from './reviewTestUtils';
 import CheckpointDiffViewer, { numberedDiffLines, type CheckpointDiff } from './CheckpointDiffViewer';
 
 afterEach(cleanup);
