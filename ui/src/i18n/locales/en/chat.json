@@ -177,6 +177,23 @@
     "running": "Wait for this turn to finish or stop it before restoring history.",
     "failed": "Request failed. Try again.",
     "selectProject": "Select a project conversation.",
+    "errors": {
+      "filesChanged": "Files changed after review. Refresh before staging.",
+      "indexChanged": "The staging area changed. Refresh and review it before committing.",
+      "checkIndex": "Refresh and review the staging area before committing.",
+      "gitBusy": "The repository is being modified. Stop active turns and background tasks before operating Git.",
+      "noRemote": "Configure a remote repository before pushing.",
+      "remoteUrl": "Enter a valid remote URL.",
+      "remoteProtocol": "Use an HTTPS or SSH remote URL.",
+      "expired": "Restore preview expired. Review the current files again.",
+      "branchChanged": "The project branch changed after the preview. Review it again.",
+      "conversationChanged": "The conversation changed after the preview. Review the restore again.",
+      "busy": "The conversation is busy.",
+      "running": "The conversation is running. Stop this turn before restoring its history.",
+      "previousBranch": "This turn is not on the active conversation branch.",
+      "fileChanged": "{{path}} changed after the preview. Review it again.",
+      "duringRestore": "{{path}} changed during restore."
+    },
     "activity": {
       "editing": "Modifying project files",
       "writing": "Writing project files",

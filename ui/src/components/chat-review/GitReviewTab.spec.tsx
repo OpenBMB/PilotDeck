@@ -297,3 +297,27 @@ it('translates Git controls and completed actions without changing the file path
   expect(screen.getByText('操作完成。')).toBeTruthy();
   expect(group.getByLabelText('选择未暂存文件 变更.txt')).toBeTruthy();
 });
+
+it('identifies add/add and modify/delete conflicts in both languages', async () => {
+  renderRepository(['AA', 'UD'].map(code => gitEntry(code + '.txt', {
+    conflicted: true, unstaged: false, indexStatus: code[0], worktreeStatus: code[1],
+  })));
+  const group = within(await screen.findByRole('group', { name: '待解决冲突' }));
+  expect(group.getAllByTitle('冲突')).toHaveLength(2);
+  await act(async () => { await reviewI18n.changeLanguage('en'); });
+  expect(group.getAllByTitle('Conflict')).toHaveLength(2);
+});
+
+it('translates a staging conflict when switching languages without repeating the operation', async () => {
+  renderRepository([gitEntry('report.txt')]);
+  const stage = await screen.findByRole('button', { name: '暂存全部' });
+  const original = mocks.fetch.getMockImplementation()!;
+  const error = 'Files changed after review. Refresh before staging.';
+  mocks.fetch.mockImplementation((url, options) => url === '/api/git/operation'
+    ? Promise.resolve(Response.json({ error }, { status: 409 })) : original(url, options));
+  fireEvent.click(stage);
+  expect((await screen.findByRole('alert')).textContent).toBe('文件在审阅后发生了变化，请刷新后再暂存。');
+  await act(async () => { await reviewI18n.changeLanguage('en'); });
+  expect(screen.getByRole('alert').textContent).toBe(error);
+  expect(operations()).toHaveLength(1);
+});

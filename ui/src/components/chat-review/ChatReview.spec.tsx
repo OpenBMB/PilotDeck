@@ -360,3 +360,18 @@ it('localizes the timeline, diff and Gateway activity without changing a recorde
   const day = new Date(checkpoint.createdAt).toLocaleDateString('en', { year: 'numeric', month: 'long', day: 'numeric' });
   expect(within(timeline).getByRole('heading', { name: day })).toBeTruthy();
 });
+
+it('localizes an expired restore preview without rewriting the changed path', async () => {
+  setup();
+  const card = await screen.findByTestId('turn-changes-card');
+  const original = mocks.fetch.getMockImplementation()!;
+  const error = 'docs/报告.md changed after the preview. Review it again.';
+  mocks.fetch.mockImplementation((url, options) => options?.body && JSON.parse(options.body).action === 'restore'
+    ? Promise.resolve(Response.json({ error }, { status: 409 })) : original(url, options));
+  fireEvent.click(within(card).getByText('撤销'));
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.click(dialog.getByText('确认恢复 1 个文件'));
+  expect((await dialog.findByRole('alert')).textContent).toBe('docs/报告.md 在预览后发生了变化，请重新预览。');
+  await act(async () => { await reviewI18n.changeLanguage('en'); });
+  expect(dialog.getByRole('alert').textContent).toBe(error);
+});

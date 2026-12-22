@@ -50,7 +50,7 @@ export default function GitFileGroup({ label, files, side, isSelected, blocked, 
     </div>
     {expanded && <div id={listId}>{files.map(file => {
       const slash = file.path.lastIndexOf('/'), name = file.path.slice(slash + 1), directory = slash >= 0 ? file.path.slice(0, slash) : '';
-      const code = file.untracked ? '?' : side === 'staged' ? file.indexStatus : file.worktreeStatus;
+      const code = file.conflicted ? 'U' : file.untracked ? '?' : side === 'staged' ? file.indexStatus : file.worktreeStatus;
       const checked = isSelected(file.path);
       return <div key={file.path} className={`group flex h-8 items-center gap-2 px-2 hover:bg-neutral-50 dark:hover:bg-neutral-900 ${checked ? 'bg-[var(--pd-accent-soft,#f5f3ff)]' : ''}`}>
         <input type="checkbox" aria-label={t('git.select', { label, path: file.path })} checked={checked}
@@ -64,7 +64,7 @@ export default function GitFileGroup({ label, files, side, isSelected, blocked, 
         <button type="button" aria-label={`${side === 'staged' ? t('git.unstage') : t('git.stage')} ${file.path}`} title={side === 'staged' ? t('git.unstage') : t('git.stage')}
           className={`${iconButton} opacity-60 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100`}
           disabled={blocked} onClick={() => onAction([file])}><ActionIcon aria-hidden="true" className="h-3.5 w-3.5" /></button>
-        <span title={code === '?' ? t('git.untracked') : code === 'A' ? t('added') : code === 'D' ? t('deleted') : code === 'R' ? t('git.renamed') : file.conflicted ? t('git.conflict') : t('modified')}
+        <span title={file.conflicted ? t('git.conflict') : code === '?' ? t('git.untracked') : code === 'A' ? t('added') : code === 'D' ? t('deleted') : code === 'R' ? t('git.renamed') : t('modified')}
           className={`w-3 shrink-0 text-center font-mono text-[11px] font-medium ${statusColor(code)}`}>{code}</span>
       </div>;
     })}</div>}

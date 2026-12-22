@@ -72,9 +72,11 @@ export default function CheckpointDiffViewer({ diff, versionLabel }: { diff: Che
   </div>;
 }
 
+const DIFF_PAGE_SIZE = 1000;
+
 function SingleCheckpointDiff({ diff, versionLabel }: { diff: CheckpointDiff; versionLabel?: string }) {
   const { t } = useTranslation('chat', { keyPrefix: 'review' });
-  const [wrap, setWrap] = useState(false), [limit, setLimit] = useState(1000);
+  const [wrap, setWrap] = useState(false), [limit, setLimit] = useState(DIFF_PAGE_SIZE);
   const lines = useMemo(() => numberedDiffLines(diff), [diff]);
   const oldLines = useMemo(() => highlightedLines(diff.oldContent, diff.path), [diff.oldContent, diff.path]);
   const newLines = useMemo(() => highlightedLines(diff.newContent, diff.path), [diff.newContent, diff.path]);
@@ -96,7 +98,7 @@ function SingleCheckpointDiff({ diff, versionLabel }: { diff: CheckpointDiff; ve
             </div>
           </div>;
         })}
-        {lines.length > limit && <button type="button" onClick={() => setLimit(value => value + 1000)} className="sticky left-0 m-3 rounded-md border border-neutral-200 px-3 py-1.5 font-sans text-xs text-neutral-500 dark:border-neutral-700">{t('diff.more', { count: lines.length - limit })}</button>}
+        {lines.length > limit && <button type="button" onClick={() => setLimit(value => value + DIFF_PAGE_SIZE)} className="sticky left-0 m-3 rounded-md border border-neutral-200 px-3 py-1.5 font-sans text-xs text-neutral-500 dark:border-neutral-700">{t('diff.more', { count: Math.min(DIFF_PAGE_SIZE, lines.length - limit) })}</button>}
       </div>}
     </div>
   </div>;

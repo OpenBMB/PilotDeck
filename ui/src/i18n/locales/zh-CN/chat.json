@@ -30,7 +30,7 @@
       "warning": "对话将回到目标轮次之前；冲突文件继续保留，Agent 会收到文件恢复说明。"
     },
     "diff": {
-      "more": "继续显示剩余 {{count}} 行",
+      "more": "再显示 {{count}} 行",
       "position": "操作 {{index}} / {{total}}",
       "beforeAfter": "修改前 / 修改后",
       "uncertain": "这些变化由目录比较发现，无法确认全部归属，仅供查看，不能自动撤销。",
@@ -170,6 +170,23 @@
     "running": "当前会话运行中，结束或停止后可恢复其历史。",
     "failed": "请求失败，请重试。",
     "selectProject": "请选择一个项目对话。",
+    "errors": {
+      "filesChanged": "文件在审阅后发生了变化，请刷新后再暂存。",
+      "indexChanged": "暂存区已发生变化，请刷新并重新审阅后再提交。",
+      "checkIndex": "请刷新并审阅暂存区后再提交。",
+      "gitBusy": "仓库正在修改中，请先停止当前轮次和后台任务，再执行 Git 操作。",
+      "noRemote": "请先配置远程仓库再推送。",
+      "remoteUrl": "请输入有效的远程仓库地址。",
+      "remoteProtocol": "请使用 HTTPS 或 SSH 远程仓库地址。",
+      "expired": "恢复预览已过期，请重新预览当前文件。",
+      "branchChanged": "项目分支在预览后发生了变化，请重新预览。",
+      "conversationChanged": "对话在预览后发生了变化，请重新预览恢复操作。",
+      "busy": "对话正在处理中。",
+      "running": "对话正在进行中，请先停止本轮再恢复历史记录。",
+      "previousBranch": "此轮不在当前对话分支上。",
+      "fileChanged": "{{path}} 在预览后发生了变化，请重新预览。",
+      "duringRestore": "{{path}} 在恢复过程中发生了变化。"
+    },
     "activity": {
       "editing": "正在修改项目文件",
       "writing": "正在写入项目文件",
