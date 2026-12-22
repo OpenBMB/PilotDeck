@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Project, ProjectSession } from '../../types/app';
+import { renderReview as render } from './reviewTestUtils';
 import { ChatReviewProvider } from './ChatReviewContext';
 import ChatReviewSidePanel from './ChatReviewSidePanel';
 

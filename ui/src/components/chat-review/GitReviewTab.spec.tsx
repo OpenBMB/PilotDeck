@@ -1,6 +1,7 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Project, ProjectSession } from '../../types/app';
+import { renderReview as render, reviewI18n } from './reviewTestUtils';
 import { ChatReviewProvider, type GitEntry } from './ChatReviewContext';
 import ChatReviewSidePanel from './ChatReviewSidePanel';
 
@@ -255,10 +256,10 @@ it('keeps slow remote details in flight across status refreshes without delaying
   expect(remote).toHaveBeenCalledTimes(1);
   expect(screen.getByRole('option', { name: 'topic' })).toBeTruthy();
   await act(async () => finish(Response.json({ hasRemote: true, remoteName: 'origin' })));
-  expect(screen.getByRole('button', { name: 'Fetch' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '获取远程更新' })).toBeTruthy();
   expect(remote).toHaveBeenCalledTimes(2);
   await act(async () => finish(Response.json({ hasRemote: false })));
-  expect(screen.queryByRole('button', { name: 'Fetch' })).toBeNull();
+  expect(screen.queryByRole('button', { name: '获取远程更新' })).toBeNull();
 });
 
 it('ignores late remote details after switching branches', async () => {
@@ -281,5 +282,42 @@ it('ignores late remote details after switching branches', async () => {
   await act(async () => { fireEvent.click(refresh); });
   await act(async () => finish(Response.json({ hasRemote: false })));
   expect(screen.getByText(/upstream · ↑3/)).toBeTruthy();
-  expect(screen.getByRole('button', { name: 'Fetch' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: '获取远程更新' })).toBeTruthy();
+});
+
+it('translates Git controls and completed actions without changing the file path', async () => {
+  await reviewI18n.changeLanguage('en');
+  renderRepository([untracked('变更.txt')]);
+  const group = within(await screen.findByRole('group', { name: 'Unstaged' }));
+  fireEvent.click(group.getByLabelText('Select 变更.txt in Unstaged'));
+  fireEvent.click(group.getByRole('button', { name: 'Stage selected' }));
+  await screen.findByText('Operation complete.');
+  expect(operations()[0].files).toEqual(['变更.txt']);
+  await act(async () => { await reviewI18n.changeLanguage('zh-CN'); });
+  expect(screen.getByText('操作完成。')).toBeTruthy();
+  expect(group.getByLabelText('选择未暂存文件 变更.txt')).toBeTruthy();
+});
+
+it('identifies add/add and modify/delete conflicts in both languages', async () => {
+  renderRepository(['AA', 'UD'].map(code => gitEntry(code + '.txt', {
+    conflicted: true, unstaged: false, indexStatus: code[0], worktreeStatus: code[1],
+  })));
+  const group = within(await screen.findByRole('group', { name: '待解决冲突' }));
+  expect(group.getAllByTitle('冲突')).toHaveLength(2);
+  await act(async () => { await reviewI18n.changeLanguage('en'); });
+  expect(group.getAllByTitle('Conflict')).toHaveLength(2);
+});
+
+it('translates a staging conflict when switching languages without repeating the operation', async () => {
+  renderRepository([gitEntry('report.txt')]);
+  const stage = await screen.findByRole('button', { name: '暂存全部' });
+  const original = mocks.fetch.getMockImplementation()!;
+  const error = 'Files changed after review. Refresh before staging.';
+  mocks.fetch.mockImplementation((url, options) => url === '/api/git/operation'
+    ? Promise.resolve(Response.json({ error }, { status: 409 })) : original(url, options));
+  fireEvent.click(stage);
+  expect((await screen.findByRole('alert')).textContent).toBe('文件在审阅后发生了变化，请刷新后再暂存。');
+  await act(async () => { await reviewI18n.changeLanguage('en'); });
+  expect(screen.getByRole('alert').textContent).toBe(error);
+  expect(operations()).toHaveLength(1);
 });

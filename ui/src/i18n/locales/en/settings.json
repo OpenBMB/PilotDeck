@@ -6,7 +6,7 @@
     "toggleHint": "Enabled by default. Changes apply to later turns; running tasks keep their current environment. Additional packages are stored in your user profile.",
     "checking": "Checking the execution host’s Python environment…",
     "available": "Bundled Python is installed. Its environment is prepared when a task needs it, or when you check it manually.",
-    "initializing": "The Python environment is being prepared. Check again to see the result.",
+    "initializing": "Preparing the Python environment. This status updates automatically.",
     "statusTimedOut": "The environment check took too long. You can retry; an ongoing setup can finish in the background.",
     "ready": "Ready on the execution host",
     "disabled": "Bundled Python is disabled for new turns",

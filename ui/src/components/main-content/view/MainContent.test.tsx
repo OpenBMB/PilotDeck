@@ -3,6 +3,7 @@ import type { ComponentProps } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, useLocation } from 'react-router-dom';
+import { renderReview } from '../../chat-review/reviewTestUtils';
 import type { AppTab, Project } from '../../../types/app';
 import type CodeEditorBinaryFile from '../../code-editor/view/subcomponents/CodeEditorBinaryFile';
 import { useWorkspaceUpload } from '../../file-tree/hooks/useWorkspaceUpload';
@@ -483,7 +484,7 @@ describe('MainContent file workspace routing', () => {
 
 it.each([true, false])('opens the persisted Git tab in chat review (mobile %s)', async isMobile => {
   const setActiveTab = vi.fn();
-  render(<MainContent {...propsFor('git', setActiveTab)} isMobile={isMobile} />);
+  renderReview(<MainContent {...propsFor('git', setActiveTab)} isMobile={isMobile} />);
   expect(await screen.findByTestId('git-review-tab')).toBeTruthy();
   expect(await screen.findByText('工作区干净')).toBeTruthy();
   expect(setActiveTab).toHaveBeenCalledWith('chat');
