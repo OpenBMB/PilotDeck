@@ -8,7 +8,7 @@ vi.mock('../../shared/SettingsSuccessToast', () => ({ showSettingsSuccess: mocks
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock('../../../project-creation-wizard/components/FolderBrowserModal', () => ({ default: ({ onFolderSelected }: { onFolderSelected: (path: string) => void }) =>
   <button onClick={() => onFolderSelected('/selected/folder')}>select-folder</button> }));
-afterEach(() => { cleanup(); vi.clearAllMocks(); });
+afterEach(() => { cleanup(); vi.clearAllMocks(); delete window.pilotdeckDesktop; });
 const settings = { directory: '', defaultDirectory: '/home/user/PilotDeckGeneral', effectiveDirectory: '/home/user/PilotDeckGeneral' };
 const reply = (data: unknown, ok = true) => ({ ok, json: async () => data });
 
@@ -71,4 +71,23 @@ it('can retry an unavailable initial load without saving an unknown directory', 
   fireEvent.click(screen.getByRole('button', { name: 'generalWorkspace.retry' }));
   await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   expect(mocks.fetch).toHaveBeenCalledTimes(2);
+});
+
+it('starts from the effective desktop directory and keeps the choice unsaved until confirmed', async () => {
+  mocks.fetch.mockResolvedValueOnce(reply(settings));
+  const pickFolder = vi.fn().mockResolvedValueOnce('/work/desktop').mockResolvedValueOnce(null);
+  window.pilotdeckDesktop = { pickFolder } as never;
+  render(<GeneralWorkspaceSection />);
+  const input = screen.getByRole('textbox') as HTMLInputElement;
+  const browse = screen.getByRole('button', { name: 'generalWorkspace.browse' }) as HTMLButtonElement;
+  await waitFor(() => expect(browse.disabled).toBe(false));
+  fireEvent.click(browse);
+  await waitFor(() => expect(input.value).toBe('/work/desktop'));
+  expect(pickFolder).toHaveBeenCalledWith(settings.effectiveDirectory);
+  fireEvent.click(browse);
+  await waitFor(() => expect(browse.disabled).toBe(false));
+  expect(pickFolder).toHaveBeenLastCalledWith('/work/desktop');
+  expect(input.value).toBe('/work/desktop');
+  expect(screen.queryByText('select-folder')).toBeNull();
+  expect(mocks.fetch).toHaveBeenCalledTimes(1);
 });

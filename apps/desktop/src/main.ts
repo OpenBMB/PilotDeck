@@ -22,7 +22,7 @@ import { readDeviceFile, writeDeviceFile } from './deviceStorage';
 import { normalizeLayout } from './layoutPreferences';
 import { prepareWindow } from './windowState';
 import { saveAppearancePatch, appearanceImagePath, writeAppearanceImage } from './appearanceStorage';
-import { createFilePicker } from './filePicker';
+import { createFilePicker, createWorkspaceFolderPicker } from './filePicker';
 import { createSshIdentityPicker } from './sshIdentityPicker';
 import { openDesktopDirectory } from './openDirectory';
 import { ComputerUseController } from './computerUse';
@@ -1367,12 +1367,13 @@ ipcMain.handle('pilotdeck:open-directory', (event, directory: unknown) => {
   requireUpdateSender(event);
   return openDesktopDirectory(directory, folder => shell.openPath(folder));
 });
-ipcMain.handle("pilotdeck:pick-folder", async () => {
-  const owner = BrowserWindow.getFocusedWindow() ?? mainWindow ?? undefined;
-  const result = owner
-    ? await dialog.showOpenDialog(owner, { properties: ["openDirectory", "createDirectory"] })
-    : await dialog.showOpenDialog({ properties: ["openDirectory", "createDirectory"] });
-  return result.canceled ? null : result.filePaths[0] ?? null;
+const pickWorkspaceFolder = createWorkspaceFolderPicker({
+  home: app.getPath('home'),
+  showDialog: (owner, options) => dialog.showOpenDialog(owner, options),
+});
+ipcMain.handle('pilotdeck:pick-folder', (event, initialPath: unknown) => {
+  requireUpdateSender(event);
+  return pickWorkspaceFolder(mainWindow!, initialPath);
 });
 
 const pickFiles = createFilePicker({

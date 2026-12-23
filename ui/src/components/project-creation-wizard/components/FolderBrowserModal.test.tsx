@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { StrictMode } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import FolderBrowserModal from './FolderBrowserModal';
 import type { FolderBrowserSource } from '../types';
@@ -54,6 +54,96 @@ describe('remote folder browsing', () => {
     createFolder: vi.fn(async path => path),
     preview: vi.fn(async path => ({ path, name: 'README.md', size: 12, kind: 'text' as const, content: 'Remote preview content' })),
   });
+  it('creates and selects the canonical SSH directory once without browsing it again', async () => {
+    const source = fixture(), selected = vi.fn(), close = vi.fn();
+    let finish!: (path: string) => void;
+    source.createFolder = vi.fn(() => new Promise<string>(resolve => { finish = resolve; }));
+    render(<FolderBrowserModal isOpen source={source} autoAdvanceOnSelect onClose={close} onFolderSelected={selected} />);
+    await screen.findByRole('button', { name: 'project' });
+    fireEvent.click(screen.getByRole('button', { name: '新建文件夹' }));
+    const field = screen.getByRole('textbox', { name: '新文件夹名称' });
+    const confirm = screen.getByRole('button', { name: '使用此文件夹' }) as HTMLButtonElement;
+    expect(screen.queryByRole('button', { name: '创建' })).toBeNull();
+    expect(confirm.disabled).toBe(true);
+    fireEvent.change(field, { target: { value: '  测试 1  ' } });
+    expect(document.querySelector('[data-current-path]')?.textContent).toBe('/home/test/测试 1');
+    expect(fireEvent.keyDown(field, { key: 'Enter', isComposing: true })).toBe(false);
+    expect(source.createFolder).not.toHaveBeenCalled();
+    fireEvent.click(confirm);
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(confirm);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(close).not.toHaveBeenCalled();
+    expect(source.createFolder).toHaveBeenCalledOnce();
+    expect(source.createFolder).toHaveBeenCalledWith('/home/test/测试 1');
+    expect(selected).not.toHaveBeenCalled();
+    await act(async () => { finish('/srv/测试 1'); });
+    expect(selected).toHaveBeenCalledOnce();
+    expect(selected).toHaveBeenCalledWith('/srv/测试 1', true);
+    expect(source.browse).not.toHaveBeenCalledWith('/srv/测试 1');
+    expect(mocks.createFolderInFilesystem).not.toHaveBeenCalled();
+    expect(JSON.parse(localStorage.getItem('pilotdeck.folder-picker.v1:1:ssh:fixture')!).recent).toEqual(['/srv/测试 1']);
+  });
+
+  it('keeps the name editable on collisions and connection errors, never choosing the parent', async () => {
+    const source = fixture(), selected = vi.fn();
+    source.createFolder = vi.fn().mockResolvedValueOnce(null).mockResolvedValueOnce(null).mockRejectedValueOnce(Error('offline')).mockResolvedValueOnce('/home/test/ok');
+    render(<FolderBrowserModal isOpen source={source} autoAdvanceOnSelect={false} onClose={vi.fn()} onFolderSelected={selected} />);
+    await screen.findByRole('button', { name: 'project' });
+    fireEvent.click(screen.getByRole('button', { name: '新建文件夹' }));
+    const field = screen.getByRole('textbox', { name: '新文件夹名称' }) as HTMLInputElement;
+    const confirm = () => {
+      const button = screen.getByRole('button', { name: '使用此文件夹' });
+      button.focus();
+      fireEvent.click(button);
+    };
+    fireEvent.change(field, { target: { value: 'project' } });
+    confirm();
+    expect((await screen.findByRole('alert')).textContent).toContain('同名');
+    expect(source.createFolder).toHaveBeenCalledWith('/home/test/project');
+    expect(selected).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: 'unlisted' } });
+    confirm();
+    expect((await screen.findByRole('alert')).textContent).toContain('同名');
+    expect(field.value).toBe('unlisted');
+    expect(document.activeElement).toBe(field);
+    fireEvent.change(field, { target: { value: 'ok' } });
+    confirm();
+    expect((await screen.findByRole('alert')).textContent).toBe('创建文件夹失败');
+    expect(field.value).toBe('ok');
+    expect(document.activeElement).toBe(field);
+    expect(selected).not.toHaveBeenCalled();
+    confirm();
+    await waitFor(() => expect(selected).toHaveBeenCalledWith('/home/test/ok', false));
+  });
+
+  it('can reuse a name removed on the server since the last directory listing', async () => {
+    const source = fixture(), selected = vi.fn();
+    render(<FolderBrowserModal isOpen source={source} autoAdvanceOnSelect={false} onClose={vi.fn()} onFolderSelected={selected} />);
+    await screen.findByRole('button', { name: 'project' });
+    fireEvent.click(screen.getByRole('button', { name: '新建文件夹' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '新文件夹名称' }), { target: { value: 'project' } });
+    fireEvent.click(screen.getByRole('button', { name: '使用此文件夹' }));
+    expect(source.createFolder).toHaveBeenCalledWith('/home/test/project');
+    await waitFor(() => expect(selected).toHaveBeenCalledWith('/home/test/project', false));
+  });
+
+  it('discards late SSH creation results when the selected connection changes', async () => {
+    const source = fixture(), selected = vi.fn();
+    let finish!: (path: string) => void;
+    source.createFolder = vi.fn(() => new Promise<string>(resolve => { finish = resolve; }));
+    const picker = (target: FolderBrowserSource) => <FolderBrowserModal isOpen source={target} autoAdvanceOnSelect={false} onClose={vi.fn()} onFolderSelected={selected} />;
+    const { rerender } = render(picker(source));
+    await screen.findByRole('button', { name: 'project' });
+    fireEvent.click(screen.getByRole('button', { name: '新建文件夹' }));
+    fireEvent.change(screen.getByRole('textbox', { name: '新文件夹名称' }), { target: { value: 'late' } });
+    fireEvent.click(screen.getByRole('button', { name: '使用此文件夹' }));
+    rerender(picker({ ...fixture(), key: 'ssh:next' }));
+    await act(async () => { finish('/home/test/late'); });
+    expect(selected).not.toHaveBeenCalled();
+    expect(localStorage.getItem('pilotdeck.folder-picker.v1:1:ssh:fixture')).toBeNull();
+  });
+
   it('loads another remote page without replacing the first or duplicating entries', async () => {
     const source = fixture();
     source.browse = vi.fn(async (path, offset) => {
@@ -321,16 +411,66 @@ describe('folder creation and keyboard interaction', () => {
     const child=await screen.findByRole('region',{name:'/home/Parent'});
     await waitFor(()=>expect(document.activeElement).toBe(child));
   });
-  it('creates a folder inside the displayed directory and opens it', async () => {
+  it('uses the same button to create and select a child, blocking invalid names', async () => {
     mocks.createFolderInFilesystem.mockResolvedValue('/home/New folder');
-    const select=vi.fn();render(<FolderBrowserModal isOpen autoAdvanceOnSelect={false} onClose={vi.fn()} onFolderSelected={select} />);
-    await screen.findByRole('button',{name:'Parent'});
-    fireEvent.click(screen.getByRole('button',{name:'Create new folder'}));
-    fireEvent.change(screen.getByRole('textbox',{name:'New folder name'}),{target:{value:'New folder'}});
-    fireEvent.click(screen.getByRole('button',{name:'Create'}));
-    await screen.findByRole('region',{name:'/home/New folder'});
+    const select = vi.fn();
+    render(<FolderBrowserModal isOpen autoAdvanceOnSelect={false} onClose={vi.fn()} onFolderSelected={select} />);
+    await screen.findByRole('button', { name: 'Parent' });
+    fireEvent.click(screen.getByRole('button', { name: 'Create new folder' }));
+    const input = screen.getByRole('textbox', { name: 'New folder name' });
+    const confirm = screen.getByRole('button', { name: 'Use this folder' }) as HTMLButtonElement;
+    for (const value of ['', '   ', '.', '..', 'a/b', 'a\\b']) {
+      fireEvent.change(input, { target: { value } });
+      expect(confirm.disabled).toBe(true);
+      fireEvent.click(confirm);
+    }
+    expect(select).not.toHaveBeenCalled();
+    expect(mocks.createFolderInFilesystem).not.toHaveBeenCalled();
+    fireEvent.change(input, { target: { value: 'New folder' } });
+    fireEvent.click(confirm);
+    await waitFor(() => expect(select).toHaveBeenCalledWith('/home/New folder', false));
     expect(mocks.createFolderInFilesystem).toHaveBeenCalledWith('/home/New folder');
-    fireEvent.click(screen.getByRole('button',{name:'Use this folder'}));expect(select).toHaveBeenCalledWith('/home/New folder',false);
+  });
+  it('cancels only the draft on Escape or × and clears it on navigation', async () => {
+    const close = vi.fn(), select = vi.fn();
+    render(<FolderBrowserModal isOpen autoAdvanceOnSelect={false} onClose={close} onFolderSelected={select} />);
+    await screen.findByRole('button', { name: 'Parent' });
+    const draft = () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Create new folder' }));
+      const input = screen.getByRole('textbox', { name: 'New folder name' });
+      fireEvent.change(input, { target: { value: 'Draft' } });
+      return input;
+    };
+    const trigger = screen.getByRole('button', { name: 'Create new folder' });
+    fireEvent.keyDown(draft(), { key: 'Escape' });
+    expect(document.activeElement).toBe(trigger);
+    expect(close).not.toHaveBeenCalled();
+    expect(screen.queryByRole('textbox', { name: 'New folder name' })).toBeNull();
+    fireEvent.click(within(draft().closest('form')!).getByRole('button', { name: 'Cancel' }));
+    expect(document.activeElement).toBe(trigger);
+    expect(document.querySelector('[data-current-path]')?.textContent).toBe('/home');
+    draft();
+    fireEvent.click(screen.getByRole('button', { name: 'Parent' }));
+    await screen.findByRole('region', { name: '/home/Parent' });
+    expect(screen.queryByRole('textbox', { name: 'New folder name' })).toBeNull();
+    expect(mocks.createFolderInFilesystem).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Use this folder' }));
+    expect(select).toHaveBeenCalledWith('/home/Parent', false);
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(close).toHaveBeenCalledOnce();
+  });
+  it('still enters the created folder when choosing a file', async () => {
+    mocks.createFolderInFilesystem.mockResolvedValue('/home/New folder');
+    const select = vi.fn();
+    render(<FolderBrowserModal isOpen selectFile autoAdvanceOnSelect={false} onClose={vi.fn()} onFolderSelected={select} />);
+    await screen.findByRole('button', { name: 'Parent' });
+    fireEvent.click(screen.getByRole('button', { name: 'Create new folder' }));
+    fireEvent.change(screen.getByRole('textbox', { name: 'New folder name' }), { target: { value: 'New folder' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    await screen.findByRole('region', { name: '/home/New folder' });
+    expect(mocks.createFolderInFilesystem).toHaveBeenCalledWith('/home/New folder');
+    expect(select).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Use this file' }).hasAttribute('disabled')).toBe(true);
   });
   it('does not allow selecting the synthetic Windows drive root', async () => {
     mocks.browseFilesystemFolders.mockResolvedValue({path:'/',rootsPath:'/',suggestions:[{name:'C:',path:'C:\\',type:'drive'}]});
