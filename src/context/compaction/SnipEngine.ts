@@ -103,7 +103,7 @@ export class SnipEngine {
     this.protectedToolNames = protectedToolNameSet(options.protectedToolNames);
   }
 
-  snip(messages: CanonicalMessage[], options: Pick<SnipEngineOptions, "targetTokens" | "targetTotalTokens"> = {}): SnipResult {
+  snip(messages: CanonicalMessage[], options: Pick<SnipEngineOptions, "targetTokens" | "targetTotalTokens"> & { continueTask?: boolean } = {}): SnipResult {
     if (!this.enabled) {
       return { messages, applied: false, turnsSnipped: 0, danglingToolCallIds: [] };
     }
@@ -177,7 +177,7 @@ export class SnipEngine {
     const dangling = Array.from(toolCallIds).filter((id) => !toolResultIds.has(id));
 
     return {
-      messages: ensureTrailingUserMessage(cleaned),
+      messages: options.continueTask === false ? cleaned : ensureTrailingUserMessage(cleaned),
       applied: true,
       turnsSnipped,
       danglingToolCallIds: dangling,

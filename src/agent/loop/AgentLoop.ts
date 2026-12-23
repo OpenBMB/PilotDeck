@@ -141,6 +141,8 @@ export type AgentLoopInput = {
   onSteerApplied?: (itemId: string) => void;
 };
 
+type CompactCompletion = Extract<AgentEvent, { type: "compact_completed" }>;
+
 export type AgentLoopRunResult = {
   result: AgentTurnResult;
   messages: CanonicalMessage[];
@@ -1898,28 +1900,41 @@ export class AgentLoop {
       throw new AgentRuntimeError("agent_context_recovery_failed", "No conversation history is available to compact.");
     }
     const evaluate = this.createBudgetEvaluator(input, { prepareRequest, maxContextTokens, reservedOutputTokens });
-    const compact = yield* this.awaitCompactionWithEvents(context.tryAutoCompact({
-      manual: true, sessionId, turnId, messages, abortSignal,
-      transcriptPath: this.config.transcriptPath, maxContextTokens, reservedOutputTokens,
-      prepareSummaryRequest: prepareRequest,
-      budgetEvaluator: evaluate,
-    }));
-    abortSignal?.throwIfAborted();
-    if (compact.type !== "compacted" || compact.error || !compact.result?.summaryMessage || compact.result.error) {
-      yield { type: "context_budget", sessionId, turnId, snapshot: compact.snapshot };
-      if (compact.type === "skipped") {
-        throw new AgentRuntimeError("agent_context_recovery_failed", "Compaction would not reduce the current input. The original history has been preserved.");
-      }
-      throw new AgentRuntimeError("agent_context_recovery_failed", compact.error
-        ? describeContextOverflowAfterEmergency(compact.snapshot)
-        : "Manual compaction failed. The original history has been preserved.");
-    }
+    // A generated summary is only a candidate. Keep progress live, but don't
+    // advertise a smaller budget until the replacement is durable.
+    const pending: CompactCompletion[] = [];
+    let compact;
     try {
-      await this.persistCompactSnapshot(input, compact);
+      compact = yield* this.awaitCompactionWithEvents(context.tryAutoCompact({
+        manual: true, sessionId, turnId, messages, abortSignal,
+        transcriptPath: this.config.transcriptPath, maxContextTokens, reservedOutputTokens,
+        prepareSummaryRequest: prepareRequest,
+        budgetEvaluator: evaluate,
+      }), pending);
+      abortSignal?.throwIfAborted();
+      if (compact.type !== "compacted" || compact.error || !compact.result?.summaryMessage || compact.result.error) {
+        yield { type: "context_budget", sessionId, turnId, snapshot: compact.snapshot };
+        if (compact.type === "skipped") {
+          throw new AgentRuntimeError("agent_context_recovery_failed", "Compaction would not reduce the current input. The original history has been preserved.");
+        }
+        throw new AgentRuntimeError("agent_context_recovery_failed", compact.error
+          ? describeContextOverflowAfterEmergency(compact.snapshot)
+          : "Manual compaction failed. The original history has been preserved.");
+      }
+      try {
+        await this.persistCompactSnapshot(input, compact);
+      } catch (error) {
+        if (evaluate) yield { type: "context_budget", sessionId, turnId, snapshot: await evaluate(messages) };
+        throw new AgentRuntimeError("agent_transcript_error", "Cannot save the compacted session.", error);
+      }
     } catch (error) {
-      if (evaluate) yield { type: "context_budget", sessionId, turnId, snapshot: await evaluate(messages) };
-      throw new AgentRuntimeError("agent_transcript_error", "Cannot save the compacted session.", error);
+      for (const event of pending) {
+        yield { ...event, status: "failed", postTokens: undefined,
+          failureReason: abortSignal?.aborted ? "cancelled" : "summary" };
+      }
+      throw error;
     }
+    for (const event of pending) yield { ...event, postTokens: compact.snapshot.tokens };
     this.tokenCalibrationByRoute.clear();
     if (input.onModelContext) {
       try {
@@ -2277,26 +2292,27 @@ export class AgentLoop {
   }
 
   /** Keep compaction progress live while its summary model request is pending. */
-  private async *awaitCompactionWithEvents<T>(operation: Promise<T>): AsyncGenerator<AgentEvent, T, unknown> {
+  private async *awaitCompactionWithEvents<T>(operation: Promise<T>, pending?: CompactCompletion[]): AsyncGenerator<AgentEvent, T, unknown> {
     let settled = false;
     const completion = operation.then(
       value => ({ ok: true as const, value }),
       error => ({ ok: false as const, error }),
     ).finally(() => { settled = true; });
     while (!settled) {
-      yield* this.drainEventBuffer();
+      yield* this.drainEventBuffer(pending);
       await Promise.race([completion, sleep(TOOL_EVENT_PUMP_INTERVAL_MS)]);
     }
-    yield* this.drainEventBuffer();
+    yield* this.drainEventBuffer(pending);
     const result = await completion;
     if (!result.ok) throw result.error;
     return result.value;
   }
 
-  private *drainEventBuffer(): Generator<AgentEvent> {
+  private *drainEventBuffer(pending?: CompactCompletion[]): Generator<AgentEvent> {
     const events = this.dependencies.drainEvents?.() ?? [];
     for (const event of events) {
-      yield event;
+      if (pending && event.type === "compact_completed" && event.status === "success") pending.push(event);
+      else yield event;
     }
   }
 

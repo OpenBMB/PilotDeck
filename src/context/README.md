@@ -6,7 +6,7 @@ Entry points: [index.ts](index.ts), [DefaultContextRuntime.ts](DefaultContextRun
 
 Automatic compaction starts at the configured warning threshold (80% by default) and targets 60% of the effective input window. If the assembled request still uses at least 90%, emergency compaction budgets 5% of the live history for the recent tail, subject to complete groups and required anchors. After a successful summary, last-resort pruning removes old groups by estimated token cost and checks the assembled request again. Failed summaries preserve the original history.
 
-The standalone `/compact` command runs through the session queue without recording a new user prompt. It may retry during automatic cooldown. Only a smaller, sendable checkpoint replaces the active history. Successful `write_file` calls keep their path and a content placeholder in subsequent model requests. Failed or pending writes, original transcript entries and review data remain intact.
+The standalone `/compact` command stays in the session queue and cannot be steered into a running turn. It may retry during automatic cooldown. It adds neither a user prompt nor a continuation instruction. Success is reported only after a smaller, sendable checkpoint has been saved. Successful `write_file` calls keep their path and a content placeholder in subsequent model requests. Failed or pending writes, original transcript entries and review data remain intact.
 
 Context summaries expose category estimates without full prompt payloads. Full diagnostic snapshots require an explicit authenticated request.
 

@@ -221,6 +221,7 @@ export class CompactionEngine {
       protectedToolNames,
       minTailMessages,
       (turnMessages) => this.estimateMessages(turnMessages),
+      emergency,
     );
     const messagesToSummarize = compactPlan.messagesToSummarize;
     const retainedTailExceededBudget = this.estimateMessages(compactPlan.messagesToKeep) > tailTokenBudget;
@@ -698,7 +699,7 @@ function positiveTokenCount(value: number | undefined): number | undefined {
  * Decision §3.1 #9 — exact legacy order:
  *   boundaryMarker → summary → keep → attachments → hookResults
  */
-export function buildPostCompactMessages(result: CompactionResult): CanonicalMessage[] {
+export function buildPostCompactMessages(result: CompactionResult, continueTask = result.trigger !== "manual"): CanonicalMessage[] {
   const out: CanonicalMessage[] = [...(result.stablePrefix ?? []), result.boundaryMarker];
   if (result.summaryMessage) {
     out.push(result.summaryMessage);
@@ -706,7 +707,7 @@ export function buildPostCompactMessages(result: CompactionResult): CanonicalMes
   out.push(...result.messagesToKeep);
   out.push(...result.attachments);
   out.push(...result.hookResults);
-  return ensureTrailingUserMessage(out);
+  return continueTask ? ensureTrailingUserMessage(out) : out;
 }
 
 function splitCheckpointPrefix(messages: CanonicalMessage[]): {
@@ -748,11 +749,12 @@ function planFullCompactionMessages(
   protectedToolNames: Iterable<string>,
   minTailMessages: number,
   estimateTurnTokens: (turnMessages: CanonicalMessage[]) => number,
+  emergency: boolean,
 ): { messagesToSummarize: CanonicalMessage[]; messagesToKeep: CanonicalMessage[] } {
   const turns = splitMessagesIntoCompactionGroups(messages);
   const tailStartTurn = moveTailBoundaryBeforeProtectedRequest(
     turns,
-    findTailStartTurn(turns, tailTokenBudget, minTailMessages, estimateTurnTokens),
+    findTailStartTurn(turns, tailTokenBudget, minTailMessages, estimateTurnTokens, emergency),
     protectedToolNames,
   );
   const prefixTurns = turns.slice(0, tailStartTurn);
@@ -913,12 +915,15 @@ function findTailStartTurn(
   tailTokenBudget: number,
   minTailMessagesInput: number,
   estimateTurnTokens: (turnMessages: CanonicalMessage[]) => number,
+  emergency: boolean,
 ): number {
   if (turns.length === 0) {
     return 0;
   }
 
-  const softBudget = Math.max(1, Math.floor(tailTokenBudget * 1.5));
+  // Only ordinary compaction has slack. Emergency keeps the last whole group
+  // even if it alone exceeds the tail budget, plus the required anchors.
+  const softBudget = emergency ? tailTokenBudget : Math.max(1, Math.floor(tailTokenBudget * 1.5));
   const requestedFloor = Math.max(1, Math.floor(minTailMessagesInput));
   const totalMessages = turns.reduce((sum, turn) => sum + turn.messages.length, 0);
   const minTailMessages = requestedFloor <= 1
@@ -1004,6 +1009,7 @@ export function trimEmergencyHistory(
   messages: CanonicalMessage[],
   tokensToRelease: number,
   estimate: (messages: CanonicalMessage[]) => number,
+  continueTask = true,
 ): CanonicalMessage[] {
   const { stablePrefix, liveMessages } = splitCheckpointPrefix(messages);
   const groups = splitMessagesIntoCompactionGroups(liveMessages);
@@ -1018,9 +1024,8 @@ export function trimEmergencyHistory(
     }
   }
   const paired = stripUnpairedToolCalls(retained, collectToolResultIds(retained));
-  return ensureTrailingUserMessage([
-    ...stablePrefix, ...stripUnpairedToolResults(paired, collectToolCallIds(paired)),
-  ]);
+  const trimmed = [...stablePrefix, ...stripUnpairedToolResults(paired, collectToolCallIds(paired))];
+  return continueTask ? ensureTrailingUserMessage(trimmed) : trimmed;
 }
 
 function truncateTailPreservingToolPairs(

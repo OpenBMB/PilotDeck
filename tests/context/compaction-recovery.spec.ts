@@ -26,7 +26,9 @@ test("emergency tail follows the explicit percentage even with a 60% post target
   assert.ok(emergency.summaryGenerated);
   assert.equal(emergency.targetPostTokens, 36000);
   assert.ok(emergency.messagesToKeep.includes(user));
-  assert.ok(tokens(emergency.messagesToKeep) < tokens(messages) * 0.08);
+  const tail = emergency.messagesToKeep.filter(message => message !== user);
+  assert.ok(tail.length > 0);
+  assert.ok(tokens(tail) <= Math.floor(tokens(messages) * 0.05));
   assert.ok(tokens(normal.messagesToKeep) > tokens(messages) * 0.5);
 });
 
@@ -103,4 +105,25 @@ test("manual compaction leaves original messages and budget intact when the summ
   assert.equal(result.type, "skipped");
   assert.equal(result.snapshot.tokens, tokens(messages));
   assert.deepEqual(messages, original);
+});
+
+test("manual compaction preserves the final answer without adding an automatic continuation", async () => {
+  const { DefaultContextRuntime, AutoCompactionPolicy, SnipEngine } = await import("../../src/context/index.js");
+  const runtime = new DefaultContextRuntime({
+    tokenBudget: budget, maxContextTokens: 100000,
+    autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget: budget }),
+    snipEngine: new SnipEngine(),
+    compactionEngine: new CompactionEngine({
+      provider: "local", model_: "test",
+      model: { async *stream() { yield { type: "text_delta", text: "## Objective\nDone" }; } },
+    }),
+  });
+  const final = reply(500);
+  const messages = [user, ...Array.from({ length: 15 }, () => reply(500)), final];
+  const result = await runtime.tryAutoCompact({
+    manual: true, messages, budgetEvaluator: async candidate => budget.snapshotFromTokens(tokens(candidate) + 15000, 100000),
+  });
+  assert.equal(result.type, "compacted");
+  assert.ok(result.result?.summaryGenerated);
+  assert.equal(result.messages.at(-1), final);
 });

@@ -16,7 +16,6 @@ import { buildCachePlan, stableSerialize } from "./cache/CachePlan.js";
 import { isRealUserRequestMessage } from "./compaction/toolPairIntegrity.js";
 import type { MicroCompactionEngine } from "./compaction/MicroCompactionEngine.js";
 import type { SnipEngine } from "./compaction/SnipEngine.js";
-import { ensureTrailingUserMessage } from "./compaction/toolPairIntegrity.js";
 import type { ContextOverflowRecovery } from "./recovery/ContextOverflowRecovery.js";
 import { NullExtensionResolver, type ExtensionResolver } from "./extension/ExtensionResolver.js";
 import type { InstructionDiscovery, InstructionScope } from "./instructions/InstructionDiscovery.js";
@@ -543,7 +542,7 @@ export class DefaultContextRuntime implements ContextRuntime {
 
     let finalResult: CompactionResult | undefined = summarySucceeded ? result : undefined;
     let postMessages = summarySucceeded
-      ? ensureTrailingUserMessage(buildPostCompactMessages(result))
+      ? buildPostCompactMessages(result, !input.manual)
       : messages;
     // A failed summary leaves the transcript byte-for-byte unchanged. Recount
     // that same request before deciding whether the 90% emergency tier is needed.
@@ -567,6 +566,7 @@ export class DefaultContextRuntime implements ContextRuntime {
         : targetPostTokens;
       const snip = this.snipEngine.snip(postMessages, {
         targetTotalTokens: snipTargetTokens,
+        continueTask: !input.manual,
       });
       postMessages = snip.messages;
       snapshot = await evaluateBudget(postMessages);
@@ -687,6 +687,7 @@ export class DefaultContextRuntime implements ContextRuntime {
   private async runEmergencyCompaction(options: {
     messages: CanonicalMessage[];
     input: {
+      manual?: boolean;
       transcriptPath?: string;
       abortSignal?: AbortSignal;
       prepareSummaryRequest?: (messages: CanonicalMessage[]) => Promise<CanonicalModelRequest>;
@@ -730,11 +731,11 @@ export class DefaultContextRuntime implements ContextRuntime {
         turnId: options.turnId,
       });
       if (emergencyResult.summaryMessage && emergencyResult.error === undefined) {
-        messages = ensureTrailingUserMessage(buildPostCompactMessages({
+        messages = buildPostCompactMessages({
           ...emergencyResult,
           cacheReset: true,
           stablePrefix: [],
-        }));
+        }, !options.input.manual);
         changed = true;
         snapshot = await options.evaluateBudget(messages);
         options.log("emergency_summary", {
@@ -779,7 +780,7 @@ export class DefaultContextRuntime implements ContextRuntime {
     // retry with just the mandatory history if the first cut still overflows.
     for (const release of [before - target, Infinity]) {
       const truncated = trimEmergencyHistory(messages, release,
-        group => this.tokenBudget!.estimateMessagesTokens(projectCompletedWrites(group)));
+        group => this.tokenBudget!.estimateMessagesTokens(projectCompletedWrites(group)), !options.input.manual);
       if (sameMessageSequence(messages, truncated)) break;
       changed = true;
       messages = truncated;

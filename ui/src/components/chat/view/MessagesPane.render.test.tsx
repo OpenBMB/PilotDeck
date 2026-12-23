@@ -49,6 +49,12 @@ afterEach(() => {
 });
 
 describe('getContextStatus', () => {
+  it('flags overflow even when the percentage rounds to 100', () => {
+    const budget = { total: 262_144, effectiveTotal: 229_376 };
+    expect(getContextStatus({ ...budget, used: 229_376 }).percentLabel).toBe('100%');
+    expect(getContextStatus({ ...budget, used: 229_600 }).percentLabel).toBe('100%+');
+  });
+
   it('keeps the visible count and percentage on the same display-token basis', () => {
     const status = getContextStatus({
       displayUsed: 11_928,

@@ -159,6 +159,17 @@ it('queues /compact exactly once in the selected session without executing a gen
   expect(fetchMock.mock.calls.some(([url]) => url === '/api/commands/execute')).toBe(false);
 });
 
+it('does not silently drop a different selected command when /compact is typed', async () => {
+  const { result, rerender, enqueuePreparedInput, addMessage } = setup(true);
+  rerender({ session: { id: 's1' } });
+  act(() => result.current.handleCommandSelect(config, 0, false));
+  act(() => result.current.setInput('/compact'));
+  await act(() => result.current.handleSubmit({ preventDefault: vi.fn() } as never));
+  expect(enqueuePreparedInput).not.toHaveBeenCalled();
+  expect(addMessage).toHaveBeenCalledWith(expect.objectContaining({ content: 'working.compactUsage' }));
+  expect(result.current.selectedCommands).toHaveLength(1);
+});
+
 it('routes the selected compact chip through the same session queue as typed input', async () => {
   const { result, rerender, enqueuePreparedInput } = setup(true);
   rerender({ session: { id: 's1' } });

@@ -573,6 +573,11 @@ describe('activity snapshot ordering', () => {
 });
 
 describe('steer run identity', () => {
+    it('keeps /compact in the queue instead of injecting it as live guidance', () => {
+        expect(getQueuedInputSteerError({ queuePaused: false }, { status: 'queued', command: '/compact' })).toMatch(/compact/);
+        expect(getQueuedInputSteerError({ queuePaused: false }, { status: 'queued', command: 'Explain /compact' })).toBeNull();
+    });
+
     it('rejects stale steer requests after dispatch starts or the queue pauses', () => {
         expect(getQueuedInputSteerError(
             { queuePaused: false },

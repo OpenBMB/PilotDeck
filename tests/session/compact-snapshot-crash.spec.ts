@@ -249,10 +249,12 @@ test("manual /compact uses only the summary model and restores a durable checkpo
   await writer.recordAcceptedInput("session", "old", messages);
   const tokenBudget = new TokenBudgetManager();
   let calls = 0;
+  const buffer: AgentEvent[] = [];
   const context = new DefaultContextRuntime({
     tokenBudget, maxContextTokens: 100000, autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
     compactionEngine: new CompactionEngine({
       provider: "local", model_: "test", tokenBudget,
+      eventEmitter: event => { buffer.push(event); },
       model: { async *stream(request) {
         calls++;
         assert.equal(request.toolChoice, "none");
@@ -266,7 +268,7 @@ test("manual /compact uses only the summary model and restores a durable checkpo
     cwd, provider: "local", model: "test", maxContextTokens: 100000, permissionMode: "default",
     permissionContext: createDefaultPermissionContext({ cwd, canPrompt: false }),
   }, {
-    context, tools: { registry: new ToolRegistry(), scheduler: { async executeAll() { throw Error("Unexpected tool"); } } },
+    context, drainEvents: () => buffer.splice(0), tools: { registry: new ToolRegistry(), scheduler: { async executeAll() { throw Error("Unexpected tool"); } } },
     router: {
       decide: async () => { throw Error("Unexpected ordinary turn"); },
       invalidateSticky: () => ({ orchestrating: false }), observeUsage: () => undefined,
@@ -281,6 +283,17 @@ test("manual /compact uses only the summary model and restores a durable checkpo
   }
   await writer.close();
   assert.equal(calls, 1);
+  const completion = events.find(event => event.type === "compact_completed");
+  assert.equal(completion?.status, "success");
+  assert.equal(completion?.postTokens, events.find(event => event.type === "context_budget")?.snapshot.tokens);
+  const failed: AgentEvent[] = [];
+  await assert.rejects(async () => {
+    for await (const event of loop.run({
+      sessionId: "session", turnId: "save-failed", messages, manualCompact: true,
+      onCompactPersisted: async () => { throw new Error("Disk full"); },
+    })) failed.push(event);
+  }, /Cannot save/);
+  assert.deepEqual(failed.filter(event => event.type === "compact_completed").map(event => event.status), ["failed"]);
   assert.equal(events.find(event => event.type === "turn_completed")?.result.type, "success");
   assert.ok(events.some(event => event.type === "context_budget"));
   const { entries } = await readTranscript(path);

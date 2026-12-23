@@ -118,6 +118,8 @@ export default function QueuedMessagesTray({
         {queuedItems.map((item, index) => {
           const busy = item.status === 'steering' || item.status === 'dispatching';
           const deliveryUncertain = item.status === 'delivery_uncertain';
+          const canSteer = isLoading && !state.paused && !busy && !deliveryUncertain
+            && item.displayText?.trim() !== '/compact';
           return (
             <div
               key={item.id}
@@ -142,10 +144,10 @@ export default function QueuedMessagesTray({
               <button
                 type="button"
                 onClick={() => onSteer(item.id)}
-                disabled={!isLoading || state.paused || busy || deliveryUncertain}
+                disabled={!canSteer}
                 className={cn(
                   'inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[12px] transition',
-                  isLoading && !state.paused && !busy && !deliveryUncertain
+                  canSteer
                     ? 'text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:hover:bg-neutral-800 dark:hover:text-neutral-100'
                     : 'cursor-not-allowed text-neutral-300 dark:text-neutral-700',
                 )}

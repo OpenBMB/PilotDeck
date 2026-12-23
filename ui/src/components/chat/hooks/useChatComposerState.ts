@@ -1200,9 +1200,10 @@ export function useChatComposerState({
       const trimmedInput = currentInput.trim();
       // Manual compaction goes through the serialized session queue, including
       // when selected from the menu before any text has been typed.
-      const manualCompact = submitCommand?.name === '/compact' || /^\/compact(?:\s|$)/.test(trimmedInput);
+      const manualCompact = submitCommands.some(command => command.name === '/compact') || /^\/compact(?:\s|$)/.test(trimmedInput);
       if (manualCompact) {
         if (hasAttachments || hasProjectMentions || hasSelectedSkills || submitCommands.length > 1
+          || (hasSelectedCommands && submitCommands[0]?.name !== '/compact')
           || (trimmedInput && trimmedInput !== '/compact') || !(selectedSession?.id || currentSessionId)) {
           addMessage({ type: 'assistant', content: t('working.compactUsage'), timestamp: Date.now() });
           return;

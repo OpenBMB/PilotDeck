@@ -361,11 +361,11 @@ function formatTokenCount(value: number): string {
   return value.toLocaleString();
 }
 
-function formatContextPercentLabel(percent: number): string {
+function formatContextPercentLabel(percent: number, overBudget: boolean): string {
   if (!Number.isFinite(percent) || percent <= 0) {
     return "0%";
   }
-  if (percent > 100) {
+  if (overBudget) {
     return "100%+";
   }
   return `${percent}%`;
@@ -411,7 +411,7 @@ export function getContextStatus(tokenBudget?: Record<string, unknown> | null): 
     total,
     displayTotal: budgetTotal,
     percent,
-    percentLabel: formatContextPercentLabel(percent),
+    percentLabel: formatContextPercentLabel(percent, used > budgetTotal),
     usedLabel: formatTokenCount(used),
     totalLabel: formatTokenCount(budgetTotal),
     state: snapshotState === "blocking" || snapshotState === "warning" ? snapshotState : "ok",
