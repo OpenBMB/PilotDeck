@@ -24,7 +24,9 @@ export function remoteFolderSource(profile: SshProfile): FolderBrowserSource {
     },
     async createFolder(path) {
       const split = path.lastIndexOf('/');
-      return (await remoteJson<{ path: string }>(await api.post(`${base}/folders`, { parentPath: path.slice(0, split) || '/', name: path.slice(split + 1) }))).path;
+      const response = await api.post(`${base}/folders`, { parentPath: path.slice(0, split) || '/', name: path.slice(split + 1) });
+      if (response.status === 409) return null;
+      return (await remoteJson<{ path: string }>(response)).path;
     },
     async preview(path) { return remoteJson<FolderPreview>(await api.get(`${base}/preview?path=${encodeURIComponent(path)}`)); },
   };

@@ -47,6 +47,12 @@ function FolderPicker({ initialPath, selectFile = false, source, autoAdvanceOnSe
   const [address, setAddress] = useState('');
   const [newFolder, setNewFolder] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState('');
+  const newFolderFormId = useId();
+  const editFolder = (value: string | null) => {
+    setNewFolder(value);
+    setCreateError('');
+  };
   const [selectedFile, setSelectedFile] = useState('');
   const [preview, setPreview] = useState<FolderPreview>();
   const [previewBusy, setPreviewBusy] = useState(false);
@@ -63,8 +69,13 @@ function FolderPicker({ initialPath, selectFile = false, source, autoAdvanceOnSe
   const current = columns[columns.length - 1];
   const currentPath = current?.path || '';
   const titleId = useId();
-  const latest = useRef({ onClose, creating });
-  latest.current = { onClose, creating };
+  const dismiss = () => {
+    if (creating) return;
+    if (newFolder !== null) editFolder(null);
+    else onClose();
+  };
+  const latest = useRef(dismiss);
+  latest.current = dismiss;
   const root = current?.rootsPath || '/';
   const driveView = currentPath === current?.rootsPath || current?.suggestions.some(f => f.type === 'drive');
 
@@ -99,6 +110,7 @@ function FolderPicker({ initialPath, selectFile = false, source, autoAdvanceOnSe
     } finally { if (request === sequence.current) setBusy(false); }
   };
   const navigate = async (path: string, parentColumns?: Column[], historyIndex?: number) => {
+    if (creating) return false;
     const request = ++sequence.current;
     previewSequence.current++; setPreview(undefined); setSelectedFile(''); setPreviewBusy(false); setPreviewError('');
     setBusy(true); setError('');
@@ -116,7 +128,7 @@ function FolderPicker({ initialPath, selectFile = false, source, autoAdvanceOnSe
       // per canonical directory, both for navigation and React's keyed rows.
       const parents = next ?? [];
       const ancestor = parents.findIndex(column => column.path === data.path);
-      setColumns([...(ancestor < 0 ? parents : parents.slice(0, ancestor)), data]); setSearch(''); setEditingPath(false); setAddress(data.path); setNewFolder(null);
+      setColumns([...(ancestor < 0 ? parents : parents.slice(0, ancestor)), data]); setSearch(''); setEditingPath(false); setAddress(data.path); editFolder(null);
       setHistory(previous => historyIndex !== undefined ? { ...previous, index: historyIndex } : previous.paths[previous.index] === data.path ? previous : { paths: [...previous.paths.slice(0, previous.index + 1), data.path], index: previous.index + 1 });
       return true;
     } catch {
@@ -160,7 +172,7 @@ function FolderPicker({ initialPath, selectFile = false, source, autoAdvanceOnSe
     const keydown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault(); event.stopPropagation();
-        if (!latest.current.creating) latest.current.onClose();
+        latest.current();
       }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'l') {
         event.preventDefault(); setEditingPath(true);
@@ -187,21 +199,42 @@ function FolderPicker({ initialPath, selectFile = false, source, autoAdvanceOnSe
     if (breadcrumbs.current) breadcrumbs.current.scrollLeft = breadcrumbs.current.scrollWidth;
   }, [currentPath, editingPath]);
 
-  const choose = () => {
-    if (!currentPath || busy || creating || driveView || error || (selectFile && !selectedFile)) return;
-    persist({ ...preferences, recent: [currentPath, ...preferences.recent.filter(p => p !== currentPath)].slice(0, 8) });
-    onFolderSelected(selectFile ? selectedFile : currentPath, autoAdvanceOnSelect);
+  const name = newFolder?.trim() || '';
+  const validName = !!name && name !== '.' && name !== '..' && !/[\\/\0\r\n]/.test(name);
+  const target = validName ? joinFolderPath(currentPath, name) : '';
+  const creatingForSelection = !selectFile && newFolder !== null;
+  const displayedPath = (creatingForSelection && target) || selectedFile || currentPath;
+  const unavailable = !currentPath || busy || creating || !!driveView || !!error;
+  const canCreate = !unavailable && !!target;
+  const canChoose = !unavailable && (!selectFile || !!selectedFile);
+
+  const choose = (directory: string) => {
+    persist({ ...preferences, recent: [directory, ...preferences.recent.filter(p => p !== directory)].slice(0, 8) });
+    onFolderSelected(selectFile ? selectedFile : directory, autoAdvanceOnSelect);
   };
   const create = async () => {
-    if (!newFolder?.trim() || creating || /[\\/]/.test(newFolder) || ['.', '..'].includes(newFolder.trim())) return;
-    setCreating(true); setError('');
+    if (!canCreate) return;
+    if (current?.suggestions.some(entry => entry.name === name)) {
+      setCreateError(label('alreadyExists'));
+      return;
+    }
+    const request = ++sequence.current;
+    setCreating(true); setCreateError('');
+    let path: string | null;
     try {
-      const target = joinFolderPath(currentPath, newFolder);
-      const path = source ? await source.createFolder(target) : await createFolderInFilesystem(target);
+      path = source ? await source.createFolder(target) : await createFolderInFilesystem(target);
+      if (request !== sequence.current) return;
+      if (!path) {
+        setCreateError(label(path === null ? 'alreadyExists' : 'createFailed'));
+        return;
+      }
       cache.current.clear();
-      await navigate(path);
-    } catch { setError(label('createFailed')); }
-    finally { setCreating(false); }
+      if (selectFile) await navigate(path);
+    } catch {
+      if (request === sequence.current) setCreateError(label('createFailed'));
+      return;
+    } finally { setCreating(false); }
+    if (!selectFile) choose(path);
   };
   const openFile = async (file: FolderSuggestion, columnIndex: number) => {
     if (busy || (!source && !selectFile)) return;
@@ -242,7 +275,7 @@ function FolderPicker({ initialPath, selectFile = false, source, autoAdvanceOnSe
         <label className="folder-picker-search"><Search size={15} /><input ref={searchInput} aria-label={label('search')} placeholder={label('search')} value={search} onChange={e => setSearch(e.target.value)} /></label>
         {toolbarButton(hidden ? 'hideHidden' : 'showHidden', hidden ? <Eye /> : <EyeOff />, () => setHidden(!hidden), false, hidden)}
         {toolbarButton('refresh', <RefreshCw />, () => { cache.current.clear(); void navigate(currentPath); }, busy || !currentPath)}
-        {toolbarButton('createFolder', <FolderPlus />, () => setNewFolder(newFolder === null ? '' : null), !currentPath || !!driveView || busy)}
+        {toolbarButton('createFolder', <FolderPlus />, () => editFolder(newFolder === null ? '' : null), unavailable && newFolder === null)}
       </div>
       <div className="folder-picker-content">
         <aside className="folder-picker-shortcuts">
@@ -256,12 +289,15 @@ function FolderPicker({ initialPath, selectFile = false, source, autoAdvanceOnSe
           {preferences.recent.map(path => shortcut(path, basename(path), <Clock />))}
         </aside>
         <main className="folder-picker-main">
-          {newFolder !== null && <form className="folder-picker-new" onSubmit={e => { e.preventDefault(); void create(); }}>
-            <FolderPlus size={17} /><input aria-label={label('newFolderName')} autoFocus placeholder={label('newFolderName')} value={newFolder} disabled={creating} onChange={e => setNewFolder(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && isImeEnterEvent(e)) e.preventDefault(); if (e.key === 'Escape') { e.stopPropagation(); setNewFolder(null); } }} />
-            <button type="submit" disabled={creating || !newFolder.trim() || /[\\/]/.test(newFolder) || ['.', '..'].includes(newFolder.trim())}>{label('create')}</button>
-            <button type="button" disabled={creating} onClick={() => setNewFolder(null)} aria-label={label('cancel')}><X size={16} /></button>
+          {newFolder !== null && <form id={newFolderFormId} className="folder-picker-new" onSubmit={e => { e.preventDefault(); e.stopPropagation(); void create(); }}>
+            <FolderPlus size={17} />
+            <input aria-label={label('newFolderName')} autoFocus placeholder={label('newFolderName')} value={newFolder}
+              disabled={creating} onChange={e => editFolder(e.target.value)}
+              onKeyDown={e => { if (isImeEnterEvent(e)) e.preventDefault(); }} />
+            {selectFile && <button type="submit" disabled={!canCreate}>{label('create')}</button>}
+            <button type="button" disabled={creating} onClick={() => editFolder(null)} aria-label={label('cancel')}><X size={16} /></button>
           </form>}
-          {error && <p className="folder-picker-error" role="alert">{error}</p>}
+          {(error || createError) && <p className="folder-picker-error" role="alert">{error || createError}</p>}
           <div ref={scroller} className="folder-picker-columns" aria-busy={busy}>
             {columns.map((column, index) => {
               const last = index === columns.length - 1;
@@ -305,10 +341,18 @@ function FolderPicker({ initialPath, selectFile = false, source, autoAdvanceOnSe
         </aside>}
       </div>
       <footer className="folder-picker-footer">
-        <div className="folder-picker-selection"><span>{label('path')}</span><code data-current-path title={selectedFile || currentPath}>{selectedFile || currentPath || '—'}</code>
-          {toolbarButton(preferences.favorites.includes(currentPath) ? 'unfavorite' : 'favorite', <Star fill={preferences.favorites.includes(currentPath) ? 'currentColor' : 'none'} />, () => persist({ ...preferences, favorites: preferences.favorites.includes(currentPath) ? preferences.favorites.filter(p => p !== currentPath) : [...preferences.favorites, currentPath].slice(-12) }), !currentPath || !!driveView)}
+        <div className="folder-picker-selection"><span>{label('path')}</span><code data-current-path title={displayedPath}>{displayedPath || '—'}</code>
+          {toolbarButton(preferences.favorites.includes(currentPath) ? 'unfavorite' : 'favorite', <Star fill={preferences.favorites.includes(currentPath) ? 'currentColor' : 'none'} />, () => persist({ ...preferences, favorites: preferences.favorites.includes(currentPath) ? preferences.favorites.filter(p => p !== currentPath) : [...preferences.favorites, currentPath].slice(-12) }), !currentPath || !!driveView || creatingForSelection)}
         </div>
-        <div className="folder-picker-actions"><button type="button" disabled={creating} onClick={onClose}>{label('cancel')}</button><button className="folder-picker-confirm" type="button" disabled={!currentPath || busy || creating || !!driveView || !!error || (selectFile && !selectedFile)} onClick={choose}>{label(selectFile ? 'useThisFile' : 'useThisFolder')}</button></div>
+        <div className="folder-picker-actions">
+          <button type="button" disabled={creating} onClick={onClose}>{label('cancel')}</button>
+          <button className="folder-picker-confirm" type={creatingForSelection ? 'submit' : 'button'}
+            form={creatingForSelection ? newFolderFormId : undefined}
+            disabled={creatingForSelection ? !canCreate : !canChoose}
+            onClick={creatingForSelection ? undefined : () => choose(currentPath)}>
+            {label(selectFile ? 'useThisFile' : 'useThisFolder')}
+          </button>
+        </div>
       </footer>
     </div>
   </div>, document.body);

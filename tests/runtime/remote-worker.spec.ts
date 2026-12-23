@@ -36,6 +36,15 @@ test("native worker scopes files, rejects stale writes, deduplicates mutations a
     await symlink("escape", join(root, "PILOTDECK.md"));
     await assert.rejects(first.call("fs.instructions", { root }), /escape|permitted|outside/i);
     await rm(join(root, "PILOTDECK.md"));
+    const folder = { root, path: "new folder", exclusive: true };
+    const createId = randomUUID();
+    assert.deepEqual(await first.call("fs.mkdir", folder, createId), { created: true });
+    assert.deepEqual(await first.call("fs.mkdir", folder, createId), { created: true });
+    assert.deepEqual(await first.call("fs.mkdir", folder), { created: false });
+    await assert.rejects(first.call("fs.mkdir", { ...folder, path: "missing/sub" }));
+    await first.call("fs.mkdir", { root, path: "new folder/sub" });
+    assert.ok((await stat(join(root, "new folder/sub"))).isDirectory());
+    await rm(join(root, "new folder"), { recursive: true });
     const operation = randomUUID(), params = { root, path: "hello.txt", data: Buffer.from("one").toString("base64"), expectedVersion: null };
     const written = await first.call("fs.write", params, operation);
     assert.deepEqual(await first.call("fs.write", params, operation), written);

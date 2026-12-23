@@ -242,6 +242,16 @@ pub fn dispatch(method: &str, p: &Value) -> Result<Value, String> {
             result
         }
         "fs.mkdir" => {
+            // The picker must distinguish a new child from an existing directory.
+            if p.get("exclusive").and_then(Value::as_bool) == Some(true) {
+                return match dir.create_dir(&path) {
+                    Ok(()) => Ok(json!({"created": true})),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        Ok(json!({"created": false}))
+                    }
+                    Err(e) => Err(err(e)),
+                };
+            }
             dir.create_dir_all(&path).map_err(err)?;
             Ok(json!({"path": root.join(path).to_string_lossy()}))
         }
