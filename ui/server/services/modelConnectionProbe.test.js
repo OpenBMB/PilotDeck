@@ -50,6 +50,20 @@ describe('model connection probe request formats', () => {
     });
   }
 
+  it('keeps OpenCode Go routing during fallback and scopes it to the actual probe URL', async () => {
+    const sessions = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
+      sessions.push(new Headers(options.headers).get('x-opencode-session'));
+      if (sessions.length === 1) return Response.json({}, { status: 404 });
+      return Response.json({ choices: [{ message: { content: 'ok' } }] });
+    }));
+    const input = { protocol: 'openai', baseUrl: 'https://opencode.ai/inference/go/openai', model: 'test' };
+    expect((await probeModelConnection(input)).ok).toBe(true);
+    expect((await probeModelConnection({ ...input, endpointUrl: 'https://example.test/v1/chat/completions' })).ok).toBe(true);
+    expect(sessions[0]).toBeTruthy();
+    expect(sessions).toEqual([sessions[0], sessions[0], null]);
+  });
+
   it('returns the endpoint URL that passed the text probe after fallback', async () => {
     const calls = [];
     vi.stubGlobal('fetch', vi.fn(async (url) => {

@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { buildProviderHeaders, complete, streamModel } from "../../src/model/streaming/streamModel.js";
+import { createModelRuntime } from "../../src/model/ModelRuntime.js";
+import { createRouterRuntime } from "../../src/router/RouterRuntime.js";
 import { parseModelConfig } from "../../src/model/config/parseModelConfig.js";
 import type { ModelProtocol } from "../../src/model/protocol/canonical.js";
 
@@ -80,4 +82,51 @@ test("stream retries do not add attribution headers", async () => {
     assert.equal(headers.get("authorization"), "Bearer test-key");
     assert.deepEqual([...headers.keys()].filter(name => name.startsWith("x-pilotdeck-")), []);
   }
+});
+
+const goUrl = "https://opencode.ai/inference/go";
+
+test("OpenCode Go routes retries, turns and auxiliary completions together without exposing local IDs", async () => {
+  const seen: Array<string | null> = [];
+  const modelConfig = config("openai", goUrl + "/openai");
+  const modelRuntime = createModelRuntime(modelConfig, {
+    fetch: async (_url, init) => {
+      const headers = new Headers(init?.headers);
+      seen.push(headers.get("x-opencode-session"));
+      assert.doesNotMatch(JSON.stringify([...headers]) + init?.body, /private-session|private-turn/);
+      if (seen.length === 1) return new Response("busy", { status: 503 });
+      if (!JSON.parse(String(init?.body)).stream) return Response.json(responseBody("openai"));
+      return new Response('data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n',
+        { headers: { "content-type": "text/event-stream" } });
+    },
+  });
+  const router = createRouterRuntime({ enabled: false, stats: { enabled: false } }, { modelRuntime });
+  for (const sessionId of ["private-session-a", "private-session-a", "private-session-b"]) {
+    for await (const event of router.stream(request, { sessionId, turnId: "private-turn-" + seen.length, isMainAgent: true })) {
+      assert.notEqual(event.type, "error");
+    }
+  }
+  await modelRuntime.complete({ ...request, metadata: { sessionId: "private-session-a", purpose: "session_title_generation" } });
+  assert.equal(seen.length, 5);
+  assert.ok(seen[0] && seen[3]);
+  assert.deepEqual(seen, [seen[0], seen[0], seen[0], seen[3], seen[0]]);
+  assert.notEqual(seen[0], seen[3]);
+  assert.deepEqual(modelConfig.providers.test.headers, { "X-Test": "configured" });
+});
+
+test("OpenCode Go scopes Responses routing to the HTTPS endpoint and respects custom headers", async () => {
+  const seen: Array<string | null> = [];
+  const fetch: typeof globalThis.fetch = async (_url, init) => {
+    seen.push(new Headers(init?.headers).get("x-opencode-session"));
+    return Response.json(responseBody("openai-responses"));
+  };
+  for (const url of [goUrl, goUrl + "/v1", goUrl + "ld", "https://example.test/inference/go", "http://opencode.ai/inference/go"]) {
+    await complete(request, config("openai-responses", url), { fetch });
+  }
+  const custom = config("openai-responses", goUrl);
+  custom.providers.test.headers["X-OpenCode-Session"] = "explicit";
+  await complete(request, custom, { fetch });
+  assert.ok(seen[0] && seen[1]);
+  assert.notEqual(seen[0], seen[1]);
+  assert.deepEqual(seen.slice(2), [null, null, null, "explicit"]);
 });
