@@ -7,6 +7,7 @@ import {
   CompactionEngine,
   DefaultContextRuntime,
   MicroCompactionEngine,
+  TokenAccountingRuntime,
   TokenBudgetManager,
   type TokenBudgetSnapshot,
 } from "../../src/context/index.js";
@@ -17,6 +18,7 @@ import type {
   CanonicalModelRequest,
 } from "../../src/model/index.js";
 import type { AgentEvent } from "../../src/agent/protocol/events.js";
+import { parseModelConfig } from "../../src/model/config/parseModelConfig.js";
 import { ModelProviderError } from "../../src/model/protocol/errors.js";
 import { normalizeModelError } from "../../src/model/errors/normalizeModelError.js";
 
@@ -671,10 +673,12 @@ test("full compaction keeps the initiating user request with a protected tool cy
   );
 });
 
-test("summary output truncated by the provider is treated as a failed compaction", async () => {
+test("repeated length failures enter cooldown only after one retry", async () => {
+  const caps: (number | undefined)[] = [];
   const engine = new CompactionEngine({
     model: {
-      async *stream(): AsyncIterable<CanonicalModelEvent> {
+      async *stream(request): AsyncIterable<CanonicalModelEvent> {
+        caps.push(request.maxOutputTokens);
         yield { type: "message_start", role: "assistant" };
         yield { type: "text_delta", text: "## Objective\nIncomplete" };
         yield { type: "message_end", finishReason: "length" };
@@ -693,6 +697,8 @@ test("summary output truncated by the provider is treated as a failed compaction
   assert.match(result.error ?? "", /truncated at the token limit/);
   assert.equal(result.summaryMessage, undefined);
   assert.equal(result.summaryGenerated, false);
+  await engine.run({ trigger: "auto", messages: compactFixture() });
+  assert.deepEqual(caps, [8192, 16384]);
 });
 
 test("protected turns remain in chronological order with later work", async () => {
@@ -1410,3 +1416,108 @@ function fakeSnapshot(
 ): TokenBudgetSnapshot {
   return tokenBudget.snapshotFromTokens(hasToolCall(messages, "Task") ? 20000 : 2000, 10000);
 }
+
+for (const partial of ["", "incomplete"]) {
+  test(`length with ${partial ? "partial" : "no"} visible text retries without changing the original request`, async () => {
+    const requests: CanonicalModelRequest[] = [];
+    const prefix: CanonicalModelRequest = {
+      provider: "local", model: "chat", messages: compactFixture(),
+      thinking: { enabled: true, mode: "high" }, metadata: { purpose: "chat" },
+      maxOutputTokens: 12000,
+    };
+    const engine = new CompactionEngine({
+      provider: "local", model_: "chat",
+      model: { async *stream(request) {
+        requests.push(request);
+        yield { type: "usage", usage: { outputTokens: 42 } };
+        if (requests.length === 1) {
+          if (partial) yield { type: "text_delta", text: partial };
+          yield { type: "message_end", finishReason: "length" };
+          return;
+        }
+        yield { type: "text_delta", text: "## Objective\nContinue." };
+        yield { type: "message_end", finishReason: "stop" };
+      } },
+    });
+    const result = await engine.run({ trigger: "auto", messages: prefix.messages,
+      prepareSummaryRequest: async () => prefix });
+    assert.equal(result.error, undefined);
+    assert.match(JSON.stringify(result.summaryMessage), /Continue/);
+    assert.doesNotMatch(JSON.stringify(result.summaryMessage), /incomplete/);
+    assert.deepEqual(requests.map(r => r.maxOutputTokens), [8192, 12000]);
+    assert.equal(result.summaryUsage?.outputTokens, 84);
+    for (const request of requests) {
+      assert.deepEqual(request.thinking, { enabled: false, mode: "off" });
+      assert.equal(request.metadata?.purpose, "compaction");
+    }
+    assert.equal(prefix.thinking?.mode, "high");
+    assert.equal(prefix.metadata?.purpose, "chat");
+    assert.equal(prefix.maxOutputTokens, 12000);
+  });
+}
+
+test("cancellation stops a length retry without putting the next run in cooldown", async () => {
+  const abort = new AbortController();
+  const caps: (number | undefined)[] = [];
+  const engine = new CompactionEngine({
+    provider: "local", model_: "chat",
+    model: { async *stream(request) {
+      caps.push(request.maxOutputTokens);
+      if (!abort.signal.aborted) {
+        abort.abort();
+        yield { type: "message_end", finishReason: "length" };
+        return;
+      }
+      yield { type: "text_delta", text: "## Objective\nContinue." };
+    } },
+  });
+  const result = await engine.run({ trigger: "auto", messages: compactFixture(), signal: abort.signal });
+  assert.equal(result.summaryMessage, undefined);
+  assert.deepEqual(caps, [8192]);
+  assert.ok((await engine.run({ trigger: "auto", messages: compactFixture() })).summaryMessage);
+  assert.deepEqual(caps, [8192, 8192]);
+});
+
+test("a length retry resizes only the unfinished fragment and preserves source order", async () => {
+  const blocks: string[] = [];
+  const messages: CanonicalMessage[] = [{ role: "user", content: [{ type: "text", text: " data".repeat(12000) }] }];
+  const caps: (number | undefined)[] = [];
+  const engine = new CompactionEngine({
+    provider: "local", model_: "chat",
+    model: { async *stream(request) {
+      caps.push(request.maxOutputTokens);
+      const block = request.messages.at(-2)!.content[0];
+      assert.equal(block.type, "text");
+      blocks.push(block.text);
+      yield { type: "text_delta", text: "## Objective\nCheckpoint " + blocks.length };
+      yield { type: "message_end", finishReason: blocks.length === 2 ? "length" : "stop" };
+    } },
+  });
+  const result = await engine.run({ trigger: "auto", messages, effectiveContextTokens: 4096, maxOutputTokens: 512 });
+  assert.equal(result.error, undefined);
+  assert.deepEqual(caps.slice(0, 3), [512, 512, 1024]);
+  assert.ok(blocks[1].startsWith(blocks[2]) && blocks[1].length > blocks[2].length);
+  assert.equal([blocks[0], ...blocks.slice(2)].join(""), JSON.stringify(messages[0]));
+});
+
+test("length cannot trigger an identical retry at the model or small-window limit", async () => {
+  const modelConfig = parseModelConfig({ providers: { local: {
+    protocol: "openai", url: "https://example.test/v1", apiKey: "test",
+    models: { chat: { capabilities: { maxOutputTokens: 6000 } } },
+  } } });
+  for (const window of [20000, 100000]) {
+    const caps: (number | undefined)[] = [];
+    const engine = new CompactionEngine({
+      provider: "local", model_: "chat",
+      tokenAccounting: new TokenAccountingRuntime({ modelConfig, tokenBudget: new TokenBudgetManager() }),
+      model: { async *stream(request) {
+        caps.push(request.maxOutputTokens);
+        yield { type: "message_end", finishReason: "length" };
+      } },
+    });
+    const result = await engine.run({ trigger: "auto", effectiveContextTokens: window,
+      messages: [{ role: "user", content: [{ type: "text", text: "Continue." }] }] });
+    assert.match(result.error ?? "", /truncated at the token limit/);
+    assert.deepEqual(caps, [Math.min(window / 4, 6000)]);
+  }
+});

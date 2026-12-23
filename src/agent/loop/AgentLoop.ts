@@ -35,7 +35,7 @@ import {
   SUBAGENT_DEFINITIONS,
   getSubagentDefinition,
 } from "../sub/builtinSubagentTypes.js";
-import { agentError } from "../protocol/errors.js";
+import { agentError, AgentRuntimeError } from "../protocol/errors.js";
 import type { AgentEvent } from "../protocol/events.js";
 import type { AgentPermissionDenial, AgentTurnResult } from "../protocol/result.js";
 import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
@@ -109,6 +109,7 @@ type AgentStatusMessage = {
 };
 
 export type AgentLoopInput = {
+  manualCompact?: boolean;
   sessionId: string;
   turnId: string;
   messages: CanonicalMessage[];
@@ -216,6 +217,7 @@ export class AgentLoop {
   }
 
   private async *runOrdered(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
+    if (input.manualCompact) return yield* this.compactManually(input);
     if (input.interactiveRequest !== undefined) this.approvalHistory.begin(input.turnId, input.interactiveRequest);
     this.clearTurnScopedTokenCaps();
     this.applyRunModeOverride(input.runMode);
@@ -503,6 +505,7 @@ export class AgentLoop {
               reason: "auto_compact",
             };
             if (compact.error) {
+              yield { type: "context_budget", sessionId: input.sessionId, turnId: input.turnId, snapshot: compact.snapshot };
               const failure = await contextOverflowAfterEmergency(compact);
               yield { type: "stop_failure", sessionId: input.sessionId, turnId: input.turnId, error: failure.error.message };
               yield await emitStatus(createModelRequestFailedStatus({ error: failure.error }));
@@ -1140,6 +1143,7 @@ export class AgentLoop {
                 this.tokenCalibrationByRoute.clear();
                 await this.persistCompactSnapshot(input, { ...compact, messages });
                 if (compact.error) {
+                  yield { type: "context_budget", sessionId: input.sessionId, turnId: input.turnId, snapshot: compact.snapshot };
                   const failure = await contextOverflowAfterEmergency(compact);
                   yield { type: "stop_failure", sessionId: input.sessionId, turnId: input.turnId, error: failure.error.message };
                   yield await emitStatus(createModelRequestFailedStatus({ error: failure.error }));
@@ -1877,6 +1881,61 @@ export class AgentLoop {
     }
   }
 
+  private async *compactManually(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
+    const { sessionId, turnId, messages, abortSignal } = input;
+    const startedAt = this.now().toISOString();
+    const context = this.dependencies.context;
+    const target = input.modelOverride ?? this.config;
+    this.clearTurnScopedTokenCaps();
+    const maxContextTokens = Math.min(this.currentMaxContextTokens(target.provider, target.model),
+      this.getModelTokenLimits(target.provider, target.model)?.maxContextTokens ?? Infinity);
+    const reservedOutputTokens = this.getReservedOutputTokens(target.provider, target.model);
+    const prepare = this.createCandidatePreparation(input);
+    const prepareRequest = async (candidate: CanonicalMessage[]) => prepare
+      ? (await prepare(candidate)).request
+      : this.createModelRequest(candidate, input, { emitInstructionEvents: false, previewOnly: true });
+    if (!context?.tryAutoCompact || !messages.length) {
+      throw new AgentRuntimeError("agent_context_recovery_failed", "No conversation history is available to compact.");
+    }
+    const evaluate = this.createBudgetEvaluator(input, { prepareRequest, maxContextTokens, reservedOutputTokens });
+    const compact = yield* this.awaitCompactionWithEvents(context.tryAutoCompact({
+      manual: true, sessionId, turnId, messages, abortSignal,
+      transcriptPath: this.config.transcriptPath, maxContextTokens, reservedOutputTokens,
+      prepareSummaryRequest: prepareRequest,
+      budgetEvaluator: evaluate,
+    }));
+    abortSignal?.throwIfAborted();
+    if (compact.type !== "compacted" || compact.error || !compact.result?.summaryMessage || compact.result.error) {
+      yield { type: "context_budget", sessionId, turnId, snapshot: compact.snapshot };
+      if (compact.type === "skipped") {
+        throw new AgentRuntimeError("agent_context_recovery_failed", "Compaction would not reduce the current input. The original history has been preserved.");
+      }
+      throw new AgentRuntimeError("agent_context_recovery_failed", compact.error
+        ? describeContextOverflowAfterEmergency(compact.snapshot)
+        : "Manual compaction failed. The original history has been preserved.");
+    }
+    try {
+      await this.persistCompactSnapshot(input, compact);
+    } catch (error) {
+      if (evaluate) yield { type: "context_budget", sessionId, turnId, snapshot: await evaluate(messages) };
+      throw new AgentRuntimeError("agent_transcript_error", "Cannot save the compacted session.", error);
+    }
+    this.tokenCalibrationByRoute.clear();
+    if (input.onModelContext) {
+      try {
+        const request = await prepareRequest(compact.messages);
+        await input.onModelContext(createModelContextSnapshot(request, turnId,
+          this.dependencies.tokenAccounting?.estimateRequestBreakdown?.(request)));
+      } catch { /* The inspection sidecar is optional after the checkpoint is committed. */ }
+    }
+    yield { type: "context_budget", sessionId, turnId, snapshot: compact.snapshot };
+    const result = this.createTurnResult(input, {
+      type: "success", stopReason: "completed", turns: 0, startedAt, usage: {}, permissionDenials: [],
+    });
+    yield { type: "turn_completed", sessionId, turnId, result };
+    return { messages: compact.messages, result };
+  }
+
   private async persistCompactSnapshot(
     input: AgentLoopInput,
     compact: Extract<Awaited<ReturnType<NonNullable<AgentContextRuntime["tryAutoCompact"]>>>, { type: "compacted" }>,
@@ -1912,10 +1971,12 @@ export class AgentLoop {
         },
       },
     };
-    await Promise.resolve(input.onCompactPersisted({
+    const persisted = Promise.resolve(input.onCompactPersisted({
       boundary,
       messages: markCompactReplacementMessages(compact.messages, compact.result.compactionId),
-    })).catch(() => {});
+    }));
+    if (input.manualCompact) await persisted;
+    else await persisted.catch(() => {});
   }
 
   private applyTokenCapsToRequest(request: CanonicalModelRequest, provider: string, model: string): CanonicalModelRequest {

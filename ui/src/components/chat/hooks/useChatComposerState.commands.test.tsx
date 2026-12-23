@@ -22,6 +22,7 @@ afterEach(cleanup);
 
 function setup(isModelSelectionReady: boolean, isPermissionModeReady = true, initialSkillRequest: SkillConversationRequest | null = null) {
   const consume = vi.fn();
+  const enqueuePreparedInput = vi.fn(async () => ({ ok: true }));
   function SkillRequestProvider({ children }: { children: ReactNode }) {
     const [request, setRequest] = useState(initialSkillRequest);
     return <SkillConversationContext.Provider value={{ request, consume: (id) => { consume(id); setRequest((current) => current?.id === id ? null : current); } }}>{children}</SkillConversationContext.Provider>;
@@ -31,7 +32,7 @@ function setup(isModelSelectionReady: boolean, isPermissionModeReady = true, ini
   const addMessage = vi.fn();
   const selectedProject = { name: 'demo', displayName: 'Demo', fullPath: '/tmp/demo' };
   const view = renderHook(({ session }) => useChatComposerState({
-    selectedProject,
+    selectedProject, enqueuePreparedInput,
     selectedSession: session, currentSessionId: null,
     model: 'removed/model', modelSelection: { mode: 'model', provider: 'removed', model: 'model' }, isModelSelectionReady, isPermissionModeReady,
     permissionMode: 'default', runMode: 'agent', cycleRunMode: vi.fn(), isLoading: false,
@@ -41,7 +42,7 @@ function setup(isModelSelectionReady: boolean, isPermissionModeReady = true, ini
     setIsAborting: vi.fn(), setClaudeStatus: vi.fn(), setPilotDeckStatus: vi.fn(), setIsUserScrolledUp: vi.fn(),
     pendingPermissionRequests: [], setPendingPermissionRequests: vi.fn(),
   }), { initialProps: { session: null as { id: string } | null }, wrapper: SkillRequestProvider });
-  return { ...view, onShowSettings, sendMessage, addMessage, consume };
+  return { ...view, onShowSettings, sendMessage, addMessage, consume, enqueuePreparedInput };
 }
 
 it.each([true, false])('allows settings and help while model ready=%s', async (ready) => {
@@ -143,4 +144,26 @@ it('does not attach a skill handoff to a different project', async () => {
   await waitFor(() => expect(result.current.slashCommandsCount).toBe(3));
   expect(result.current.selectedSkills).toEqual([]);
   expect(consume).not.toHaveBeenCalled();
+});
+
+it('queues /compact exactly once in the selected session without executing a generic command', async () => {
+  const { result, rerender, enqueuePreparedInput, sendMessage } = setup(true);
+  rerender({ session: { id: 's1' } });
+  act(() => result.current.setInput('/compact'));
+  await act(() => result.current.handleSubmit({ preventDefault: vi.fn() } as never));
+  expect(enqueuePreparedInput).toHaveBeenCalledTimes(1);
+  expect(enqueuePreparedInput).toHaveBeenCalledWith(expect.objectContaining({
+    command: '/compact', options: expect.objectContaining({ sessionId: 's1' }),
+  }));
+  expect(sendMessage).not.toHaveBeenCalled();
+  expect(fetchMock.mock.calls.some(([url]) => url === '/api/commands/execute')).toBe(false);
+});
+
+it('routes the selected compact chip through the same session queue as typed input', async () => {
+  const { result, rerender, enqueuePreparedInput } = setup(true);
+  rerender({ session: { id: 's1' } });
+  act(() => result.current.handleCommandSelect({ ...config, name: '/compact' }, 0, false));
+  expect(result.current.canSubmitWithoutModel).toBe(false);
+  await act(() => result.current.handleSubmit({ preventDefault: vi.fn() } as never));
+  expect(enqueuePreparedInput).toHaveBeenCalledWith(expect.objectContaining({ command: '/compact' }));
 });

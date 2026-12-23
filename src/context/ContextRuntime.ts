@@ -74,6 +74,7 @@ export type AgentContextRuntime = {
     budgetEvaluator?: (messages: CanonicalMessage[]) => Promise<TokenBudgetSnapshot>;
     prepareSummaryRequest?: (messages: CanonicalMessage[]) => Promise<CanonicalModelRequest>;
     force?: boolean;
+    manual?: boolean;
     maxMessages?: number;
   }): Promise<AutoCompactResult>;
 };

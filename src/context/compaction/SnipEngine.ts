@@ -1,3 +1,4 @@
+import { projectCompletedWrites } from "../projection/projectCompletedWrites.js";
 import type { CanonicalMessage } from "../../model/index.js";
 import { TokenBudgetManager } from "../budget/TokenBudgetManager.js";
 import {
@@ -132,7 +133,7 @@ export class SnipEngine {
     let tailStartIndex = turns.length;
     const tailFloor = Math.min(constrained ? 1 : this.keepTailTurns, turns.length);
     for (let index = turns.length - 1; index >= 0; index -= 1) {
-      const tokens = this.tokenBudget.estimateMessagesTokens(turns[index]!);
+      const tokens = this.tokenBudget.estimateMessagesTokens(projectCompletedWrites(turns[index]!));
       const mustKeep = turns.length - index <= tailFloor;
       if (!mustKeep && targetTokens !== undefined
         && accumulatedTailTokens + tokens > Math.max(1, targetTokens)) {

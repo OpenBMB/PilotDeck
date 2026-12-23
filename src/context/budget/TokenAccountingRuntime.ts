@@ -150,6 +150,10 @@ export class TokenAccountingRuntime {
     return this.tokenBudget.snapshotFromTokens(tokens, maxContextTokens, metadata);
   }
 
+  modelOutputLimit(provider: string, model: string): number | undefined {
+    return this.modelConfig.providers[provider]?.models[model]?.capabilities.maxOutputTokens;
+  }
+
   estimateMessages(messages: CanonicalMessage[]): number {
     return this.tokenBudget.estimateMessagesTokens(messages);
   }

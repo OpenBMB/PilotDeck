@@ -3,7 +3,10 @@ import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import type { AgentLoop, AgentLoopInput, AgentLoopRunResult } from "../../src/agent/loop/AgentLoop.js";
+import { ToolRegistry } from "../../src/tool/registry/ToolRegistry.js";
+import { createDefaultPermissionContext } from "../../src/permission/protocol/types.js";
+import { AutoCompactionPolicy, CompactionEngine, DefaultContextRuntime, TokenBudgetManager } from "../../src/context/index.js";
+import { AgentLoop, type AgentLoopInput, type AgentLoopRunResult } from "../../src/agent/loop/AgentLoop.js";
 import type { AgentEvent } from "../../src/agent/protocol/events.js";
 import { TurnRunner } from "../../src/agent/turn/TurnRunner.js";
 import type { CanonicalMessage } from "../../src/model/index.js";
@@ -228,4 +231,62 @@ test("closing a writer drains accepted records in order and ignores later writes
   assert.equal(entries[1].entryId, accepted.lastEntryId);
   assert.deepEqual(writer.snapshotState(), accepted);
   assert.deepEqual(replayTranscriptEntries(entries).messages, snapshotMessages);
+});
+
+test("manual /compact uses only the summary model and restores a durable checkpoint without a chat prompt", async t => {
+  const cwd = await mkdtemp(join(tmpdir(), "manual-compact-"));
+  t.after(() => rm(cwd, { recursive: true, force: true }));
+  const path = join(cwd, "session.jsonl");
+  const writer = new JsonlTranscriptWriter({ path });
+  const messages: CanonicalMessage[] = [
+    ...oldMessages,
+    ...Array.from({ length: 20 }, () => ({ role: "assistant" as const,
+      content: [{ type: "text" as const, text: " history".repeat(500) }] })),
+    { role: "assistant", content: [{ type: "tool_call", name: "write_file", id: "c",
+      input: { file_path: "app.js", content: "original-source" } }] },
+    { role: "user", content: [{ type: "tool_result", toolCallId: "c", content: [{ type: "text", text: "Created app.js." }] }] },
+  ];
+  await writer.recordAcceptedInput("session", "old", messages);
+  const tokenBudget = new TokenBudgetManager();
+  let calls = 0;
+  const context = new DefaultContextRuntime({
+    tokenBudget, maxContextTokens: 100000, autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
+    compactionEngine: new CompactionEngine({
+      provider: "local", model_: "test", tokenBudget,
+      model: { async *stream(request) {
+        calls++;
+        assert.equal(request.toolChoice, "none");
+        assert.match(JSON.stringify(request.messages), /Written to disk/);
+        assert.doesNotMatch(JSON.stringify(request.messages), /original-source|\/compact/);
+        yield { type: "text_delta", text: "## Objective\nRestore checkpoint." };
+      } },
+    }),
+  });
+  const loop = new AgentLoop({
+    cwd, provider: "local", model: "test", maxContextTokens: 100000, permissionMode: "default",
+    permissionContext: createDefaultPermissionContext({ cwd, canPrompt: false }),
+  }, {
+    context, tools: { registry: new ToolRegistry(), scheduler: { async executeAll() { throw Error("Unexpected tool"); } } },
+    router: {
+      decide: async () => { throw Error("Unexpected ordinary turn"); },
+      invalidateSticky: () => ({ orchestrating: false }), observeUsage: () => undefined,
+      async *execute() { throw Error("Unexpected model dispatch"); },
+      async *stream() { throw Error("Unexpected model dispatch"); },
+    },
+  });
+  const runner = new TurnRunner(loop, writer);
+  const events: AgentEvent[] = [];
+  for await (const event of runner.run({ messages, sessionId: "session", turnId: "manual", input: { type: "text", text: "/compact" } })) {
+    events.push(event);
+  }
+  await writer.close();
+  assert.equal(calls, 1);
+  assert.equal(events.find(event => event.type === "turn_completed")?.result.type, "success");
+  assert.ok(events.some(event => event.type === "context_budget"));
+  const { entries } = await readTranscript(path);
+  assert.equal(entries.filter(entry => entry.type === "accepted_input").length, 1);
+  const restored = replayTranscriptEntries(entries);
+  assert.match(JSON.stringify(restored.messages), /Restore checkpoint/);
+  assert.doesNotMatch(JSON.stringify(restored.messages), /"\/compact"/);
+  assert.match(JSON.stringify(entries[0]), /original-source/);
 });

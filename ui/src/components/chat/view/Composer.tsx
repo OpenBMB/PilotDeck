@@ -378,7 +378,6 @@ export function getContextStatus(tokenBudget?: Record<string, unknown> | null): 
   const total = readNumber(tokenBudget?.total) ?? 0;
   const effectiveTotal = readNumber(tokenBudget?.effectiveTotal);
   const budgetTotal = effectiveTotal && effectiveTotal > 0 ? effectiveTotal : total;
-  const visibleTotal = total > 0 ? total : budgetTotal;
   if (budgetTotal <= 0) {
     return {
       known: false,
@@ -394,8 +393,7 @@ export function getContextStatus(tokenBudget?: Record<string, unknown> | null): 
     };
   }
 
-  // Policy severity still follows the effective request budget, while the
-  // visible denominator shows the full model context window when available.
+  // Keep the label, percentage and overflow warning on the same input budget.
   const percent = Math.max(0, Math.round((used / budgetTotal) * 100));
   const snapshotState = typeof tokenBudget?.state === "string" ? tokenBudget.state : null;
   const tone = snapshotState === "blocking"
@@ -411,11 +409,11 @@ export function getContextStatus(tokenBudget?: Record<string, unknown> | null): 
     known: true,
     used,
     total,
-    displayTotal: visibleTotal,
+    displayTotal: budgetTotal,
     percent,
     percentLabel: formatContextPercentLabel(percent),
     usedLabel: formatTokenCount(used),
-    totalLabel: formatTokenCount(visibleTotal),
+    totalLabel: formatTokenCount(budgetTotal),
     state: snapshotState === "blocking" || snapshotState === "warning" ? snapshotState : "ok",
     tone,
   };
@@ -1773,7 +1771,7 @@ export default function Composer({
                         aria-label={t('input.contextStatusTitle', { defaultValue: 'Context window' })}
                         className="pd-context-popover"
                       >
-                        <ContextPanel target={contextTarget} used={contextStatus.used} total={contextStatus.displayTotal}
+                        <ContextPanel target={contextTarget} used={contextStatus.used} total={contextStatus.displayTotal} windowTokens={contextStatus.total}
                           percent={contextStatus.percent} percentLabel={contextStatus.percentLabel} />
                       </div>, document.body
                     ) : null}

@@ -4,7 +4,13 @@ Assembles prompts, resolves attachments and memory, accounts for tokens and comp
 
 Entry points: [index.ts](index.ts), [DefaultContextRuntime.ts](DefaultContextRuntime.ts), [PromptAssembler.ts](prompt/PromptAssembler.ts).
 
+Automatic compaction starts at the configured warning threshold (80% by default) and targets 60% of the effective input window. If the assembled request still uses at least 90%, emergency compaction budgets 5% of the live history for the recent tail, subject to complete groups and required anchors. After a successful summary, last-resort pruning removes old groups by estimated token cost and checks the assembled request again. Failed summaries preserve the original history.
+
+The standalone `/compact` command runs through the session queue without recording a new user prompt. It may retry during automatic cooldown. Only a smaller, sendable checkpoint replaces the active history. Successful `write_file` calls keep their path and a content placeholder in subsequent model requests. Failed or pending writes, original transcript entries and review data remain intact.
+
 Context summaries expose category estimates without full prompt payloads. Full diagnostic snapshots require an explicit authenticated request.
+
+Summary requests start with 8,192 output tokens for ordinary compaction and 4,096 for emergency compaction. They request reasoning off where supported or use the lowest supported configured effort on always-thinking models. Conversation settings stay unchanged. A length stop discards the incomplete text and allows one budget increase per pass, up to twice the initial allowance within model, engine and window limits. The engine rechecks the input fit before retrying and preserves completed fragments. Cancellation skips the failure cooldown.
 
 Python capabilities come from the Gateway's verified runtime snapshot, which also supplies the turn's shell, background-task and MCP environment. The typed `pythonRuntime` field flows through `AgentRuntimeConfig`, `ContextPrepareInput` and `PromptAssembler`; its always-present user-context section survives custom system prompts and context compaction. Only public interpreter/package metadata is included, never the host environment map. During background verification the prompt reports `initializing` without advertising packages. Local command launches and subagents share the original turn's verification even across preference changes.
 

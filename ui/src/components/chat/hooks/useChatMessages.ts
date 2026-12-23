@@ -307,6 +307,8 @@ function convertSingleMessage(
         compactLevel: msg.compactLevel,
         compactStage: msg.compactStage,
         compactStageLabel: msg.compactStageLabel,
+        compactFailure: (msg.compactMetadata as { failureReason?: string } | undefined)?.failureReason,
+        compactCooldownSeconds: (msg.compactMetadata as { cooldownSeconds?: number } | undefined)?.cooldownSeconds,
       };
 
     case 'agent_activity':
@@ -522,6 +524,9 @@ function convertNormalizedMessages(
 
   return converted.flatMap((message, index) => {
     if (anchoredArtifactIndexes.has(index)) return [];
+    const next = converted[index + 1];
+    if (message.compactFailure === 'cooldown' && next?.compactFailure === 'cooldown'
+      && turnKey(message) && turnKey(message) === turnKey(next)) return [];
     const attachedArtifacts = artifactsByAnchor.get(index);
     if (!attachedArtifacts) return [message];
     return [{

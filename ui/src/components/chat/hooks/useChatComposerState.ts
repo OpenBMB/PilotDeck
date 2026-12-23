@@ -1198,7 +1198,17 @@ export function useChatComposerState({
       // input box — we already executed it once and want this submit to flow
       // through as a normal user message.
       const trimmedInput = currentInput.trim();
-      if (skipSlashDetectionOnceRef.current) {
+      // Manual compaction goes through the serialized session queue, including
+      // when selected from the menu before any text has been typed.
+      const manualCompact = submitCommand?.name === '/compact' || /^\/compact(?:\s|$)/.test(trimmedInput);
+      if (manualCompact) {
+        if (hasAttachments || hasProjectMentions || hasSelectedSkills || submitCommands.length > 1
+          || (trimmedInput && trimmedInput !== '/compact') || !(selectedSession?.id || currentSessionId)) {
+          addMessage({ type: 'assistant', content: t('working.compactUsage'), timestamp: Date.now() });
+          return;
+        }
+        skipSlashDetectionOnceRef.current = false;
+      } else if (skipSlashDetectionOnceRef.current) {
         skipSlashDetectionOnceRef.current = false;
       } else if (submitCommands.length === 1) {
         const selectedCommand = submitCommands[0];
@@ -1260,7 +1270,7 @@ export function useChatComposerState({
       // Custom commands can expand and re-enter this handler. They still need
       // a usable model before entering the normal/queued submission path.
       if (!isModelSelectionReady || !isPermissionModeReady) return;
-      const userVisibleInput = currentInput.trim()
+      const userVisibleInput = manualCompact ? '/compact' : currentInput.trim()
         || (hasDocumentReferences
           ? referenceOnlyPrompt
           : hasProjectMentions
