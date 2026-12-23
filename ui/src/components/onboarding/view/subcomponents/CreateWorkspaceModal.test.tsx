@@ -31,7 +31,7 @@ describe('project location selection', () => {
     render(<CreateWorkspaceModal onClose={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: '选择项目位置' }));
     expect(await screen.findByTitle('Invalid SSH connections response.')).toBeTruthy();
-    expect(screen.getByRole('menuitemradio', { name: '当前服务器' })).toBeTruthy();
+    expect(screen.getByRole('menuitemradio', { name: '此电脑' })).toBeTruthy();
   });
   const manage = async () => {
     fireEvent.click(screen.getByRole('button', { name: '选择项目位置' }));
@@ -45,7 +45,7 @@ describe('project location selection', () => {
     expect((screen.getByLabelText('主机名') as HTMLInputElement).value).toBe('example.test');
     fireEvent.change(screen.getByLabelText('显示名称'), { target: { value: 'Renamed Linux' } });
     fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
-    await screen.findByText('Renamed Linux');
+    await screen.findByText('在 Renamed Linux 上添加文件夹');
     expect(put).toHaveBeenCalledWith('/remote/connections/server', { name: 'Renamed Linux', host: 'example.test' });
     expect(post).not.toHaveBeenCalled(); expect(refresh).toHaveBeenCalled();
     expect(browse.mock.lastCall?.[0].isOpen).toBe(false);
@@ -75,12 +75,12 @@ describe('project location selection', () => {
     fireEvent.click(screen.getByRole('button', { name: '取消' })); await manage();
     expect(screen.getByRole('menuitemradio', { name: /Test Linux/ })).toBeTruthy();
   });
-  it('deletes an unreferenced selected host and resets its source to the current server', async () => {
+  it('deletes an unreferenced selected host and resets its source to this computer', async () => {
     remove.mockImplementation(() => response({ deleted: true }));
     render(<CreateWorkspaceModal onClose={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: '选择项目位置' })); fireEvent.click(await screen.findByRole('menuitemradio', { name: /Test Linux/ }));
     await manage(); fireEvent.click(screen.getByRole('menuitem', { name: '删除连接' })); fireEvent.click(screen.getByRole('button', { name: '删除连接' }));
-    await screen.findByText('当前服务器');
+    await screen.findByText('在 此电脑 上添加文件夹');
     fireEvent.click(screen.getByRole('button', { name: '选择项目位置' }));
     expect(screen.queryByRole('menuitemradio', { name: /Test Linux/ })).toBeNull();
   });
@@ -109,8 +109,8 @@ describe('project location selection', () => {
     window.pilotdeckDesktop = { pickFolder } as never;
     render(<CreateWorkspaceModal onClose={vi.fn()} />);
     const name = screen.getByLabelText('项目名称') as HTMLInputElement;
-    expect(screen.getByText('此电脑')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '选择文件夹' }));
+    expect(screen.getByText('在 此电脑 上添加文件夹')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '添加文件夹' }));
     await screen.findByText('C:\\work\\项目 A');
     expect(name.value).toBe('项目 A');
     const change = () => fireEvent.click(screen.getByRole('button', { name: '更换文件夹' }));
@@ -135,7 +135,7 @@ describe('project location selection', () => {
     render(<CreateWorkspaceModal onClose={vi.fn()} />);
     fireEvent.click(screen.getByRole('button', { name: '选择项目位置' }));
     fireEvent.click(await screen.findByRole('menuitemradio', { name: /Test Linux/ }));
-    fireEvent.click(screen.getByRole('button', { name: '选择远程文件夹' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加文件夹' }));
     fireEvent.click(screen.getByText('Use fixture folder'));
     fireEvent.click(screen.getByRole('button', { name: '更换文件夹' }));
     expect(browse.mock.lastCall?.[0]).toMatchObject({ isOpen: true, source: { key: 'ssh:server' }, initialPath: '/srv/project' });
@@ -144,18 +144,18 @@ describe('project location selection', () => {
   it('opens the local browser on native failure and accepts its selection', async () => {
     window.pilotdeckDesktop = { pickFolder: vi.fn().mockRejectedValue(new Error('Unavailable')) } as never;
     render(<CreateWorkspaceModal onClose={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: '选择文件夹' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加文件夹' }));
     fireEvent.click(await screen.findByText('Use fixture folder'));
     expect(screen.getByText('/local/project')).toBeTruthy();
   });
   it('uses one location menu and preserves folder selections independently per host', async () => {
     const created = vi.fn(); render(<CreateWorkspaceModal onClose={vi.fn()} onProjectCreated={created} />);
-    fireEvent.click(screen.getByRole('button', { name: '选择文件夹' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加文件夹' }));
     fireEvent.click(screen.getByText('Use fixture folder'));
     fireEvent.click(screen.getByRole('button', { name: '选择项目位置' }));
     fireEvent.click(await screen.findByRole('menuitemradio', { name: /Test Linux/ }));
     expect((screen.getByRole('button', { name: '创建项目' }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: '选择远程文件夹' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加文件夹' }));
     expect(browse.mock.lastCall?.[0].source.key).toBe('ssh:server');
     fireEvent.click(screen.getByText('Use fixture folder'));
     fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: 'Remote application' } });
@@ -164,12 +164,12 @@ describe('project location selection', () => {
     expect(post).toHaveBeenCalledWith('/remote/projects', { connectionId: 'server', path: '/srv/project', name: 'Remote application' });
     expect(createWorkspace).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: '选择项目位置' }));
-    fireEvent.click(screen.getByRole('menuitemradio', { name: '当前服务器' }));
+    fireEvent.click(screen.getByRole('menuitemradio', { name: '此电脑' }));
     expect(screen.getByText('/local/project')).toBeTruthy();
   });
   it('registers the chosen local folder with its display name', async () => {
     render(<CreateWorkspaceModal onClose={vi.fn()} onProjectCreated={vi.fn()} />);
-    fireEvent.click(screen.getByRole('button', { name: '选择文件夹' }));
+    fireEvent.click(screen.getByRole('button', { name: '添加文件夹' }));
     fireEvent.click(screen.getByText('Use fixture folder'));
     fireEvent.change(screen.getByLabelText('项目名称'), { target: { value: 'Local application' } });
     fireEvent.click(screen.getByRole('button', { name: '创建项目' }));

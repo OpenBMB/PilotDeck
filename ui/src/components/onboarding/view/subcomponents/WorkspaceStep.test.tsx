@@ -134,7 +134,7 @@ describe('WorkspaceStep', () => {
     const onWorkspacePathChange = vi.fn();
 
     renderStep({ onWorkspacePathChange });
-    fireEvent.click(screen.getByRole('button', { name: 'Choose folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Choose file' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Use test folder' }));
 
     await waitFor(() => {
@@ -147,7 +147,7 @@ describe('WorkspaceStep', () => {
     const pickFolder = vi.fn(async () => '/tmp/from-desktop');
     window.pilotdeckDesktop = { pickFolder } as never;
     renderStep({ onWorkspacePathChange, draft: { ...draft, workspacePath: '/tmp/initial' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Choose folder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Choose file' }));
     await waitFor(() => expect(onWorkspacePathChange).toHaveBeenCalledWith('/tmp/from-desktop'));
     expect(pickFolder).toHaveBeenCalledWith('/tmp/initial');
     expect(screen.queryByText('Use test folder')).toBeNull();
@@ -159,7 +159,7 @@ describe('WorkspaceStep', () => {
     const pickFolder = vi.fn(() => new Promise<string>(resolve => { finish = resolve; }));
     window.pilotdeckDesktop = { pickFolder } as never;
     renderStep({ onWorkspacePathChange });
-    const browse = screen.getByRole('button', { name: 'Choose folder' });
+    const browse = screen.getByRole('button', { name: 'Choose file' });
     fireEvent.click(browse);
     fireEvent.click(browse);
     expect(pickFolder).toHaveBeenCalledTimes(1);
@@ -176,7 +176,7 @@ describe('WorkspaceStep', () => {
       error="" progress="" isCreating={false} onWorkspacePathChange={onWorkspacePathChange}
       onGithubUrlChange={vi.fn()} onTokenModeChange={vi.fn()} onSelectedGithubTokenChange={vi.fn()}
       onNewGithubTokenChange={vi.fn()} onCancel={vi.fn()} onFinish={vi.fn()} />);
-    const browse = screen.getByRole('button', { name: 'Choose folder' }) as HTMLButtonElement;
+    const browse = screen.getByRole('button', { name: 'Choose file' }) as HTMLButtonElement;
     fireEvent.click(browse);
     await waitFor(() => expect(browse.disabled).toBe(false));
     expect(pickFolder).toHaveBeenCalledWith('/tmp/clone');

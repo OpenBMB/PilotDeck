@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, Check, ChevronDown, Folder, FolderOpen, Laptop, Loader2, MoreHorizontal, Pencil, Plus, Server, Trash2, X } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, Folder, FolderPlus, Laptop, Loader2, MoreHorizontal, Pencil, Plus, Server, Trash2, X } from 'lucide-react';
 import { api } from '../../../../utils/api';
 import { useFloatingPanel } from '../../../ui/useFloatingPanel';
 import { useWorkspaceFolderPicker } from '../../../project-creation-wizard/hooks/useWorkspaceFolderPicker';
@@ -39,8 +39,7 @@ export default function CreateWorkspaceModal({ onClose, onProjectCreated }: Prop
   const source = useMemo(() => activeProfile ? remoteFolderSource(activeProfile) : undefined, [activeProfile]);
   const path = folders[selected] || '';
   const name = customName ?? basename(path);
-  const localName = label(window.pilotdeckDesktop ? 'local' : 'server');
-  const LocationIcon = activeProfile || !window.pilotdeckDesktop ? Server : Laptop;
+  const locationName = activeProfile?.name || label('local');
   const picker = useWorkspaceFolderPicker(path, folder => {
     setFolders(values => ({ ...values, [selected]: folder }));
     if (!customName?.trim()) setCustomName(undefined);
@@ -129,16 +128,15 @@ export default function CreateWorkspaceModal({ onClose, onProjectCreated }: Prop
         </div>
         : view === 'clone' ? <div className="onboarding-shell"><WorkspaceStep variant="dialog" draft={clone.draft} error={clone.error} progress={clone.progress} isCreating={clone.isCreating} onWorkspacePathChange={clone.setWorkspacePath} onGithubUrlChange={clone.setGithubUrl} onTokenModeChange={clone.setTokenMode} onSelectedGithubTokenChange={clone.setSelectedGithubToken} onNewGithubTokenChange={clone.setNewGithubToken} onCancel={() => setView('project')} onFinish={async () => { try { onProjectCreated?.(await clone.createWorkspace()); } catch { /* Form owns the error. */ } }} /></div>
         : <form onSubmit={event => { event.preventDefault(); void create(); }}>
-          <label className="project-name-control"><Folder size={21} /><input autoFocus aria-label={label('name')} placeholder={label('namePlaceholder')} title={label('nameHint')} value={name} maxLength={120} disabled={isBusy} onChange={event => setCustomName(event.target.value)} /></label>
+          <label className="project-name-control"><Folder size={21} /><input autoFocus aria-label={label('name')} placeholder={label('name')} title={label('nameHint')} value={name} maxLength={120} disabled={isBusy} onChange={event => setCustomName(event.target.value)} /></label>
           <h2 className="project-source-title">{label('source')}</h2>
           <section className={`project-source-card${path ? ' has-folder' : ''}`}>
             <button ref={locationButton} type="button" className="project-location-trigger" aria-label={label('location')} aria-haspopup="menu" aria-expanded={menu} disabled={isBusy} onClick={() => setMenu(!menu)}>
-              <LocationIcon size={17} /><span>{activeProfile?.name || localName}</span><ChevronDown size={16} />
+              {activeProfile ? <Server size={17} /> : <Laptop size={17} />}<span>{label(path ? 'selectedOn' : 'addOn', { location: locationName })}</span><ChevronDown size={16} />
             </button>
             {path ? <div className="project-selected-folder"><Folder size={27} /><div><strong>{basename(path)}</strong><span title={path}>{path}</span></div><button className="project-icon-button" type="button" aria-label={label('removeFolder')} disabled={isBusy} onClick={() => setFolders(values => ({ ...values, [selected]: '' }))}><X size={16} /></button></div> : null}
-            <button type="button" className="project-add-folder" disabled={isBusy || (selected !== 'local' && !activeProfile)} onClick={() => void picker.open(selected === 'local' ? 'local' : 'ssh')}>
-              <FolderOpen size={18} />{label(path ? 'changeFolder' : activeProfile ? 'chooseRemoteFolder' : 'chooseFolder')}
-            </button>
+            <button type="button" className="project-add-folder" disabled={isBusy || (selected !== 'local' && !activeProfile)} onClick={() => void picker.open(selected === 'local' ? 'local' : 'ssh')}><FolderPlus size={18} />{label(path ? 'changeFolder' : 'addFolder')}</button>
+            {!path && <p className="project-create-hint">{label('folderHint')}</p>}
           </section>
           {!activeProfile && <button type="button" className="project-clone-link" disabled={isBusy} onClick={() => setView('clone')}>{label('clone')}</button>}
           {error && <p className="project-create-error" role="alert">{error}</p>}
@@ -152,7 +150,7 @@ export default function CreateWorkspaceModal({ onClose, onProjectCreated }: Prop
       const next = event.key === 'ArrowDown' ? (index + 1) % items.length : event.key === 'ArrowUp' ? (index + items.length - 1) % items.length : event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : -1;
       if (next >= 0) { event.preventDefault(); items[next]?.focus(); }
     }}>
-      <button type="button" role="menuitemradio" aria-checked={selected === 'local'} onClick={() => chooseLocation('local')}>{window.pilotdeckDesktop ? <Laptop size={19} /> : <Server size={19} />}<span>{localName}</span>{selected === 'local' && <Check size={17} />}</button>
+      <button type="button" role="menuitemradio" aria-checked={selected === 'local'} onClick={() => chooseLocation('local')}><Laptop size={19} /><span>{label('local')}</span>{selected === 'local' && <Check size={17} />}</button>
       <p className="project-location-section">{label('remoteDevices')}</p>
       {loadingHosts ? <p className="project-location-empty" role="status">{label('loadingHosts')}</p> : profiles.length === 0 && <p className="project-location-empty">{label('noHosts')}</p>}
       {profiles.map(profile => <div key={profile.id}>

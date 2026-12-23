@@ -70,13 +70,13 @@ try {
     const button = (en, zh) => page.getByRole('button', { name: language === 'en' ? en : zh, exact: true });
     await button('Create new project', '创建新项目').click();
     const location = button('Select project location', '选择项目位置');
-    await expect(location).toContainText(language === 'en' ? 'Current server' : '当前服务器');
-    await button('Choose folder', '选择文件夹').click();
+    await expect(location).toContainText(language === 'en' ? 'Add a folder on This computer' : '在 此电脑 上添加文件夹');
+    await button('Add folder', '添加文件夹').click();
     await button('Use this folder', '使用此文件夹').click();
     await expect(page.getByText('/workspace', { exact: true })).toBeVisible();
     await location.click();
     await page.getByRole('menuitemradio', { name: /Development/ }).click();
-    await button('Choose remote folder', '选择远程文件夹').click();
+    await button('Add folder', '添加文件夹').click();
     await button('Use this folder', '使用此文件夹').click();
     await expect(page.getByText('/remote', { exact: true })).toBeVisible();
     await expect(page.getByRole('textbox', { name: language === 'en' ? 'Project name' : '项目名称' })).toHaveValue('remote');

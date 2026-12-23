@@ -93,7 +93,7 @@
     "pathLabel": "Workspace",
     "pathHint": "The workspace and project use the same name.",
     "pathRequired": "Enter a workspace path.",
-    "browse": "Choose folder",
+    "browse": "Choose file",
     "githubLabel": "GitHub URL",
     "githubPlaceholder": "https://github.com/username/repository",
     "githubHint": "Provide a GitHub URL to clone a repository.",
