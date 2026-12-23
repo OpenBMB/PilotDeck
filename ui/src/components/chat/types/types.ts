@@ -135,6 +135,8 @@ export interface ChatMessage {
   compactLevel?: number;
   compactStage?: string;
   compactStageLabel?: string;
+  compactFailure?: string;
+  compactCooldownSeconds?: number;
   title?: string;
   detail?: string;
   phase?: string;

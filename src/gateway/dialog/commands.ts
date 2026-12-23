@@ -8,6 +8,7 @@ import { DialogGatewayError } from "./errors.js";
 
 const PINNED = ["/skill_install", "/projects", "/switch-project"];
 const WEB_BUILTINS: Array<[string, string]> = [
+  ["/compact", "Summarize the current conversation"],
   ["/clear", "Clear the conversation history"], ["/model", "View the current AI model and available options"],
   ["/cost", "Display token usage and cost information"], ["/memory", "Open PILOTDECK.md memory file for editing"],
   ["/config", "Open settings and configuration"], ["/rewind", "Rewind the conversation to a previous state"],

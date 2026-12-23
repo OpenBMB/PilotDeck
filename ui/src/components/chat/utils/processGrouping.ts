@@ -661,6 +661,8 @@ function createSyntheticProcessSummary(
 ): ChatMessage {
   const host = messages[hostIndex];
   const counts = collectProcessCounts(detailMessages);
+  const failedCompact = detailMessages.find(message => message.isCompactBoundary
+    && (message.compactState === 'failed' || message.compactState === 'cancelled'));
   const startedAt = messages[segmentStartIndex]?.timestamp ?? messages[turn.start]?.timestamp;
   const endedAt = messages[segmentEndIndex]?.timestamp ?? host?.timestamp;
 
@@ -683,8 +685,9 @@ function createSyntheticProcessSummary(
     commandCount: counts.commandCount,
     subagentCount: counts.subagentCount,
     compactCount: counts.compactCount,
-    compactState: detailMessages.find(message => message.isCompactBoundary
-      && (message.compactState === 'failed' || message.compactState === 'cancelled'))?.compactState,
+    compactState: failedCompact?.compactState,
+    compactFailure: failedCompact?.compactFailure,
+    compactCooldownSeconds: failedCompact?.compactCooldownSeconds,
     thinkingCount: counts.thinkingCount,
     otherToolCount: counts.otherToolCount,
     ...Object.fromEntries(ACTIVITY_METRICS.map(({ field }) => [field, counts[field]])),
@@ -1455,12 +1458,23 @@ export function formatCompletedProcessTitle(
     labels.push(t('process.live.subagentCompleted', { defaultValue: 'Subagent finished' }));
   }
   if (counts.compactCount > 0) {
-    const compactState = Array.isArray(messageOrMessages)
+    const boundary = Array.isArray(messageOrMessages)
       ? messageOrMessages.find(message => message.isCompactBoundary
-        && (message.compactState === 'failed' || message.compactState === 'cancelled'))?.compactState
-      : messageOrMessages.compactState;
+        && (message.compactState === 'failed' || message.compactState === 'cancelled'))
+      : messageOrMessages;
+    const compactState = boundary?.compactState;
+    const failureLabel = () => {
+      switch (boundary?.compactFailure) {
+        case 'cooldown': return t('working.compactCooldown', { seconds: boundary.compactCooldownSeconds });
+        case 'length': return t('working.compactLength');
+        case 'empty': return t('working.compactEmpty');
+        case 'timeout': return t('working.compactTimeout');
+        case 'cancelled': return t('working.compactCancelled');
+        default: return t('working.compactFailed', { defaultValue: 'Context compaction failed' });
+      }
+    };
     labels.push(compactState === 'failed'
-      ? t('working.compactFailed', { defaultValue: 'Context compaction failed' })
+      ? failureLabel()
       : compactState === 'cancelled'
         ? t('working.compactCancelled', { defaultValue: 'Context compaction stopped' })
         : t('process.live.compactCompleted', { defaultValue: 'Compacted context' }));

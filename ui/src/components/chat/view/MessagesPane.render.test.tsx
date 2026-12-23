@@ -49,6 +49,12 @@ afterEach(() => {
 });
 
 describe('getContextStatus', () => {
+  it('flags overflow even when the percentage rounds to 100', () => {
+    const budget = { total: 262_144, effectiveTotal: 229_376 };
+    expect(getContextStatus({ ...budget, used: 229_376 }).percentLabel).toBe('100%');
+    expect(getContextStatus({ ...budget, used: 229_600 }).percentLabel).toBe('100%+');
+  });
+
   it('keeps the visible count and percentage on the same display-token basis', () => {
     const status = getContextStatus({
       displayUsed: 11_928,
@@ -78,7 +84,7 @@ describe('getContextStatus', () => {
     expect(status.percentLabel).toBe('100%+');
   });
 
-  it('shows the full context window while calculating percent against the effective budget', () => {
+  it('uses the effective budget for both the denominator and percent and retains the full window', () => {
     const status = getContextStatus({
       used: 38_161,
       total: 131_072,
@@ -87,8 +93,9 @@ describe('getContextStatus', () => {
       state: 'ok',
     });
 
-    expect(status.displayTotal).toBe(131_072);
-    expect(status.totalLabel).toBe('131k');
+    expect(status.total).toBe(131_072);
+    expect(status.displayTotal).toBe(98_304);
+    expect(status.totalLabel).toBe('98.3k');
     expect(status.percentLabel).toBe('39%');
     expect(status.tone).toBe('normal');
   });

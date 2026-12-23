@@ -50,6 +50,8 @@ export type AgentEvent = { timeline?: TimelinePosition; streamBoundary?: StreamB
       preTokens: number;
       postTokens?: number;
       messagesSummarized?: number;
+      failureReason?: "cooldown" | "cancelled" | "length" | "empty" | "timeout" | "summary";
+      cooldownSeconds?: number;
       cacheReset?: boolean;
       cacheReadTokens?: number;
       cacheWriteTokens?: number;

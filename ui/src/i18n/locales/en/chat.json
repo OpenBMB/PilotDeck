@@ -208,6 +208,9 @@
     "loadEarlier": "Load earlier conversation turns"
   },
   "context": {
+    "modelWindow": "Model window",
+    "reservedOutput": "Reserved for output",
+    "overBudget": "Over budget by",
     "tokenUnit": "tokens",
     "title": "Context budget",
     "used": "Used",
@@ -391,6 +394,11 @@
     "executingTool": "Running tool...",
     "generating": "Generating response",
     "compacting": "Compacting context...",
+    "compactUsage": "Send /compact on its own in an existing conversation.",
+    "compactCooldown": "Skipped during cooldown ({{seconds}}s remaining at the time)",
+    "compactLength": "Summary reached the output limit",
+    "compactEmpty": "Summary was empty",
+    "compactTimeout": "Summary timed out",
     "compactFailed": "Context compaction failed",
     "compactCancelled": "Context compaction stopped",
     "compactingLevel": "Triggering level {{level}} compaction: {{label}}",

@@ -1136,6 +1136,9 @@ test("context overflow after emergency compaction surfaces context guidance inst
     events.push(event);
   }
 
+  const budgetEvent = events.find(event => event.type === "context_budget");
+  assert.equal(budgetEvent?.snapshot.tokens, 120);
+  assert.ok(events.indexOf(budgetEvent!) < events.findIndex(event => event.type === "turn_failed"));
   const status = events.find((event) => event.type === "agent_status" && event.event === "model_request_failed") as
     | { detail?: Record<string, unknown> }
     | undefined;

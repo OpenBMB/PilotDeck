@@ -64,6 +64,13 @@ model has a thinking configuration and the adapter supports disabling reasoning.
 This applies only to the review request. Unconfigured models and server-default
 formats retain their normal behavior. The main conversation's settings are unchanged.
 
+## Context summaries
+
+A summary requests reasoning off when the configured adapter supports it. If the
+adapter requires reasoning, the summary selects the lowest supported effort in
+the configured list. Without a supported control it keeps the server default.
+These overrides apply only to summary requests, including their retries.
+
 ## Migration
 
 Missing `model.thinking` is equivalent to `state: default`. Legacy request `off`,

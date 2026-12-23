@@ -1,3 +1,4 @@
+import { projectCompletedWrites } from "./projection/projectCompletedWrites.js";
 import { startStage } from "../runtime/turnTiming.js";
 import { createHash } from "node:crypto";
 import { awaitWithAbort } from "../runtime/abort.js";
@@ -9,13 +10,12 @@ import {
   type CompactionEngine,
   type CompactionResult,
   buildPostCompactMessages,
-  truncateHeadPreservingCheckpoint,
+  trimEmergencyHistory,
 } from "./compaction/CompactionEngine.js";
 import { buildCachePlan, stableSerialize } from "./cache/CachePlan.js";
 import { isRealUserRequestMessage } from "./compaction/toolPairIntegrity.js";
 import type { MicroCompactionEngine } from "./compaction/MicroCompactionEngine.js";
 import type { SnipEngine } from "./compaction/SnipEngine.js";
-import { ensureTrailingUserMessage } from "./compaction/toolPairIntegrity.js";
 import type { ContextOverflowRecovery } from "./recovery/ContextOverflowRecovery.js";
 import { NullExtensionResolver, type ExtensionResolver } from "./extension/ExtensionResolver.js";
 import type { InstructionDiscovery, InstructionScope } from "./instructions/InstructionDiscovery.js";
@@ -112,9 +112,9 @@ const POST_COMPACTION_TARGET_RATIO = 0.60;
 // matches the previous relaxed compaction behaviour and leaves enough room
 // for large, stable system/tool definitions in small model contexts.
 const EMERGENCY_KEEP_TAIL_RATIO = 0.05;
-const EMERGENCY_SUMMARY_MAX_OUTPUT_TOKENS = 1_536;
+const EMERGENCY_SUMMARY_MAX_OUTPUT_TOKENS = 4_096;
 const EMERGENCY_TOOL_RESULT_TOKENS = 256;
-const EMERGENCY_HEAD_KEEP_RATIO = 0.10;
+const EMERGENCY_RECOVERY_RATIO = 0.85;
 
 export class DefaultContextRuntime implements ContextRuntime {
   private readonly ineffectiveCompactions = new Map<string, {
@@ -433,6 +433,7 @@ export class DefaultContextRuntime implements ContextRuntime {
     budgetEvaluator?: (messages: CanonicalMessage[]) => Promise<TokenBudgetSnapshot>;
     prepareSummaryRequest?: (messages: CanonicalMessage[]) => Promise<CanonicalModelRequest>;
     force?: boolean;
+    manual?: boolean;
     maxMessages?: number;
   }): Promise<AutoCompactResult> {
     const sessionId = input.sessionId ?? "";
@@ -460,18 +461,19 @@ export class DefaultContextRuntime implements ContextRuntime {
       };
     }
     const messages = input.messages;
+    const force = input.manual || input.force;
     const budgetOptions = { reservedOutputTokens: input.reservedOutputTokens };
     const evaluateBudget = (candidate: CanonicalMessage[]) =>
       input.budgetEvaluator
         ? input.budgetEvaluator(candidate)
-        : Promise.resolve(this.tokenBudget!.evaluate(candidate, effectiveMaxContextTokens, {
+        : Promise.resolve(this.tokenBudget!.evaluate(projectCompletedWrites(candidate), effectiveMaxContextTokens, {
             ...budgetOptions,
           }));
     const initialSnapshot = await evaluateBudget(messages);
     const currentSnapshot = initialSnapshot;
     const decision = this.autoCompactionPolicy.evaluateSnapshot(initialSnapshot);
     const messageLimitExceeded = input.maxMessages !== undefined && messages.length > input.maxMessages;
-    if (decision.type !== "trigger" && !input.force && !messageLimitExceeded) {
+    if (decision.type !== "trigger" && !force && !messageLimitExceeded) {
       log("policy_skip", {
         decisionType: decision.type,
         snapshot: describeTokenBudgetSnapshot(decision.snapshot),
@@ -491,7 +493,7 @@ export class DefaultContextRuntime implements ContextRuntime {
     }
 
     const previous = this.ineffectiveCompactions.get(sessionId);
-    if (!input.force && initialSnapshot.ratio < 0.90 && previous
+    if (!force && initialSnapshot.ratio < 0.90 && previous
       && previous.effectiveContextTokens === (initialSnapshot.effectiveContextTokens ?? initialSnapshot.maxContextTokens)
       && messages.length >= previous.messages.length
       && previous.messages.every((message, index) =>
@@ -510,12 +512,16 @@ export class DefaultContextRuntime implements ContextRuntime {
       1,
       Math.floor(currentSnapshot.effectiveContextTokens ?? currentSnapshot.maxContextTokens),
     );
-    const targetPostTokens = Math.max(1, Math.floor(effectiveContextTokens * POST_COMPACTION_TARGET_RATIO));
+    const targetBase = input.manual ? Math.min(currentSnapshot.tokens, effectiveContextTokens) : effectiveContextTokens;
+    const targetPostTokens = Math.max(1, Math.floor(targetBase * POST_COMPACTION_TARGET_RATIO));
     const result = await this.compactionEngine.run({
-      trigger: "auto",
+      trigger: input.manual ? "manual" : "auto",
       messages,
       effectiveContextTokens,
       targetPostTokens,
+      // A manual command may arrive far below the normal trigger. Budget
+      // the tail against live messages rather than fixed tool definitions.
+      ...(input.manual ? { keepTailRatio: POST_COMPACTION_TARGET_RATIO } : {}),
       transcriptPath: input.transcriptPath,
       prepareSummaryRequest: input.prepareSummaryRequest,
       signal: input.abortSignal,
@@ -536,7 +542,7 @@ export class DefaultContextRuntime implements ContextRuntime {
 
     let finalResult: CompactionResult | undefined = summarySucceeded ? result : undefined;
     let postMessages = summarySucceeded
-      ? ensureTrailingUserMessage(buildPostCompactMessages(result))
+      ? buildPostCompactMessages(result, !input.manual)
       : messages;
     // A failed summary leaves the transcript byte-for-byte unchanged. Recount
     // that same request before deciding whether the 90% emergency tier is needed.
@@ -549,8 +555,8 @@ export class DefaultContextRuntime implements ContextRuntime {
       snapshot = await evaluateBudget(postMessages);
     }
     let snipApplied = false;
-    if (summarySucceeded && snapshot.ratio > POST_COMPACTION_TARGET_RATIO && this.snipEngine) {
-      const messageTokens = this.tokenBudget?.estimateMessagesTokens(postMessages);
+    if (summarySucceeded && snapshot.tokens > targetPostTokens && this.snipEngine) {
+      const messageTokens = this.tokenBudget?.estimateMessagesTokens(projectCompletedWrites(postMessages));
       const nonMessageTokens = messageTokens === undefined
         ? 0
         : Math.max(0, snapshot.tokens - messageTokens);
@@ -560,6 +566,7 @@ export class DefaultContextRuntime implements ContextRuntime {
         : targetPostTokens;
       const snip = this.snipEngine.snip(postMessages, {
         targetTotalTokens: snipTargetTokens,
+        continueTask: !input.manual,
       });
       postMessages = snip.messages;
       snapshot = await evaluateBudget(postMessages);
@@ -597,6 +604,14 @@ export class DefaultContextRuntime implements ContextRuntime {
       }
     }
 
+    if (input.manual && snapshot.ratio >= 1) {
+      // Manual failures never install a replacement. Publish the original budget.
+      return { type: "compacted", messages, snapshot: initialSnapshot, tier: "emergency",
+        error: "context_overflow_after_emergency_compaction" };
+    }
+    if (input.manual && snapshot.tokens >= initialSnapshot.tokens && finalResult?.summaryMessage) {
+      return { type: "skipped", snapshot: initialSnapshot };
+    }
     const overflowAfterEmergency = snapshot.ratio >= 1;
     if (snapshot.ratio > POST_COMPACTION_TARGET_RATIO && summarySucceeded) {
       this.ineffectiveCompactions.set(sessionId, {
@@ -606,7 +621,7 @@ export class DefaultContextRuntime implements ContextRuntime {
     } else {
       this.ineffectiveCompactions.delete(sessionId);
     }
-    if (!summarySucceeded && !snipApplied && !emergencyApplied && !overflowAfterEmergency) {
+    if (!input.manual && !summarySucceeded && !snipApplied && !emergencyApplied && !overflowAfterEmergency) {
       log("full_compaction_skipped", {
         reason: "no_effective_change",
         targetPostTokens,
@@ -672,6 +687,7 @@ export class DefaultContextRuntime implements ContextRuntime {
   private async runEmergencyCompaction(options: {
     messages: CanonicalMessage[];
     input: {
+      manual?: boolean;
       transcriptPath?: string;
       abortSignal?: AbortSignal;
       prepareSummaryRequest?: (messages: CanonicalMessage[]) => Promise<CanonicalModelRequest>;
@@ -715,11 +731,11 @@ export class DefaultContextRuntime implements ContextRuntime {
         turnId: options.turnId,
       });
       if (emergencyResult.summaryMessage && emergencyResult.error === undefined) {
-        messages = ensureTrailingUserMessage(buildPostCompactMessages({
+        messages = buildPostCompactMessages({
           ...emergencyResult,
           cacheReset: true,
           stablePrefix: [],
-        }));
+        }, !options.input.manual);
         changed = true;
         snapshot = await options.evaluateBudget(messages);
         options.log("emergency_summary", {
@@ -758,21 +774,30 @@ export class DefaultContextRuntime implements ContextRuntime {
       }
     }
 
-    const truncated = truncateHeadPreservingCheckpoint(messages, EMERGENCY_HEAD_KEEP_RATIO);
-    changed ||= !sameMessageSequence(messages, truncated);
-    messages = truncated;
-    snapshot = await options.evaluateBudget(messages);
+    const target = Math.floor(options.effectiveContextTokens * EMERGENCY_RECOVERY_RATIO);
+    const before = snapshot.tokens;
+    // A local estimate can differ from the assembled request. Recount and
+    // retry with just the mandatory history if the first cut still overflows.
+    for (const release of [before - target, Infinity]) {
+      const truncated = trimEmergencyHistory(messages, release,
+        group => this.tokenBudget!.estimateMessagesTokens(projectCompletedWrites(group)), !options.input.manual);
+      if (sameMessageSequence(messages, truncated)) break;
+      changed = true;
+      messages = truncated;
+      snapshot = await options.evaluateBudget(messages);
+      if (snapshot.ratio < 1) break;
+    }
     const diagnostics: ContextDiagnostic[] = [{
       code: "context_hard_truncate",
       severity: "error",
       message:
-        `Emergency head truncation kept approximately ${Math.round(EMERGENCY_HEAD_KEEP_RATIO * 100)}% ` +
-        `of the live history (tokens=${snapshot.tokens}, max=${snapshot.maxContextTokens}). ` +
+        "Emergency compaction retained the required context " +
+        `(tokens=${snapshot.tokens}, max=${snapshot.maxContextTokens}). ` +
         "Earlier live turns may be unavailable outside the durable transcript.",
     }];
     options.log("emergency_head_truncate", {
       snapshot: describeTokenBudgetSnapshot(snapshot),
-      keepRatio: EMERGENCY_HEAD_KEEP_RATIO,
+      before, target,
     });
     return {
       messages,

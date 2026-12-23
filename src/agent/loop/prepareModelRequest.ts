@@ -1,3 +1,4 @@
+import { projectCompletedWrites } from "../../context/projection/projectCompletedWrites.js";
 import {
   cloneMessages,
   materializeMediaReferences,
@@ -293,7 +294,7 @@ function normalizeMessagesForModelRequest(messages: CanonicalMessage[]): Canonic
     }
     out.push(message);
   }
-  return out;
+  return projectCompletedWrites(out);
 }
 
 function canMergeAssistantMessages(first: CanonicalMessage, second: CanonicalMessage): boolean {

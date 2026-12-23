@@ -201,6 +201,9 @@
     "loadEarlier": "加载更早的对话"
   },
   "context": {
+    "modelWindow": "模型总窗口",
+    "reservedOutput": "输出预留",
+    "overBudget": "超出预算",
     "tokenUnit": "tokens",
     "title": "上下文预算",
     "used": "已用",
@@ -382,6 +385,11 @@
     "executingTool": "执行工具中...",
     "generating": "正在生成回复",
     "compacting": "正在压缩上下文...",
+    "compactUsage": "请在已有会话中单独发送 /compact。",
+    "compactCooldown": "已跳过压缩，当时冷却还剩 {{seconds}} 秒",
+    "compactLength": "摘要达到输出上限，压缩未完成",
+    "compactEmpty": "模型返回空摘要",
+    "compactTimeout": "摘要请求超时",
     "compactFailed": "上下文压缩失败",
     "compactCancelled": "上下文压缩已停止",
     "compactingLevel": "正在触发 {{level}} 级压缩：{{label}}",
