@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import WorkspaceStep, { type WorkspaceStepProps } from './WorkspaceStep';
 
@@ -134,7 +134,7 @@ describe('WorkspaceStep', () => {
     const onWorkspacePathChange = vi.fn();
 
     renderStep({ onWorkspacePathChange });
-    fireEvent.click(screen.getByRole('button', { name: 'Choose file' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Choose folder' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Use test folder' }));
 
     await waitFor(() => {
@@ -142,14 +142,45 @@ describe('WorkspaceStep', () => {
     });
   });
 
-  it('uses the shared folder browser in the desktop app', async () => {
+  it('uses the native picker for onboarding and passes the current draft', async () => {
     const onWorkspacePathChange = vi.fn();
     const pickFolder = vi.fn(async () => '/tmp/from-desktop');
     window.pilotdeckDesktop = { pickFolder } as never;
+    renderStep({ onWorkspacePathChange, draft: { ...draft, workspacePath: '/tmp/initial' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Choose folder' }));
+    await waitFor(() => expect(onWorkspacePathChange).toHaveBeenCalledWith('/tmp/from-desktop'));
+    expect(pickFolder).toHaveBeenCalledWith('/tmp/initial');
+    expect(screen.queryByText('Use test folder')).toBeNull();
+  });
+
+  it('ignores repeated opens and a late native result after leaving setup', async () => {
+    const onWorkspacePathChange = vi.fn();
+    let finish!: (path: string) => void;
+    const pickFolder = vi.fn(() => new Promise<string>(resolve => { finish = resolve; }));
+    window.pilotdeckDesktop = { pickFolder } as never;
     renderStep({ onWorkspacePathChange });
-    fireEvent.click(screen.getByRole('button', { name: 'Choose file' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Use test folder' }));
-    expect(onWorkspacePathChange).toHaveBeenCalledWith('/tmp/from-browser');
-    expect(pickFolder).not.toHaveBeenCalled();
+    const browse = screen.getByRole('button', { name: 'Choose folder' });
+    fireEvent.click(browse);
+    fireEvent.click(browse);
+    expect(pickFolder).toHaveBeenCalledTimes(1);
+    cleanup();
+    await act(async () => { finish('/tmp/late'); });
+    expect(onWorkspacePathChange).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Git clone destination when the native dialog is cancelled', async () => {
+    const onWorkspacePathChange = vi.fn();
+    const pickFolder = vi.fn(async () => null);
+    window.pilotdeckDesktop = { pickFolder } as never;
+    render(<WorkspaceStep variant="dialog" draft={{ ...draft, workspacePath: '/tmp/clone', githubUrl: 'https://github.com/example/repo' }}
+      error="" progress="" isCreating={false} onWorkspacePathChange={onWorkspacePathChange}
+      onGithubUrlChange={vi.fn()} onTokenModeChange={vi.fn()} onSelectedGithubTokenChange={vi.fn()}
+      onNewGithubTokenChange={vi.fn()} onCancel={vi.fn()} onFinish={vi.fn()} />);
+    const browse = screen.getByRole('button', { name: 'Choose folder' }) as HTMLButtonElement;
+    fireEvent.click(browse);
+    await waitFor(() => expect(browse.disabled).toBe(false));
+    expect(pickFolder).toHaveBeenCalledWith('/tmp/clone');
+    expect(onWorkspacePathChange).not.toHaveBeenCalled();
+    expect(screen.queryByText('Use test folder')).toBeNull();
   });
 });

@@ -79,7 +79,7 @@ declare global {
       }) => void) => () => void;
       retryRuntime: () => Promise<void>;
       openRuntimeLog: () => Promise<void>;
-      pickFolder: () => Promise<string | null>;
+      pickFolder?: (initialPath?: string) => Promise<string | null>;
       pickSshIdentity?: () => Promise<string | null>;
       openDirectory?: (directory: string) => Promise<boolean>;
       pickFiles?: (request: { inputId: string; accept: string; multiple: boolean; directory: boolean }) => Promise<'selected' | 'canceled' | 'busy'>;

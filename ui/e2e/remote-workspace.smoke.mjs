@@ -39,6 +39,10 @@ try {
         { name: 'local-demo', displayName: 'Local demo', fullPath: '/fixture/local', executionHost: 'This computer', sessions: [] },
         { name: 'remote-demo', displayName: 'Remote demo', fullPath: '/fixture/metadata', location: { kind: 'ssh', connectionId: 'fixture-host', rootPath: '/srv/demo' }, executionHost: 'Development', remoteLabel: 'Development:/srv/demo', sessions: [] },
       ];
+      else if (p === '/api/remote/connections') body = { connections: [{ id: 'fixture-host', name: 'Development', host: 'example.com' }] };
+      else if (p === '/api/browse-filesystem') body = { path: '/workspace', suggestions: [] };
+      else if (p === '/api/remote/connections/fixture-host/browse') body = { path: '/remote', entries: [] };
+      else if (p === '/api/browse-filesystem/native-folder') errors.push('Opened the server OS dialog from the browser');
       else if (p === '/api/remote/projects/remote-demo/tasks') errors.push('Unexpected task polling');
       else if (p === '/api/remote/projects/remote-demo/check' || p === '/api/remote/projects/remote-demo/reconnect') {
         body = { elapsedMs: 12 };
@@ -63,6 +67,20 @@ try {
     });
     await page.routeWebSocket('**/ws**', socket => socket.onMessage(message => { if (JSON.parse(String(message)).type === 'ping') socket.send(JSON.stringify({ type: 'pong' })); }));
     await page.goto(`${base}/p/local-demo`);
+    const button = (en, zh) => page.getByRole('button', { name: language === 'en' ? en : zh, exact: true });
+    await button('Create new project', '创建新项目').click();
+    const location = button('Select project location', '选择项目位置');
+    await expect(location).toContainText(language === 'en' ? 'Current server' : '当前服务器');
+    await button('Choose folder', '选择文件夹').click();
+    await button('Use this folder', '使用此文件夹').click();
+    await expect(page.getByText('/workspace', { exact: true })).toBeVisible();
+    await location.click();
+    await page.getByRole('menuitemradio', { name: /Development/ }).click();
+    await button('Choose remote folder', '选择远程文件夹').click();
+    await button('Use this folder', '使用此文件夹').click();
+    await expect(page.getByText('/remote', { exact: true })).toBeVisible();
+    await expect(page.getByRole('textbox', { name: language === 'en' ? 'Project name' : '项目名称' })).toHaveValue('remote');
+    await button('Cancel', '取消').click();
     try { await page.getByText('Remote demo', { exact: true }).click({ button: 'right' }); }
     catch (error) { await page.screenshot({ path: path.join(output, 'failure.png') }); await fs.writeFile(path.join(output, 'failure.txt'), await page.locator('body').innerText()); throw error; }
     await page.getByRole('menuitem', { name: language === 'en' ? 'Browse remote files' : '浏览远程文件' }).click();
@@ -112,6 +130,6 @@ try {
     await expect(connected).toBeVisible();
     expect(errors).toEqual([]);
     await context.close();
-    console.log(`PASS: ${language} ${theme}, remote context navigation, live file tree, ports and connection actions`);
+    console.log(`PASS: ${language} ${theme}, workspace pickers, remote context navigation, live file tree, ports and connection actions`);
   }
 } finally { await browser.close(); }
