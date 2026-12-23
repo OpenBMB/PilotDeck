@@ -129,6 +129,24 @@ describe('project location selection', () => {
     await waitFor(() => expect(createWorkspace).toHaveBeenCalledWith({ workspaceType: 'existing', path: 'D:\\work\\C', displayName: 'Custom' }));
     expect(post).not.toHaveBeenCalled();
   });
+  it('returns keyboard focus to the trigger after native selection or cancellation', async () => {
+    let finish!: (result: string | null) => void;
+    const pickFolder = vi.fn(() => {
+      // A native dialog takes keyboard focus away from the renderer.
+      (document.activeElement as HTMLElement).blur();
+      return new Promise<string | null>(resolve => { finish = resolve; });
+    });
+    window.pilotdeckDesktop = { pickFolder } as never;
+    render(<CreateWorkspaceModal onClose={vi.fn()} />);
+    for (const result of ['/work/demo', null]) {
+      const trigger = screen.getByRole('button', { name: result ? '添加文件夹' : '更换文件夹' });
+      trigger.focus();
+      fireEvent.click(trigger);
+      expect(trigger.hasAttribute('disabled')).toBe(true);
+      await act(async () => { finish(result); });
+      expect(document.activeElement).toBe(screen.getByRole('button', { name: '更换文件夹' }));
+    }
+  });
   it('never sends SSH paths to the native picker, even when changing a selected folder', async () => {
     const pickFolder = vi.fn();
     window.pilotdeckDesktop = { pickFolder } as never;

@@ -49,6 +49,11 @@ function FolderPicker({ initialPath, selectFile = false, source, autoAdvanceOnSe
   const [creating, setCreating] = useState(false);
   const [createError, setCreateError] = useState('');
   const newFolderFormId = useId();
+  const newFolderButton = useRef<HTMLButtonElement>(null);
+  const newFolderInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (createError && !creating) newFolderInput.current?.focus();
+  }, [createError, creating]);
   const editFolder = (value: string | null) => {
     setNewFolder(value);
     setCreateError('');
@@ -69,9 +74,13 @@ function FolderPicker({ initialPath, selectFile = false, source, autoAdvanceOnSe
   const current = columns[columns.length - 1];
   const currentPath = current?.path || '';
   const titleId = useId();
+  const cancelDraft = () => {
+    editFolder(null);
+    newFolderButton.current?.focus();
+  };
   const dismiss = () => {
     if (creating) return;
-    if (newFolder !== null) editFolder(null);
+    if (newFolder !== null) cancelDraft();
     else onClose();
   };
   const latest = useRef(dismiss);
@@ -214,10 +223,7 @@ function FolderPicker({ initialPath, selectFile = false, source, autoAdvanceOnSe
   };
   const create = async () => {
     if (!canCreate) return;
-    if (current?.suggestions.some(entry => entry.name === name)) {
-      setCreateError(label('alreadyExists'));
-      return;
-    }
+    // Listings are cached and paginated. Only the exclusive mkdir knows if the name is still taken.
     const request = ++sequence.current;
     setCreating(true); setCreateError('');
     let path: string | null;
@@ -250,7 +256,7 @@ function FolderPicker({ initialPath, selectFile = false, source, autoAdvanceOnSe
   };
   const shortcut = (path: string, name: string, icon: React.ReactNode) => <button key={path} type="button" className={currentPath === path ? 'is-selected' : ''} title={path} disabled={creating} onClick={() => void navigate(path)}>{icon}<span>{name}</span></button>;
   const common = home?.suggestions.filter(f => ['desktop', 'documents', 'downloads', 'workspace', 'projects', '桌面', '文档', '下载'].includes(f.name.toLowerCase())) || [];
-  const toolbarButton = (key: string, icon: React.ReactNode, action: () => void, disabled = false, pressed?: boolean) => <button type="button" title={label(key)} aria-label={label(key)} aria-pressed={pressed} onClick={action} disabled={disabled || creating}>{icon}</button>;
+  const toolbarButton = (key: string, icon: React.ReactNode, action: () => void, disabled = false, pressed?: boolean, ref?: React.Ref<HTMLButtonElement>) => <button ref={ref} type="button" title={label(key)} aria-label={label(key)} aria-pressed={pressed} onClick={action} disabled={disabled || creating}>{icon}</button>;
 
   return createPortal(<div data-modal-overlay className="folder-picker-overlay">
     <div ref={panel} className={`folder-picker${source ? ' folder-picker-remote' : ''}`} role="dialog" data-dialog-surface aria-modal="true" aria-labelledby={titleId} onKeyDown={event => {
@@ -275,7 +281,7 @@ function FolderPicker({ initialPath, selectFile = false, source, autoAdvanceOnSe
         <label className="folder-picker-search"><Search size={15} /><input ref={searchInput} aria-label={label('search')} placeholder={label('search')} value={search} onChange={e => setSearch(e.target.value)} /></label>
         {toolbarButton(hidden ? 'hideHidden' : 'showHidden', hidden ? <Eye /> : <EyeOff />, () => setHidden(!hidden), false, hidden)}
         {toolbarButton('refresh', <RefreshCw />, () => { cache.current.clear(); void navigate(currentPath); }, busy || !currentPath)}
-        {toolbarButton('createFolder', <FolderPlus />, () => editFolder(newFolder === null ? '' : null), unavailable && newFolder === null)}
+        {toolbarButton('createFolder', <FolderPlus />, () => editFolder(newFolder === null ? '' : null), unavailable && newFolder === null, undefined, newFolderButton)}
       </div>
       <div className="folder-picker-content">
         <aside className="folder-picker-shortcuts">
@@ -291,11 +297,11 @@ function FolderPicker({ initialPath, selectFile = false, source, autoAdvanceOnSe
         <main className="folder-picker-main">
           {newFolder !== null && <form id={newFolderFormId} className="folder-picker-new" onSubmit={e => { e.preventDefault(); e.stopPropagation(); void create(); }}>
             <FolderPlus size={17} />
-            <input aria-label={label('newFolderName')} autoFocus placeholder={label('newFolderName')} value={newFolder}
+            <input ref={newFolderInput} aria-label={label('newFolderName')} autoFocus placeholder={label('newFolderName')} value={newFolder}
               disabled={creating} onChange={e => editFolder(e.target.value)}
               onKeyDown={e => { if (isImeEnterEvent(e)) e.preventDefault(); }} />
             {selectFile && <button type="submit" disabled={!canCreate}>{label('create')}</button>}
-            <button type="button" disabled={creating} onClick={() => editFolder(null)} aria-label={label('cancel')}><X size={16} /></button>
+            <button type="button" disabled={creating} onClick={cancelDraft} aria-label={label('cancel')}><X size={16} /></button>
           </form>}
           {(error || createError) && <p className="folder-picker-error" role="alert">{error || createError}</p>}
           <div ref={scroller} className="folder-picker-columns" aria-busy={busy}>

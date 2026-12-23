@@ -3,6 +3,14 @@ import { useEffect, useRef, useState } from 'react';
 export function useWorkspaceFolderPicker(initialPath: string | undefined, onSelect: (path: string) => void) {
   const [mode, setMode] = useState<'idle' | 'native' | 'browser'>('idle');
   const pending = useRef(false);
+  const nativeTrigger = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    // The trigger is disabled until the native dialog (or its fallback) closes.
+    if (mode === 'idle') {
+      nativeTrigger.current?.focus();
+      nativeTrigger.current = null;
+    }
+  }, [mode]);
   useEffect(() => () => { pending.current = false; }, []);
 
   const open = async (target: 'local' | 'ssh' = 'local') => {
@@ -13,6 +21,7 @@ export function useWorkspaceFolderPicker(initialPath: string | undefined, onSele
       return;
     }
 
+    nativeTrigger.current = document.activeElement instanceof HTMLButtonElement ? document.activeElement : null;
     pending.current = true;
     setMode('native');
     let folder: string | null;

@@ -93,6 +93,9 @@ try {
       await expect(confirm).toBeDisabled();
     };
     await startFolder();
+    await newFolder.press('Escape');
+    await expect(button('Create new folder', '新建文件夹')).toBeFocused();
+    await page.keyboard.press('Enter');
     await newFolder.fill('web draft');
     await newFolder.press('Enter');
     await expect(page.getByText('/workspace/web draft', { exact: true })).toBeVisible();
@@ -108,6 +111,7 @@ try {
     await confirm.click();
     await expect(page.getByText(language === 'en' ? 'A file or folder with this name already exists.' : '已存在同名文件或文件夹')).toBeVisible();
     await expect(newFolder).toHaveValue('exists');
+    await expect(newFolder).toBeFocused();
     await newFolder.fill('资料 1');
     await confirm.click();
     await expect(newFolder).toHaveCount(0);
