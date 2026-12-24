@@ -970,7 +970,7 @@ export default function Composer({
                 }}
               />
 
-              {attachedImages.length > 0 || fileReferences.length > 0 || attachmentLimitError ? (
+              {attachedImages.length > 0 || fileReferences.length > 0 ? (
                 <div className="pd-composer-attachment-panel min-w-0">
                   {attachedImages.length > 0 && (
                     <ComposerAttachments
@@ -1001,7 +1001,7 @@ export default function Composer({
                       ))}
                     </div>
                   )}
-                  {attachmentLimitError && (
+                  {attachedImages.length > 0 && attachmentLimitError && (
                     <div role="alert" className="px-2 py-1 text-xs text-[var(--pd-warning-ink)]">
                       {attachmentLimitError}
                     </div>
@@ -1148,6 +1148,9 @@ export default function Composer({
                 />
               </div>
 
+              {isAbortPending && showStopWait && (
+                <div role="status" className="px-2 text-right text-xs text-muted-foreground">{t("input.stopWait")}</div>
+              )}
               <div className="pd-composer-control-row flex flex-wrap items-center gap-x-2 gap-y-1 px-1 pt-1">
                 <div className="pd-composer-toolbar-left flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                   <div>
@@ -1779,9 +1782,6 @@ export default function Composer({
                     ) : null}
                   </div>
 
-                  {isAbortPending && showStopWait && (
-                    <span role="status" className="text-xs text-muted-foreground">{t("input.stopWait")}</span>
-                  )}
                   {primaryAction === "stop" ? (
                     <button
                       type="button"

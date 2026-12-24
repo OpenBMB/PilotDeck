@@ -80,11 +80,30 @@ test('mixed attachments share the input surface, scroll horizontally and collaps
   expect(first.y).toBe(last.y);
   expect(first.y + first.height).toBeLessThanOrEqual((await editor.boundingBox()).y);
   expect(await surface.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-  await surface.getByRole('button', { name: 'Scroll attachments right' }).click();
+  const next = surface.getByRole('button', { name: 'Scroll attachments right' });
+  const previous = surface.getByRole('button', { name: 'Scroll attachments left' });
+  const rail = surface.getByRole('group', { name: '3 attachments' });
+  await expect(next).toBeVisible();
+  const bounds = await rail.boundingBox();
+  expect((await next.boundingBox()).x).toBeGreaterThanOrEqual(bounds.x + bounds.width);
+  await next.click();
+  await expect(preview(files[0].name)).toBeInViewport({ ratio: 0.99 });
+  await next.click();
   await expect(preview(files[1].name)).toBeInViewport({ ratio: 0.99 });
+  const back = await previous.boundingBox();
+  expect(back.x + back.width).toBeLessThanOrEqual(bounds.x);
   await preview(files[1].name).click();
   await expect(page.getByRole('dialog').locator('pre')).toHaveText('Example');
   await page.keyboard.press('Escape');
+  await previous.click();
+  await expect(preview(files[0].name)).toBeInViewport({ ratio: 0.99 });
+  await previous.click();
+  await expect(preview(image.name)).toBeInViewport({ ratio: 0.99 });
+  await page.setViewportSize({ width: 900, height: 760 });
+  await expect(next).toHaveCount(0);
+  await expect(previous).toHaveCount(0);
+  await page.setViewportSize({ width: 400, height: 760 });
+  await expect(next).toBeVisible();
   for (const file of [...files.toReversed(), image]) {
     await surface.getByRole('button', { name: 'Remove attachment ' + file.name, exact: true }).click();
   }
@@ -93,6 +112,7 @@ test('mixed attachments share the input surface, scroll horizontally and collaps
 });
 
 test('themed send and stop share a circle and preserve queue and abort behavior', async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 400, height: 760 });
   const { surface, frames } = await openChat(page, baseURL, 'light');
   const editor = surface.locator('textarea');
   const send = surface.getByRole('button', { name: 'Send', exact: true });
@@ -116,6 +136,11 @@ test('themed send and stop share a circle and preserve queue and abort behavior'
   await expect(surface.getByRole('button', { name: 'Queue message' })).toBeEnabled();
   await editor.fill('');
   await expect(stop).toHaveCSS('background-color', accent);
+  const beforeStop = await stop.boundingBox();
   await stop.click();
   await expect.poll(() => frames.filter(frame => frame.type === 'abort-session')).toMatchObject([{ sessionId: 'web:composer' }]);
+  await expect(surface.getByRole('status')).toHaveText('Waiting for stop confirmation…');
+  const stopping = surface.getByRole('button', { name: /Stopping/ });
+  await expect(stopping).toBeDisabled();
+  expect(await stopping.boundingBox()).toEqual(beforeStop);
 });
