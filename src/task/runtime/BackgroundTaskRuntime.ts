@@ -369,7 +369,7 @@ export class BackgroundTaskRuntime {
   getOutput(taskId: string, offset: number, maxBytes?: number): PilotDeckTaskOutputSlice {
     const entry = this.entries.get(taskId);
     if (!entry) throw new Error(`Unknown taskId: ${taskId}`);
-    return entry.output.readSlice(offset, maxBytes);
+    return entry.output.readSlice(offset, maxBytes, entry.task.status !== "running" && entry.task.status !== "pending");
   }
 
   /** Convenience used in tests: `await runtime.waitFor(taskId)`. */

@@ -8,6 +8,8 @@ Todo updates use stable IDs and explicit merge/cancellation semantics. Shell and
 
 Foreground `bash` decodes stdout and stderr independently. Windows also detects legacy GB18030 output. Malformed or incomplete characters in the selected encoding appear as `�` in streamed progress and in the command result. Cancellation before dispatch skips the command. Cancellation during execution returns `tool_aborted` with collected output. Windows drains active output after shell exit and detaches inherited pipes once idle.
 
+Windows encoding detection buffers non-ASCII output until a line break, 4096 bytes, process completion, or invalid UTF-8 selects GB18030. This reduces chunk-dependent guesses; encodings with identical valid byte prefixes remain inherently ambiguous. Background task output pages retain incomplete UTF-8 tails and resume from the last delivered byte; a page too small for one character can return no content and the same offset.
+
 `terminal` keeps an interactive PTY across calls and turns, independently of each observation deadline. Hosts supply and dispose a session-owned runtime; ordinary `bash` calls still start fresh shells. See the [persistent terminal contract](../runtime/terminal/README.md) for input, output cursors, permissions and checkpoint lifetimes.
 
 `read_file` validates image files and returns image content within the tool's byte budget. The agent can store large results as media references. Routing uses the actual target's capabilities to decide what image content to send.

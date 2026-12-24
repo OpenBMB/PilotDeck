@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+function completeUnicodePrefix(text: string, length: number): string {
+  let end = Math.min(length, text.length);
+  const last = text.charCodeAt(end - 1);
+  // A stream update or animation frame may end between UTF-16 surrogates.
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return text.slice(0, end);
+}
+
 /** Reveal text at the same pace on 60/120 Hz displays, draining the final tail. */
 export function useTypewriter(fullText: string, isStreaming: boolean, baseCharsPerFrame = 3, {
   enabled = true, animateOnMount = false, restoreOnMount = false,
@@ -70,5 +78,7 @@ export function useTypewriter(fullText: string, isStreaming: boolean, baseCharsP
     lastTimeRef.current = null;
   }, []);
 
-  return !enabled || (!hasStreamedRef.current && !isStreaming) ? fullText : fullText.slice(0, displayLen);
+  return !enabled || (!hasStreamedRef.current && !isStreaming)
+    ? fullText
+    : completeUnicodePrefix(fullText, displayLen);
 }

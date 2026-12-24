@@ -29,7 +29,10 @@ export type PilotDeckCommandRunner = {
 type SpawnShell = typeof spawn;
 
 export class NodeShellCommandRunner implements PilotDeckCommandRunner {
-  constructor(private readonly spawnShell: SpawnShell = spawn) {}
+  constructor(
+    private readonly spawnShell: SpawnShell = spawn,
+    private readonly createOutputDecoder: () => ShellOutputDecoder = createShellOutputDecoder,
+  ) {}
 
   run(command: string, options: PilotDeckCommandOptions): Promise<PilotDeckCommandResult> {
     const startedAt = Date.now();
@@ -97,8 +100,8 @@ export class NodeShellCommandRunner implements PilotDeckCommandRunner {
       }
 
       const onAbort = () => terminate("abort");
-      const stdoutDecoder = createShellOutputDecoder();
-      const stderrDecoder = createShellOutputDecoder();
+      const stdoutDecoder = this.createOutputDecoder();
+      const stderrDecoder = this.createOutputDecoder();
 
       function appendOutput(stream: "stdout" | "stderr", text: string) {
         if (!text) return;
@@ -211,7 +214,8 @@ function createWindowsShellOutputDecoder(): ShellOutputDecoder {
       const bytes = pending.length ? Buffer.concat([pending, chunk]) : chunk.subarray(first);
       decoder = detectWindowsEncoding(bytes, utf8Decoder);
       if (!decoder) {
-        // Only the incomplete first character (at most three bytes) is held.
+        // Probe across transport chunks rather than committing on an ambiguous
+        // first character. Bound buffering for commands without line breaks.
         pending = Buffer.from(bytes);
         return ascii;
       }
@@ -220,19 +224,20 @@ function createWindowsShellOutputDecoder(): ShellOutputDecoder {
       return ascii + decoder.decode(bytes, { stream: true });
     },
     flush() {
-      const tail = decoder ? decoder.decode() : pending.toString("utf8");
+      const selected = decoder ?? detectWindowsEncoding(pending, utf8Decoder, true) ?? utf8Decoder;
+      const tail = decoder ? decoder.decode() : selected.decode(pending);
       pending = Buffer.alloc(0);
       return tail;
     },
   };
 }
 
-function detectWindowsEncoding(bytes: Buffer, utf8Decoder: TextDecoder): TextDecoder | undefined {
+function detectWindowsEncoding(bytes: Buffer, utf8Decoder: TextDecoder, final = false): TextDecoder | undefined {
   // Strict decoding is only a probe. Once selected, the actual decoder must
   // accept arbitrary bytes, including a partial character at process exit.
   try {
     const probe = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-    if (!probe.decode(bytes, { stream: true })) return undefined;
+    probe.decode(bytes, { stream: true });
   } catch {
     try {
       return new TextDecoder("gb18030");
@@ -240,5 +245,5 @@ function detectWindowsEncoding(bytes: Buffer, utf8Decoder: TextDecoder): TextDec
       // A Node build without this legacy encoding can still display lossy UTF-8.
     }
   }
-  return utf8Decoder;
+  return final || bytes.includes(0x0a) || bytes.length >= 4096 ? utf8Decoder : undefined;
 }

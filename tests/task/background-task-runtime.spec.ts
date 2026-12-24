@@ -35,6 +35,21 @@ class FakeChild extends EventEmitter {
   }
 }
 
+test("BackgroundTaskRuntime retains a partial Chinese character between live reads", async () => {
+  const child = new FakeChild();
+  const runtime = new BackgroundTaskRuntime({ spawn: (() => child) as never });
+  const task = await runtime.start({ command: "synthetic", cwd: process.cwd(), sessionId: "s1", agentId: "a1" });
+  const bytes = Buffer.from("\u4f1a\u8bae");
+  child.stdout.write(bytes.subarray(0, 4));
+  const first = runtime.getOutput(task.taskId, 0);
+  assert.equal(first.content, "\u4f1a");
+  assert.equal(first.nextOffset, 3);
+  child.stdout.write(bytes.subarray(4));
+  child.finish(0);
+  await runtime.waitFor(task.taskId);
+  assert.equal(runtime.getOutput(task.taskId, first.nextOffset).content, "\u8bae");
+});
+
 test("BackgroundTaskRuntime tracks output and emits one completion", async () => {
   const child = new FakeChild();
   let invocation: { command: string; args: string[]; options: Record<string, unknown> } | undefined;
