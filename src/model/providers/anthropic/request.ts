@@ -1,3 +1,4 @@
+import { toolLoadingPlan } from "../../protocol/toolLoading.js";
 import type {
   CanonicalContentBlock,
   CanonicalMessage,
@@ -32,7 +33,7 @@ export type AnthropicRequestBody = {
 };
 
 type AnthropicMessage = {
-  role: "user" | "assistant";
+  role: "user" | "assistant" | "system";
   content: unknown[];
 };
 
@@ -40,6 +41,7 @@ type AnthropicTool = {
   name: string;
   description?: string;
   input_schema: Record<string, unknown>;
+  defer_loading?: boolean;
   cache_control?: { type: "ephemeral"; ttl: "5m" };
 };
 
@@ -65,7 +67,9 @@ export function buildAnthropicRequest(
   // user-supplied tools so the dispatch order is stable, but Anthropic
   // does not actually care about ordering. We force `tool_choice` to point
   // at it unless `outputSchema.strict === false`.
-  const baseTools = request.tools?.map(toAnthropicTool) ?? [];
+  const plan = toolLoadingPlan(request, model, provider);
+  const baseTools = request.tools?.map(tool => plan.deferred(tool)
+    ? { ...toAnthropicTool(tool), defer_loading: true } : toAnthropicTool(tool)) ?? [];
   const outputTool = request.outputSchema
     ? toAnthropicStructuredOutputTool(request.outputSchema)
     : null;
@@ -103,9 +107,15 @@ export function buildAnthropicRequest(
   return {
     model: request.model,
     max_tokens: request.maxOutputTokens ?? model.capabilities.maxOutputTokens,
-    messages: request.messages.map((message, index) =>
-      toAnthropicMessage(message, cacheBreakpoints?.has(index) ?? false),
-    ),
+    messages: request.messages.flatMap((message, index): AnthropicMessage[] => {
+      const current = toAnthropicMessage(message, cacheBreakpoints?.has(index) ?? false,
+        plan.mode === "tool_reference" ? plan.byCall : undefined);
+      const additions = plan.afterMessage.get(index);
+      if (!additions || plan.mode !== "tool_addition") return [current];
+      return [current, { role: "system", content: additions.map(tool => ({
+        type: "tool_addition", tool: { type: "tool_reference", name: tool.name },
+      })) }];
+    }),
     system: request.systemPrompt
       ? (request.cachePlan?.system === true
         || (request.cachePlan === undefined && request.cacheBreakpoints !== undefined))
@@ -142,8 +152,16 @@ function toAnthropicStructuredOutputTool(
 function toAnthropicMessage(
   message: CanonicalMessage,
   markCacheBreakpoint: boolean,
+  references?: Map<string, CanonicalToolSchema[]>,
 ): AnthropicMessage {
-  const content = messageContent(message).map(toAnthropicContentBlock);
+  const content = messageContent(message).map(block => {
+    if (block.type === "tool_result" || block.type === "tool_result_reference") {
+      const tools = references?.get(block.toolCallId);
+      if (tools) return { type: "tool_result", tool_use_id: block.toolCallId,
+        content: tools.map(tool => ({ type: "tool_reference", tool_name: tool.name })) };
+    }
+    return toAnthropicContentBlock(block);
+  });
 
   // A4: attach `cache_control: { type: "ephemeral", ttl: "5m" }` to the
   // last cacheable content block. Anthropic thinking blocks cannot carry a

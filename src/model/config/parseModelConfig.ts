@@ -253,6 +253,16 @@ function parseCapabilities(
 
   const capabilities = rawCapabilities as RawCapabilities;
   const overrides: Partial<ModelCapabilities> = {};
+  const loading = capabilities.toolLoading;
+  if (loading !== undefined) {
+    if (loading === "incremental"
+      || (protocol === "openai-responses" && (loading === "additional_tools" || loading === "tool_search"))
+      || (protocol === "anthropic" && (loading === "tool_addition" || loading === "tool_reference"))) {
+      overrides.toolLoading = loading;
+    } else {
+      throw new ModelConfigError("invalid_capabilities", "Capability toolLoading must match the provider protocol.");
+    }
+  }
 
   for (const key of [
     "supportsToolUse",

@@ -180,6 +180,9 @@ export type CanonicalMessage = {
 };
 
 export type CanonicalToolSchema = {
+  /** Request-only discovery metadata. Provider adapters lower it to native items when supported. */
+  isToolDirectory?: boolean;
+  loadedBy?: string;
   name: string;
   description?: string;
   inputSchema: Record<string, unknown>;

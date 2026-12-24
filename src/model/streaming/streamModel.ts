@@ -1,3 +1,4 @@
+import { rejectNativeToolLoading } from "../protocol/toolLoading.js";
 import { sanitizeProviderBody } from "../request/sanitizeProviderBody.js";
 import { MODEL_RETRY_DEFAULTS, StreamRetryBudget } from "../config/retryDefaults.js";
 import { normalizeModelError } from "../errors/normalizeModelError.js";
@@ -98,7 +99,7 @@ export async function complete(
       }
 
       const body = buildModelRequest(nonStreamingRequest, config);
-      const response = await sendProviderRequest(provider, body, false, options.fetch ?? fetch, options.signal, options);
+      const response = await sendWithToolFallback(provider, nonStreamingRequest, config, body, options);
       if (!response.ok) {
         const raw = await readErrorBody(response, options.signal);
         const error = normalizeModelError(provider.id, provider.protocol, raw, response.status);
@@ -178,7 +179,7 @@ export async function* streamModel(
     }
     let response: Response;
     try {
-      response = await sendProviderRequest(provider, body, true, options.fetch ?? fetch, options.signal, options, endpointSelection);
+      response = await sendWithToolFallback(provider, currentRequest, config, body, options, endpointSelection);
     } catch (error) {
       throwIfAborted(options.signal);
       if (isRetryableStreamError(error) && takeRetry(error)) {
@@ -726,6 +727,30 @@ function delay(ms: number, signal?: AbortSignal): Promise<void> {
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = LITELLM_COMPLETION_HTTP_FALLBACK_MS;
+
+/** Only negotiate on an explicit wire-format rejection, before any output.
+ * Permission, auth, network and unrelated validation errors keep their normal path. */
+async function sendWithToolFallback(provider: ProviderConfig, request: CanonicalModelRequest,
+  config: ModelConfig, body: ReturnType<typeof buildModelRequest>, options: ModelRuntimeOptions,
+  selection?: StreamEndpointSelection): Promise<Response> {
+  const send = (payload: typeof body) => sendProviderRequest(provider, payload, !!request.stream,
+    options.fetch ?? fetch, options.signal, options, selection);
+  const response = await send(body);
+  if ((response.status !== 400 && response.status !== 422) || !request.tools?.some(tool => tool.isToolDirectory)) return response;
+  const native = ("input" in body && (body.input.some(item => "type" in item && item.type === "additional_tools")
+    || body.tools?.some(tool => tool.type === "tool_search")))
+    || ("messages" in body && body.tools?.some(tool => "defer_loading" in tool && tool.defer_loading));
+  if (!native) return response;
+  const text = JSON.stringify(await readErrorBody(response.clone(), options.signal));
+  if (!/\b(additional_tools|defer_loading|tool_addition|tool_reference|tool_search(?:_call|_output)?)\b/i.test(text)
+    || !/unknown|unrecognized|unexpected|unsupported|not (support(?:ed)?|allowed|permitted)|extra_forbidden|union_tag_invalid|invalid (?:value|type)/i.test(text)) {
+    return response;
+  }
+  rejectNativeToolLoading(provider, request.model);
+  if (selection && selection.budget.limit > 0 && !selection.budget.take()) return response;
+  void response.body?.cancel().catch(() => undefined);
+  return send(buildModelRequest(request, config));
+}
 
 async function sendProviderRequest(
   provider: ProviderConfig,
