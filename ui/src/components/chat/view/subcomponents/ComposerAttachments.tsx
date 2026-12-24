@@ -34,17 +34,33 @@ export default function ComposerAttachments({ files, uploading, errors, onRemove
     return () => observer.disconnect();
   }, [files, updateEdges]);
   const scroll = (direction: number) => railRef.current?.scrollBy({ left: direction * railRef.current.clientWidth * 0.8, behavior: 'smooth' });
-  return <div className="w-full min-w-0">
-    <div className="mb-1 text-xs text-neutral-500">{t('attachmentPreview.count', { count: files.length })}</div>
-    <div className="flex min-w-0 items-center gap-1">
-      {edges.left && <button type="button" onClick={() => scroll(-1)} aria-label={t('attachmentPreview.scrollPrevious')} className="shrink-0 rounded p-1"><ChevronLeft size={18} /></button>}
-      <div ref={railRef} onScroll={updateEdges} className="flex min-w-0 flex-1 gap-3 overflow-x-auto px-2 py-3 [scrollbar-width:thin]">
-        {files.map((file, index) => <div key={fileKeys.current.get(file)} className="shrink-0"><ImageAttachment file={file}
-          onPreview={() => setPreview(file)} onRemove={() => onRemove(index)} onRetry={() => onRetry(file)}
-          uploadProgress={uploading.get(file)} error={errors.get(file)} /></div>)}
+  const scrollButton = 'absolute top-1/2 z-10 -translate-y-1/2 rounded-full border border-border bg-popover p-1 text-popover-foreground shadow-sm hover:bg-secondary';
+  return (
+    <div role="group" aria-label={t('attachmentPreview.count', { count: files.length })} className="relative min-w-0">
+      {edges.left && (
+        <button type="button" onClick={() => scroll(-1)} aria-label={t('attachmentPreview.scrollPrevious')} className={`${scrollButton} left-0`}>
+          <ChevronLeft size={16} />
+        </button>
+      )}
+      <div ref={railRef} onScroll={updateEdges} className="flex gap-3.5 overflow-x-auto overscroll-x-contain p-2 [scrollbar-width:none]">
+        {files.map((file, index) => (
+          <ImageAttachment
+            key={fileKeys.current.get(file)}
+            file={file}
+            onPreview={() => setPreview(file)}
+            onRemove={() => onRemove(index)}
+            onRetry={() => onRetry(file)}
+            uploadProgress={uploading.get(file)}
+            error={errors.get(file)}
+          />
+        ))}
       </div>
-      {edges.right && <button type="button" onClick={() => scroll(1)} aria-label={t('attachmentPreview.scrollNext')} className="shrink-0 rounded p-1"><ChevronRight size={18} /></button>}
+      {edges.right && (
+        <button type="button" onClick={() => scroll(1)} aria-label={t('attachmentPreview.scrollNext')} className={`${scrollButton} right-0`}>
+          <ChevronRight size={16} />
+        </button>
+      )}
+      {preview && files.includes(preview) && <AttachmentPreview files={files} initialFile={preview} onClose={close} />}
     </div>
-    {preview && files.includes(preview) && <AttachmentPreview files={files} initialFile={preview} onClose={close} />}
-  </div>;
+  );
 }
