@@ -8,6 +8,8 @@ Automatic compaction starts at the configured warning threshold (75% by default)
 
 The standalone `/compact` command stays in the session queue and cannot be steered into a running turn. It may retry during automatic cooldown. It adds neither a user prompt nor a continuation instruction. Success is reported only after a smaller, sendable checkpoint has been saved. Successful `write_file` calls keep their path and a content placeholder in subsequent model requests. Failed or pending writes, original transcript entries and review data remain intact.
 
+Five consecutive failed summary passes in one turn stop automatic compaction and end the turn with an explicit recovery error, without replacing history. Cooldown skips and cancellations do not count; internal provider retries count as one pass. A successful summary or a new turn resets the count. Manual `/compact` bypasses the retry limit and cooldown.
+
 Context summaries expose category estimates without full prompt payloads. Full diagnostic snapshots require an explicit authenticated request.
 
 Live summary requests preserve the original system prompt, tools, reasoning settings, cache markers and message prefix, then append summary instructions. Forced tool choices are disabled; automatic tool choice remains unchanged, and tool-call responses are rejected rather than executed. Tool payload projection is used only when the complete summary request exceeds its input budget. Fragmented requests clear stale cache markers.

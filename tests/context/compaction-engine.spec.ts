@@ -986,6 +986,96 @@ test("summary failures preserve the original transcript and cool down retries", 
   assert.equal(summaryRequests.length, 1);
 });
 
+for (const failure of ["backend", "length"] as const) {
+test(`five failed summary passes stop automatic retries without replacing history: ${failure}`, async (t) => {
+  let now = 1_000_000;
+  t.mock.method(Date, "now", () => now);
+  let calls = 0;
+  const engine = new CompactionEngine({
+    provider: "local", model_: "local-chat",
+    model: { async *stream() {
+      calls++;
+      if (failure === "length") {
+        yield { type: "text_delta", text: "Incomplete summary" } as const;
+        yield { type: "message_end", finishReason: "length" } as const;
+        return;
+      }
+      throw new Error("summary backend down");
+    } },
+  });
+  const tokenBudget = new TokenBudgetManager();
+  const runtime = new DefaultContextRuntime({
+    tokenBudget, compactionEngine: engine, maxContextTokens: 100000,
+    autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
+  });
+  const messages = compactFixture();
+  const original = structuredClone(messages);
+  const input = {
+    sessionId: "failure-session", turnId: "failure-turn", messages,
+    budgetEvaluator: async () => tokenBudget.snapshotFromTokens(95000, 100000),
+  };
+  const callsPerPass = failure === "length" ? 2 : 1;
+  for (let pass = 1; pass <= 5; pass++) {
+    const result = await runtime.tryAutoCompact(input);
+    assert.equal(calls, pass * callsPerPass);
+    if (pass < 5) {
+      assert.equal(result.type, "skipped");
+      await runtime.tryAutoCompact(input);
+      assert.equal(calls, pass * callsPerPass, "cooldown and emergency skips must not count");
+    } else {
+      assert.equal(result.type, "compacted");
+      if (result.type !== "compacted") assert.fail("expected explicit recovery error");
+      assert.equal(result.error, "context_summary_retries_exhausted");
+      assert.equal(result.result, undefined, "must not persist a replacement checkpoint");
+      assert.deepEqual(result.messages, original);
+    }
+    now += 61_000;
+  }
+  const stopped = await runtime.tryAutoCompact(input);
+  assert.equal(calls, 5 * callsPerPass, "no sixth automatic summary pass");
+  assert.equal(stopped.type === "compacted" && stopped.error, "context_summary_retries_exhausted");
+  await engine.run({ ...input, trigger: "manual" });
+  assert.equal(calls, 6 * callsPerPass, "manual compaction bypasses the limit");
+  now += 61_000;
+  const next = await engine.run({ ...input, turnId: "next-turn", trigger: "auto" });
+  assert.equal(calls, 7 * callsPerPass);
+  assert.equal(next.summaryRetriesExhausted, false);
+  assert.deepEqual(messages, original);
+});
+}
+
+test("summary success resets consecutive failures and cancellation does not count", async (t) => {
+  let now = 1_000_000;
+  t.mock.method(Date, "now", () => now);
+  let succeed = false;
+  let abort: AbortController | undefined;
+  const engine = new CompactionEngine({
+    provider: "local", model_: "local-chat",
+    model: { async *stream() {
+      abort?.abort();
+      if (!succeed) throw new Error("summary backend down");
+      yield { type: "text_delta", text: "## Objective\nContinue." } as const;
+      yield { type: "message_end", finishReason: "stop" } as const;
+    } },
+  });
+  const input = { trigger: "auto" as const, sessionId: "session", turnId: "turn", messages: compactFixture() };
+  for (let pass = 0; pass < 4; pass++) {
+    assert.equal((await engine.run(input)).summaryRetriesExhausted, false);
+    now += 61_000;
+  }
+  abort = new AbortController();
+  assert.equal((await engine.run({ ...input, signal: abort.signal })).summaryRetriesExhausted, false);
+  abort = undefined;
+  succeed = true;
+  assert.ok((await engine.run(input)).summaryMessage, "cancellation must not start cooldown");
+  succeed = false;
+  for (let pass = 0; pass < 4; pass++) {
+    assert.equal((await engine.run(input)).summaryRetriesExhausted, false);
+    now += 61_000;
+  }
+  assert.equal((await engine.run(input)).summaryRetriesExhausted, true);
+});
+
 test("summary input preserves thinking blocks from the summarized prefix", async () => {
   const summaryRequests: CanonicalModelRequest[] = [];
   const engine = new CompactionEngine({

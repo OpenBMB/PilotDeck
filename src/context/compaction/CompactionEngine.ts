@@ -97,6 +97,7 @@ const COMPACT_SUMMARY_ANCHOR_MAX_TEXT_CHARS = 1_200;
 const COMPACT_SUMMARY_ANCHOR_MAX_PATH_CHARS = 600;
 const COMPACT_SUMMARY_ANCHOR_MAX_TOTAL_CHARS = 16_000;
 const COMPACT_SUMMARY_FAILURE_COOLDOWN_MS = 60_000;
+const COMPACT_SUMMARY_FAILURE_LIMIT = 5;
 const COMPACT_SUMMARY_INPUT_TOOL_RESULT_MAX_CHARS = 2_000;
 const COMPACT_SUMMARY_INPUT_TOOL_RESULT_PREVIEW_CHARS = 800;
 const COMPACT_SUMMARY_INPUT_TOOL_RESULT_TAIL_CHARS = 240;
@@ -136,6 +137,8 @@ export type CompactionResult = {
   summaryUsage?: CanonicalUsage;
   diagnostics: ContextDiagnostic[];
   error?: string;
+  /** Automatic retries are exhausted for the current turn; history is unchanged. */
+  summaryRetriesExhausted?: boolean;
 };
 
 export type CompactionInput = {
@@ -182,6 +185,8 @@ export class CompactionEngine {
   private readonly protectedToolNames: ReadonlySet<string>;
   private summaryFailureCooldownUntil = 0;
   private summaryFailureError?: string;
+  private summaryFailureScope?: string;
+  private consecutiveSummaryFailures = 0;
 
   constructor(options: CompactionEngineOptions) {
     this.options = options;
@@ -190,6 +195,11 @@ export class CompactionEngine {
   }
 
   async run(input: CompactionInput): Promise<CompactionResult> {
+    const failureScope = JSON.stringify([input.sessionId, input.turnId]);
+    if (failureScope !== this.summaryFailureScope) {
+      this.summaryFailureScope = failureScope;
+      this.consecutiveSummaryFailures = 0;
+    }
     const compactionId = this.options.uuid?.() ?? randomUUID();
     const checkpoint = splitCheckpointPrefix(input.messages);
     const preTokens = this.estimateMessages(input.messages);
@@ -264,7 +274,9 @@ export class CompactionEngine {
       // The current live segment may overlap facts already captured in the
       // previous rolling summary. The summary control prompt explicitly asks
       // the model to de-duplicate that overlap while incorporating new state.
-      if (input.trigger !== "manual" && this.isSummaryFailureCooldownActive()) {
+      if (input.trigger !== "manual" && this.consecutiveSummaryFailures >= COMPACT_SUMMARY_FAILURE_LIMIT) {
+        summaryError = this.summaryFailureError ?? "context summary retries exhausted";
+      } else if (input.trigger !== "manual" && this.isSummaryFailureCooldownActive()) {
         cooldownSeconds = Math.max(1, Math.ceil((this.summaryFailureCooldownUntil - Date.now()) / 1000));
         summaryError = this.summaryFailureError ?? "context summary is in cooldown";
       } else {
@@ -293,9 +305,11 @@ export class CompactionEngine {
           summaryUsage = result.usage;
           this.summaryFailureCooldownUntil = 0;
           this.summaryFailureError = undefined;
+          this.consecutiveSummaryFailures = 0;
         } catch (error) {
           summaryError = error instanceof Error ? error.message : String(error);
           if (!input.signal?.aborted) {
+            this.consecutiveSummaryFailures++;
             this.summaryFailureCooldownUntil = Date.now() + COMPACT_SUMMARY_FAILURE_COOLDOWN_MS;
             this.summaryFailureError = summaryError;
           }
@@ -396,6 +410,8 @@ export class CompactionEngine {
       hookResults: input.hookResults ?? [],
       diagnostics,
       error: summaryError,
+      summaryRetriesExhausted: input.trigger !== "manual"
+        && this.consecutiveSummaryFailures >= COMPACT_SUMMARY_FAILURE_LIMIT,
     };
 
     if (summaryMessage) {

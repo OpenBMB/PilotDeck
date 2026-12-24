@@ -363,15 +363,20 @@ export class AgentLoop {
     const contextOverflowAfterEmergency = async (
       compact: Extract<Awaited<ReturnType<NonNullable<AgentContextRuntime["tryAutoCompact"]>>>, { type: "compacted" }>,
     ): Promise<{ error: ReturnType<typeof agentError>; result: AgentTurnResult }> => {
+      const retriesExhausted = compact.error === "context_summary_retries_exhausted";
       const error = agentError(
         "agent_context_recovery_failed",
-        describeContextOverflowAfterEmergency(compact.snapshot),
+        retriesExhausted
+          ? "Context summarization failed 5 consecutive times in this turn. Automatic retries stopped; conversation history is unchanged."
+          : describeContextOverflowAfterEmergency(compact.snapshot),
         {
           code: compact.error,
           snapshot: compact.snapshot,
           diagnostics: compact.result?.diagnostics,
         },
-        "The context is still too large after emergency compaction. Start a new session or reduce the request and retry.",
+        retriesExhausted
+          ? "Check the summary model settings, then run /compact or start a new turn to retry."
+          : "The context is still too large after emergency compaction. Start a new session or reduce the request and retry.",
       );
       await this.dispatchLifecycle(input, "StopFailure", { error: error.message });
       const result = this.createTurnResult(input, {

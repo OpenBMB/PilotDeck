@@ -58,7 +58,7 @@ export type AutoCompactResult =
       snapshot: TokenBudgetSnapshot;
       result?: CompactionResult;
       /** Set when every emergency tier ran but the request still cannot fit. */
-      error?: "context_overflow_after_emergency_compaction";
+      error?: "context_overflow_after_emergency_compaction" | "context_summary_retries_exhausted";
     };
 
 export type DefaultContextRuntimeOptions = {
@@ -539,6 +539,13 @@ export class DefaultContextRuntime implements ContextRuntime {
         preTokens: result.preTokens,
       });
     }
+    if (result.summaryRetriesExhausted) {
+      log("context_summary_retries_exhausted", { error: result.error });
+      return {
+        type: "compacted", messages, snapshot: currentSnapshot, tier: "full",
+        error: "context_summary_retries_exhausted",
+      };
+    }
 
     let finalResult: CompactionResult | undefined = summarySucceeded ? result : undefined;
     let postMessages = summarySucceeded
@@ -594,6 +601,12 @@ export class DefaultContextRuntime implements ContextRuntime {
         log,
       });
       if (emergency) {
+        if (emergency.summaryRetriesExhausted) {
+          return {
+            type: "compacted", messages, snapshot: currentSnapshot, tier: "emergency",
+            error: "context_summary_retries_exhausted",
+          };
+        }
         emergencyApplied = emergency.changed;
         finalResult = emergency.result ?? finalResult;
         postMessages = emergency.messages;
@@ -705,6 +718,7 @@ export class DefaultContextRuntime implements ContextRuntime {
     changed: boolean;
     result?: CompactionResult;
     diagnostics?: ContextDiagnostic[];
+    summaryRetriesExhausted?: boolean;
   } | undefined> {
     let messages = options.messages;
     let snapshot = await options.evaluateBudget(messages);
@@ -730,6 +744,9 @@ export class DefaultContextRuntime implements ContextRuntime {
         sessionId: options.sessionId,
         turnId: options.turnId,
       });
+      if (emergencyResult.summaryRetriesExhausted) {
+        return { messages, snapshot, changed, summaryRetriesExhausted: true };
+      }
       if (emergencyResult.summaryMessage && emergencyResult.error === undefined) {
         messages = buildPostCompactMessages({
           ...emergencyResult,
