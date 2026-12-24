@@ -39,12 +39,12 @@ test("BackgroundTaskRuntime retains a partial Chinese character between live rea
   const child = new FakeChild();
   const runtime = new BackgroundTaskRuntime({ spawn: (() => child) as never });
   const task = await runtime.start({ command: "synthetic", cwd: process.cwd(), sessionId: "s1", agentId: "a1" });
-  const bytes = Buffer.from("\u4f1a\u8bae");
-  child.stdout.write(bytes.subarray(0, 4));
+  const bytes = Buffer.from("\u4f1a\n\u8bae");
+  child.stdout.write(bytes.subarray(0, 5));
   const first = runtime.getOutput(task.taskId, 0);
-  assert.equal(first.content, "\u4f1a");
-  assert.equal(first.nextOffset, 3);
-  child.stdout.write(bytes.subarray(4));
+  assert.equal(first.content, "\u4f1a\n");
+  assert.equal(first.nextOffset, 4);
+  child.stdout.write(bytes.subarray(5));
   child.finish(0);
   await runtime.waitFor(task.taskId);
   assert.equal(runtime.getOutput(task.taskId, first.nextOffset).content, "\u8bae");
@@ -265,4 +265,33 @@ test("background bookkeeping runs once after spawn failure and propagates errors
   const writer = await runtime.start({ command: "write", cwd: "/tmp", onSettled: async () => { throw new Error("backup failed"); } });
   child.finish();
   await assert.rejects(runtime.waitFor(writer.taskId), /backup failed/);
+});
+
+test("background stderr cannot split a Chinese stdout character", async () => {
+  const child = new FakeChild();
+  const runtime = new BackgroundTaskRuntime({ spawn: (() => child) as never });
+  const task = await runtime.start({ command: "synthetic", cwd: process.cwd() });
+  const bytes = Buffer.from("\u4f1a\u8bae\n");
+  child.stdout.write(bytes.subarray(0, 2));
+  child.stderr.write("warning\n");
+  child.stdout.write(bytes.subarray(2));
+  child.finish();
+  await runtime.waitFor(task.taskId);
+  assert.equal(runtime.getOutput(task.taskId, 0).content, "warning\n\u4f1a\u8bae\n");
+});
+
+test("Windows background tasks preserve split legacy Chinese and UTF-8 across pages", {
+  skip: process.platform !== "win32",
+}, async () => {
+  const child = new FakeChild();
+  const runtime = new BackgroundTaskRuntime({ spawn: (() => child) as never });
+  const task = await runtime.start({ command: "synthetic", cwd: process.cwd() });
+  child.stdout.write(Buffer.from("c2a9", "hex"));
+  child.stdout.write(Buffer.from("bbe1", "hex"));
+  child.stderr.write("\u7ea7");
+  child.finish();
+  await runtime.waitFor(task.taskId);
+  const first = runtime.getOutput(task.taskId, 0, 5);
+  assert.equal(first.content, "\u6f0f");
+  assert.equal(runtime.getOutput(task.taskId, first.nextOffset).content, "\u4f1a\u7ea7");
 });

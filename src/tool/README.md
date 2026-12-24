@@ -6,7 +6,7 @@ Entry points: [index.ts](index.ts), [todoWrite.ts](builtin/todoWrite.ts), [bash.
 
 Todo updates use stable IDs and explicit merge/cancellation semantics. Shell and file operations must retain their path and ownership checks.
 
-Foreground `bash` decodes stdout and stderr independently. Windows also detects legacy GB18030 output. Malformed or incomplete characters in the selected encoding appear as `�` in streamed progress and in the command result. Cancellation before dispatch skips the command. Cancellation during execution returns `tool_aborted` with collected output. Windows drains active output after shell exit and detaches inherited pipes once idle.
+Foreground and background `bash` commands decode stdout and stderr independently. Windows also detects legacy GB18030 output. Malformed or incomplete characters in the selected encoding appear as `�` in streamed progress and in the command result. Cancellation before dispatch skips the command. Cancellation during execution returns `tool_aborted` with collected output. Windows drains active output after shell exit and detaches inherited pipes once idle.
 
 Windows encoding detection buffers non-ASCII output until a line break, 4096 bytes, process completion, or invalid UTF-8 selects GB18030. This reduces chunk-dependent guesses; encodings with identical valid byte prefixes remain inherently ambiguous. Background task output pages retain incomplete UTF-8 tails and resume from the last delivered byte; a page too small for one character can return no content and the same offset.
 
