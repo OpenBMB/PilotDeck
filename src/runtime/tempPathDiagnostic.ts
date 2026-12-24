@@ -24,7 +24,10 @@ export async function diagnoseTempPathFailure(
   if ((options.platform ?? process.platform) !== "win32") return undefined;
   const workDir = options.env?.PILOTDECK_WORK_DIR;
   if (!workDir || !win32.isAbsolute(workDir)) return undefined;
-  const failedPath = /FileNotFoundError:[^\r\n]*['"](\/tmp(?:\/[^'"\r\n]*)?)['"]/u.exec(stderr)?.[1];
+  // pathlib formats a root-relative Windows path as '\\tmp\\file' in a traceback.
+  const failedPath = /FileNotFoundError:[^\r\n]*['"](\/tmp(?:\/[^'"\r\n]*)?)['"]/u.exec(
+    stderr.replaceAll("\\\\", "/"),
+  )?.[1];
   if (!failedPath) return undefined;
   const suffix = failedPath.slice("/tmp".length).replace(/^\/+/u, "");
   const suggestedSharedPath = win32.join(workDir, suffix);

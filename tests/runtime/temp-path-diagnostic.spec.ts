@@ -44,3 +44,12 @@ test("unavailable Git Bash preserves the actionable shared-temp diagnosis", asyn
   assert.equal(result?.gitBashPath, undefined);
   assert.ok(result?.suggestedSharedPath);
 });
+
+test("Windows pathlib reports a quoted path with doubled backslashes", async () => {
+  const stderr = failure.replace("/tmp/agents.json", "\\\\tmp\\\\sub dir\\\\agents.json");
+  const result = await diagnoseTempPathFailure(stderr, {
+    ...options, resolveBashTmp: async () => "C:\\Program Files\\Git\\tmp",
+  });
+  assert.equal(result?.failedPath, "/tmp/sub dir/agents.json");
+  assert.equal(result?.gitBashPath, "C:\\Program Files\\Git\\tmp\\sub dir\\agents.json");
+});
