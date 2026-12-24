@@ -48,7 +48,7 @@ ${policy ? `tools: { writeSnapshotPolicy: ${policy} }` : ""}
     const calls = [
       { name: "write_file", input: { file_path: "target.txt", content: "unread overwrite\n" } },
       { name: "read_file", input: { file_path: "target.txt" } },
-      { name: "bash", input: { command: "python3 -c \"from pathlib import Path; Path('target.txt').write_text('from-python')\"" } },
+      { name: "bash", input: { command: (process.platform === "win32" ? "python" : "python3") + " -c \"from pathlib import Path; Path('target.txt').write_text('from-python')\"" } },
       { name: "edit_file", input: { file_path: "target.txt", old_string: "from-python", new_string: "edited" } },
       { name: "write_file", input: { file_path: "target.txt", content: "final\n" } },
       { name: "edit_notebook", input: { notebook_path: "book.ipynb", cell_id: "cell", new_source: "print(2)" } },
