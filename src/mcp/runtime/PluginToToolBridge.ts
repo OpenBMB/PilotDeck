@@ -30,6 +30,7 @@ import type {
 } from "../../tool/index.js";
 import type { McpClient } from "../client/McpClient.js";
 import type { McpRuntime } from "./McpRuntime.js";
+import { createComputerUseDirectory, isComputerUseAction } from "./computerUseDirectory.js";
 import { toolContractFingerprint } from "./toolContract.js";
 import type {
   PilotDeckMcpToolAnnotations,
@@ -47,6 +48,15 @@ const toolOwners = new WeakMap<PilotDeckToolDefinition, McpRuntime>();
 
 export function getMcpToolOwner(tool: PilotDeckToolDefinition): McpRuntime | undefined {
   return toolOwners.get(tool);
+}
+
+export function createOwnedComputerUseDirectory(tools: PilotDeckToolDefinition[]): PilotDeckToolDefinition | undefined {
+  const actions = tools.filter(isComputerUseAction);
+  const owner = actions[0] && toolOwners.get(actions[0]);
+  if (!owner) return;
+  const directory = createComputerUseDirectory(actions);
+  toolOwners.set(directory, owner);
+  return directory;
 }
 
 /** Wait for existing discovery only. Tool invocation still requires the next

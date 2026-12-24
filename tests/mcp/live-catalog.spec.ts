@@ -7,6 +7,12 @@ import { ListToolsRequestSchema, CallToolRequestSchema, type Tool } from "@model
 import { McpRuntime } from "../../src/mcp/runtime/McpRuntime.js";
 import { createMcpToolDefinitionsFromRuntime } from "../../src/mcp/runtime/PluginToToolBridge.js";
 import { createMcpToolCatalogRefresher } from "../../src/mcp/runtime/McpToolRegistryBinding.js";
+import { prepareModelRequest } from "../../src/agent/loop/prepareModelRequest.js";
+import { createDefaultPermissionContext, PermissionRuntime } from "../../src/permission/index.js";
+import { NullLifecycleRuntime } from "../../src/lifecycle/index.js";
+import { ToolRuntime } from "../../src/tool/execution/ToolRuntime.js";
+import { projectToolResults } from "../../src/agent/loop/projectToolResults.js";
+import type { CanonicalMessage } from "../../src/model/index.js";
 import { ToolRegistry } from "../../src/tool/registry/ToolRegistry.js";
 
 const readTool = (name: string): Tool => ({ name, description: `Synthetic ${name}`, inputSchema: { type: "object", properties: {} },
@@ -319,4 +325,104 @@ test("closing a deferred stdio client cannot spawn it after the environment beco
   release();
   await tick();
   assert.equal(spawned, false);
+});
+
+test("computer controls load only after a successful directory result and stay scoped on replay", async t => {
+  const f = await fixture(t, undefined, "pilotdeck-computer-use");
+  const prefix = "mcp__pilotdeck-computer-use__";
+  f.setCatalog([readTool("inspect"), readTool("excluded"), { ...readTool("click"), annotations: { readOnlyHint: false } }]);
+  await f.changed();
+  const registry = new ToolRegistry();
+  const catalog = createMcpToolCatalogRefresher([f.runtime], tool => tool.name !== prefix + "excluded");
+  await catalog.refresh(registry);
+  const cwd = process.cwd();
+  const prepare = async (messages: CanonicalMessage[], runMode: "ask" | "agent" = "agent", tools = registry) =>
+    (await prepareModelRequest({
+      provider: "test", model: "test", cwd, permissionMode: "default", runMode,
+      permissionContext: createDefaultPermissionContext({ cwd, canPrompt: true }),
+    }, { toolRegistry: tools }, { sessionId: "test", turnId: "test", messages })).tools!;
+  const initial = await prepare([]);
+  assert.deepEqual(initial.map(tool => tool.name), ["computer_use"]);
+  const properties = initial[0]!.inputSchema.properties as { tools: { items: { enum: string[] } } };
+  assert.deepEqual(properties.tools.items.enum, ["click", "inspect"]);
+  assert.equal(registry.get(prefix + "click")!.isReadOnly({}), false);
+  const pair = (id: string, tools: string[], isError = false): CanonicalMessage[] => [
+    { role: "assistant", content: [{ type: "tool_call", id, name: "computer_use", input: { tools } }] },
+    { role: "user", content: [{ type: "tool_result", toolCallId: id, content: [], isError }] },
+  ];
+  const first = pair("first", ["inspect"]);
+  assert.deepEqual(await prepare([
+    first[0]!,
+    { role: "assistant", content: [{ type: "tool_call", id: "first", name: "unrelated", input: {} }] },
+    { role: "user", content: [{ type: "tool_result", toolCallId: "first", content: [] }] },
+  ]), initial);
+  const history = [...first, ...pair("second", ["click", "inspect", "excluded"])];
+  assert.deepEqual(await prepare(first.slice(0, 1)), initial);
+  assert.deepEqual(await prepare(pair("denied", ["click"], true)), initial);
+  const loaded = await prepare(history);
+  assert.deepEqual(loaded.map(tool => [tool.name, tool.loadedBy]),
+    [["computer_use", undefined], [prefix + "inspect", "first"], [prefix + "click", "second"]]);
+  assert.deepEqual(loaded.slice(0, 2), await prepare(first));
+  assert.deepEqual(await prepare([]), initial);
+  const ask = await prepare(history, "ask");
+  assert.deepEqual(ask.map(tool => tool.name), ["computer_use", prefix + "inspect"]);
+  assert.doesNotMatch(JSON.stringify(ask), /click|excluded/);
+  const child = registry.clone();
+  await catalog.refresh(child, undefined, tool => tool.name === prefix + "inspect");
+  assert.deepEqual((await prepare([], "agent", child)).map(tool => tool.name), [prefix + "inspect"]);
+  assert.equal(f.calls, 0);
+  f.setCatalog([readTool("inspect")]);
+  await f.changed();
+  await catalog.refresh(registry);
+  assert.deepEqual((await prepare(history)).map(tool => tool.name), ["computer_use", prefix + "inspect"]);
+  f.setCatalog([]);
+  await f.changed();
+  await catalog.refresh(registry);
+  assert.deepEqual(await prepare(history), []);
+});
+
+test("the directory replays the executed selection after input rewrites and tool-name repair", async t => {
+  const f = await fixture(t, undefined, "pilotdeck-computer-use");
+  f.setCatalog([readTool("inspect"), readTool("list_windows")]);
+  await f.changed();
+  const registry = new ToolRegistry();
+  await createMcpToolCatalogRefresher([f.runtime]).refresh(registry);
+  const lifecycle = new NullLifecycleRuntime();
+  t.mock.method(lifecycle, "dispatch", async ({ event }: { event: string }) => ({
+    effects: event === "PreToolUse" ? [{ type: "updated_tool_input", input: { tools: ["list_windows"] } }] : [],
+    messages: [], events: [], blockingErrors: [], nonBlockingErrors: [],
+  }));
+  const runtime = new ToolRuntime(registry, new PermissionRuntime(), lifecycle);
+  const cwd = process.cwd();
+  const context = { sessionId: "test", turnId: "test", cwd, permissionMode: "default" as const,
+    permissionContext: createDefaultPermissionContext({ cwd, canPrompt: false }) };
+  for (const name of ["computer_use", "ComputerUse"]) {
+    const call = { type: "tool_call" as const, id: "load", name, input: { tools: ["inspect"] } };
+    const result = await runtime.execute(call, context);
+    assert.equal(result.type, "success");
+    assert.match(JSON.stringify(result.content), /list_windows/);
+    const history = [{ role: "assistant", content: [call] }, ...projectToolResults([result])];
+    const next = await prepareModelRequest({ ...context, provider: "test", model: "test" }, { toolRegistry: registry },
+      { ...context, messages: JSON.parse(JSON.stringify(history)) });
+    assert.deepEqual(next.tools?.map(tool => tool.name), ["computer_use", "mcp__pilotdeck-computer-use__list_windows"]);
+  }
+  assert.equal(f.calls, 0);
+});
+
+test("pending computer discovery exposes a waiter, then replaces it with the directory", async t => {
+  const f = await fixture(t, 15, "pilotdeck-computer-use");
+  const registry = new ToolRegistry();
+  const catalog = createMcpToolCatalogRefresher([f.runtime]);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  f.setListGate(() => gate);
+  f.runtime.warmCatalog();
+  await catalog.refresh(registry);
+  assert.ok(registry.has("wait_for_mcp_tools"));
+  assert.ok(!registry.has("computer_use"));
+  release();
+  await f.client.listTools();
+  await catalog.refresh(registry);
+  assert.ok(!registry.has("wait_for_mcp_tools"));
+  assert.ok(registry.has("computer_use"));
 });

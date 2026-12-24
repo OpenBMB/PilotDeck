@@ -1,3 +1,4 @@
+import { COMPUTER_USE_DIRECTORY } from "../../protocol/toolLoading.js";
 import { jsonrepair } from "jsonrepair";
 import { randomUUID } from "node:crypto";
 import type {
@@ -27,11 +28,11 @@ export function parseOpenAIResponsesResponse(
 
   const output = Array.isArray(response.output) ? response.output : [];
   for (let index = 0; index < output.length; index += 1) {
-    const item = asRecord(output[index]);
+    const item = normalizeSearchItem(asRecord(output[index]));
     if (item.type === "message") {
       content.push(...textBlocksFromMessageItem(item));
     } else if (item.type === "function_call") {
-      content.push(toCanonicalToolCall(item, provider, idState, index));
+      content.push({ ...toCanonicalToolCall(item, provider, idState, index), raw: output[index] });
     } else if (item.type === "reasoning") {
       const reasoning = reasoningText(item);
       if (reasoning.length > 0) {
@@ -116,7 +117,7 @@ function toCanonicalToolCall(
 }
 
 function normalizeResponsesFinishReason(response: Record<string, unknown>, output: unknown[]) {
-  if (output.some((item) => asRecord(item).type === "function_call")) return "tool_call";
+  if (output.some((item) => normalizeSearchItem(asRecord(item)).type === "function_call")) return "tool_call";
   if (response.status === "completed") return "stop";
   if (response.status === "incomplete") return "length";
   if (response.status === "failed") return "error";
@@ -183,4 +184,11 @@ function asRecord(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
+}
+
+/** The only client-executed search PilotDeck advertises is its computer directory. */
+export function normalizeSearchItem(item: Record<string, unknown>): Record<string, unknown> {
+  if (item.type !== "tool_search_call" || item.execution !== "client") return item;
+  return { ...item, type: "function_call", name: COMPUTER_USE_DIRECTORY,
+    arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {}) };
 }

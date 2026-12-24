@@ -1,4 +1,7 @@
+import type { ToolLoading } from "./toolLoading.js";
+
 export type ModelCapabilities = {
+  toolLoading?: ToolLoading;
   supportsToolUse: boolean;
   supportsStreaming: boolean;
   supportsParallelToolCalls: boolean;
