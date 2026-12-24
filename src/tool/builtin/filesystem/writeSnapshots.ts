@@ -46,7 +46,36 @@ export function invalidateReadFileState(
   }
 }
 
+function isSnapshotFreshnessError(error: unknown): error is PilotDeckToolRuntimeError {
+  return error instanceof PilotDeckToolRuntimeError && (
+    error.message === "File has not been read yet. Read it first before writing to it."
+    || error.message === "File has changed since the last read. Read it again before writing to it."
+  );
+}
+
 export async function validateWriteSnapshotFresh(
+  context: PilotDeckToolRuntimeContext,
+  absolutePath: string,
+): Promise<{ exists: boolean }> {
+  if ((context.writeSnapshotPolicy ?? "off") === "strict") {
+    return validateStrictWriteSnapshotFresh(context, absolutePath);
+  }
+  const fileStat = await currentFileStat(absolutePath);
+  return { exists: !!fileStat };
+}
+
+async function currentFileStat(absolutePath: string) {
+  const fileStat = await stat(absolutePath).catch((error: unknown) => {
+    if (isNodeError(error) && error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (fileStat && !fileStat.isFile()) {
+    throw new PilotDeckToolRuntimeError("file_conflict", `${absolutePath} is not a regular file.`);
+  }
+  return fileStat;
+}
+
+async function validateStrictWriteSnapshotFresh(
   context: PilotDeckToolRuntimeContext,
   absolutePath: string,
 ): Promise<{ exists: boolean }> {
@@ -102,6 +131,29 @@ export async function validateWriteSnapshotFresh(
 }
 
 export async function ensureWriteSnapshotFresh(
+  context: PilotDeckToolRuntimeContext,
+  absolutePath: string,
+): Promise<{ exists: boolean; previousContent: string | null; mtimeMs: number | null; warning?: string }> {
+  const policy = context.writeSnapshotPolicy ?? "off";
+  let warning: string | undefined;
+  if (policy !== "off") {
+    try {
+      return await ensureStrictWriteSnapshotFresh(context, absolutePath);
+    } catch (error) {
+      if (policy === "strict" || !isSnapshotFreshnessError(error)) throw error;
+      warning = `Warning: write snapshot is missing or stale for ${absolutePath}. Proceeding with current disk content.`;
+    }
+  }
+  const fileStat = await currentFileStat(absolutePath);
+  return {
+    exists: !!fileStat,
+    previousContent: fileStat ? await readTextFile(absolutePath) : null,
+    mtimeMs: fileStat ? Math.floor(fileStat.mtimeMs) : null,
+    ...(warning ? { warning } : {}),
+  };
+}
+
+async function ensureStrictWriteSnapshotFresh(
   context: PilotDeckToolRuntimeContext,
   absolutePath: string,
 ): Promise<{ exists: boolean; previousContent: string | null; mtimeMs: number | null }> {

@@ -35,6 +35,7 @@ export type AgentRuntimeConfig = {
     ready: Promise<import('../../runtime/pythonRuntime.js').PythonRuntimeSnapshot>;
   };
   maxResultBytes?: number;
+  writeSnapshotPolicy?: import("../../pilot/config/types.js").PilotToolsConfig["writeSnapshotPolicy"];
   metadata?: Record<string, unknown>;
   /** Marks the agent as a subagent. RouterRuntime uses this for sticky/scenario decisions. */
   isSubagent?: boolean;

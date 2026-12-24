@@ -17,6 +17,7 @@ function context(cwd: string) {
   return {
     sessionId: "s1",
     turnId: "t1",
+    writeSnapshotPolicy: "strict" as const,
     cwd,
     permissionMode: "bypassPermissions" as const,
     permissionContext: {

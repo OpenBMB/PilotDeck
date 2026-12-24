@@ -141,6 +141,8 @@ export type PilotWebSearchProviderConfig = import("./webSearchConfig.js").WebSea
 export type PilotWebSearchConfig = import("./webSearchConfig.js").WebSearchConfig;
 
 export type PilotToolsConfig = {
+  /** Existing-file read/freshness enforcement; defaults to off. */
+  writeSnapshotPolicy?: "off" | "warn" | "strict";
   webSearch?: PilotWebSearchConfig;
   videoGeneration?: import("./videoGenerationConfig.js").VideoGenerationConfig;
   imageGeneration?: import("./imageGenerationConfig.js").ImageGenerationConfig;
