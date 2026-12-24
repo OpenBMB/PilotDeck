@@ -8,6 +8,8 @@ Keep provider wire formats separate from transcript metadata and never log crede
 
 [Provider headers](../network/httpHeaders.ts) set a standard User-Agent and preserve explicit provider headers. Do not attach installation, user, device, project, session, or turn identifiers for attribution. Internal routing and usage metadata stays local. Explicit provider body overrides still apply. [Transport tests](../../tests/network/provider-headers.spec.ts) inspect requests to loopback endpoints for all four protocols.
 
+[OpenCode Go](https://opencode.ai/docs/console/go/#where-can-i-use-it) requires an `x-opencode-session` header for conversation routing. Chat requests to `https://opencode.ai/inference/go` and its subpaths reuse an opaque token for the same conversation while this process runs. Requests without a session and connection probes get a fresh token per call, shared by retries. Explicit headers take precedence. These requests reject redirects to keep the token on the Go endpoint.
+
 Media-reference preparation bounds filesystem reads to four at a time by default, reads duplicate paths once per preparation, and preserves message/block order. Abort stops queued work and propagates cancellation; missing files retain their text preview. Request attempts reuse materialized media across route projections without caching it across turns.
 
 [User request classification](protocol/userRequest.ts) distinguishes task-bearing input from injected context and tool results for routing and compaction. Provider wire validation still operates on the complete request, including synthetic context.

@@ -1280,6 +1280,7 @@ async function* streamAttempt(
   try {
     if (ctx.isMainAgent) recordDispatch(ctx.sessionId, ctx.turnId);
     for await (const event of modelRuntime.stream(request, {
+      routingSessionId: ctx.sessionId,
       signal: abortSignal,
       retryBudget: ctx.retryBudget,
       preferFallbackBeforeOutput,

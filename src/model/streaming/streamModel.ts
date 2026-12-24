@@ -23,7 +23,7 @@ import { StreamingCheckpointManager } from "./StreamingCheckpoint.js";
 import { buildLiteLLMContinuationRequest } from "./continuationRequest.js";
 import { requestFingerprint } from "./requestFingerprint.js";
 import { NetworkFetchError, networkFetch } from "../../network/fetch.js";
-import { providerHeaders } from "../../network/httpHeaders.js";
+import { openCodeGoSession, providerHeaders } from "../../network/httpHeaders.js";
 
 export type ModelTransport = typeof fetch;
 
@@ -35,6 +35,8 @@ type StreamEndpointSelection = {
 
 export type ModelRuntimeOptions = {
   fetch?: ModelTransport;
+  /** Local routing context only. Never send this value to a provider. */
+  routingSessionId?: string;
   googleClientFactory?: GoogleClientFactory;
   signal?: AbortSignal;
   streamTimeoutMs?: number;
@@ -84,6 +86,7 @@ export async function complete(
 ) {
   const nonStreamingRequest = { ...request, stream: false };
   const { provider } = validateModelRequest(nonStreamingRequest, config);
+  const goSession = openCodeGoSession(provider.url, options.routingSessionId ?? request.metadata?.sessionId);
   const maxRetries = options.requestMaxRetries ?? provider.retry?.requestMaxRetries ?? DEFAULT_REQUEST_MAX_RETRIES;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     throwIfAborted(options.signal);
@@ -98,7 +101,7 @@ export async function complete(
       }
 
       const body = buildModelRequest(nonStreamingRequest, config);
-      const response = await sendProviderRequest(provider, body, false, options.fetch ?? fetch, options.signal, options);
+      const response = await sendProviderRequest(provider, body, false, options, goSession);
       if (!response.ok) {
         const raw = await readErrorBody(response, options.signal);
         const error = normalizeModelError(provider.id, provider.protocol, raw, response.status);
@@ -156,6 +159,7 @@ export async function* streamModel(
     return;
   }
 
+  const goSession = openCodeGoSession(provider.url, options.routingSessionId ?? request.metadata?.sessionId);
   const endpointSelection: StreamEndpointSelection = { budget, omitUsageAt: new Set() };
   while (true) {
     throwIfAborted(options.signal);
@@ -178,7 +182,7 @@ export async function* streamModel(
     }
     let response: Response;
     try {
-      response = await sendProviderRequest(provider, body, true, options.fetch ?? fetch, options.signal, options, endpointSelection);
+      response = await sendProviderRequest(provider, body, true, options, goSession, endpointSelection);
     } catch (error) {
       throwIfAborted(options.signal);
       if (isRetryableStreamError(error) && takeRetry(error)) {
@@ -731,12 +735,12 @@ async function sendProviderRequest(
   provider: ProviderConfig,
   body: unknown,
   stream: boolean,
-  transport: ModelTransport,
-  signal?: AbortSignal,
-  options?: ModelRuntimeOptions,
+  options: ModelRuntimeOptions,
+  goSession: string | undefined,
   endpointSelection?: StreamEndpointSelection,
 ): Promise<Response> {
   const controller = new AbortController();
+  const { fetch: transport = fetch, signal } = options;
   // Cancellation must still reach the body after this function returns its headers.
   const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const effectiveTimeoutMs = stream
@@ -754,9 +758,12 @@ async function sendProviderRequest(
   const finalBody = sanitizeProviderBody({ ...(body as Record<string, unknown>), ...provider.extraBody });
 
   try {
+    const headers = buildProviderHeaders(provider, finalBody);
+    if (goSession) headers["x-opencode-session"] ??= goSession;
     const fetchOptions: RequestInit = {
       method: "POST",
-      headers: buildProviderHeaders(provider, finalBody),
+      headers,
+      ...(goSession ? { redirect: "error" } : {}),
       body: JSON.stringify(finalBody),
       signal: requestSignal,
     };
@@ -870,7 +877,7 @@ async function shouldUseEndpointResponse(
   }
 }
 
-export function buildProviderHeaders(provider: ProviderConfig, body?: unknown): HeadersInit {
+export function buildProviderHeaders(provider: ProviderConfig, body?: unknown): Record<string, string> {
   const headers = providerHeaders(provider.headers, { "content-type": "application/json" });
 
   // Defensive trim: parseModelConfig already strips whitespace from
