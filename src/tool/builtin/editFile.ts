@@ -13,7 +13,7 @@ import {
   recordWriteSnapshot,
   validateWriteSnapshotFresh,
 } from "./filesystem/writeSnapshots.js";
-import { findActualString, normalizeEditInput } from "./filesystem/editNormalization.js";
+import { findActualStrings, normalizeEditInput, preserveLineEndings } from "./filesystem/editNormalization.js";
 import { formatSyntaxDiagnostics } from "./filesystem/syntaxDiagnostics.js";
 
 export type EditFileInput = {
@@ -183,24 +183,28 @@ export function createEditFileTool(): PilotDeckToolDefinition<EditFileInput> {
         } else {
           const { oldString: normalizedOld, newString: normalizedNew } =
             normalizeEditInput(resolved.absolutePath, input.old_string, input.new_string);
-          const actualOldString = findActualString(content, normalizedOld);
-          if (!actualOldString) {
+          const matches = findActualStrings(content, normalizedOld);
+          if (matches.length === 0) {
             throw new PilotDeckToolRuntimeError(
               "invalid_tool_input",
               `String to replace not found in file.\nString: ${input.old_string}`,
             );
           }
-          occurrences = countOccurrences(content, actualOldString);
+          occurrences = matches.length;
           if (occurrences > 1 && !input.replace_all) {
             throw new PilotDeckToolRuntimeError(
               "invalid_tool_input",
               `Found ${occurrences} matches of old_string. Set replace_all to true to replace all occurrences, or provide a more specific old_string.`,
             );
           }
-          // Function replacer: a string replacement would expand $$, $&, $` and $' in new_string.
-          nextContent = input.replace_all
-            ? content.split(actualOldString).join(normalizedNew)
-            : content.replace(actualOldString, () => normalizedNew);
+          const parts: string[] = [];
+          let cursor = 0;
+          for (const match of matches) {
+            parts.push(content.slice(cursor, match.index), preserveLineEndings(normalizedNew, match.text, content));
+            cursor = match.index + match.text.length;
+          }
+          parts.push(content.slice(cursor));
+          nextContent = parts.join("");
         }
 
         const action = await writeTextFile(resolved.absolutePath, nextContent, { allowOverwrite: freshness.exists });
@@ -241,14 +245,4 @@ export function createEditFileTool(): PilotDeckToolDefinition<EditFileInput> {
       });
     },
   };
-}
-
-function countOccurrences(value: string, search: string): number {
-  let count = 0;
-  let index = value.indexOf(search);
-  while (index !== -1) {
-    count += 1;
-    index = value.indexOf(search, index + search.length);
-  }
-  return count;
 }
