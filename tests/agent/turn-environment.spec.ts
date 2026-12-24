@@ -19,7 +19,15 @@ test("turn environment provides an isolated PilotDeck-owned work directory", () 
   assert.equal(env.PILOTDECK_TURN_ID, "turn:456 unsafe");
   assert.equal(
     env.PILOTDECK_WORK_DIR,
-    join(cwd, ".pilotdeck", "work", "web-s_123-unsafe", "turn-456-unsafe"),
+    join(cwd, ".pilotdeck", "work", "web-s_123-unsafe"),
+  );
+  for (const key of ["TMPDIR", "TMP", "TEMP"]) {
+    assert.equal(env[key], env.PILOTDECK_WORK_DIR);
+  }
+  assert.equal(env.PILOTDECK_PROJECT_DIR, cwd);
+  assert.equal(
+    buildTurnEnvironment({}, cwd, "web:s_123/unsafe", "next-turn").PILOTDECK_WORK_DIR,
+    env.PILOTDECK_WORK_DIR,
   );
 });
 
@@ -41,6 +49,21 @@ test("turn environment inherits the process environment when no override is conf
       process.env[markerName] = previousMarker;
     }
   }
+});
+
+test("Windows temporary environment removes inherited case aliases without mutating the source", () => {
+  const base = Object.freeze({
+    Temp: "stale-temp", tmp: "stale-tmp", TmpDir: "stale-tmpdir",
+    pilotdeck_work_dir: "stale-work", Path: "keep-path", KEEP: "yes",
+  });
+  const env = buildTurnEnvironment(base, resolve("/workspace/project"), "session", "turn", "win32");
+  for (const key of ["TEMP", "TMP", "TMPDIR", "PILOTDECK_WORK_DIR"]) {
+    assert.deepEqual(Object.keys(env).filter(name => name.toUpperCase() === key), [key]);
+    assert.equal(env[key], env.PILOTDECK_WORK_DIR);
+  }
+  assert.equal(env.Path, base.Path);
+  assert.equal(env.KEEP, base.KEEP);
+  assert.equal(base.Temp, "stale-temp");
 });
 
 test("only a matching command hook joins the pending execution environment", async t => {

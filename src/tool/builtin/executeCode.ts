@@ -1,7 +1,7 @@
 import { withCommandMutation } from "./filesystem/coordinateMutation.js";
 import { operationContext } from "../../session/checkpoints/WorkspaceCoordinator.js";
 import { createServer, type AddressInfo, type Server, type Socket } from "node:net";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawn, type ChildProcessByStdio } from "node:child_process";
@@ -12,6 +12,7 @@ import { contentToText, type PilotDeckToolResult } from "../protocol/result.js";
 import type { PilotDeckToolValidationIssue } from "../protocol/schema.js";
 import { isReadOnlyShellCommand } from "./bash/permissions.js";
 import { collectPythonSyntaxDiagnostics } from "./filesystem/syntaxDiagnostics.js";
+import { diagnoseTempPathFailure, type TempPathDiagnostic } from "../../runtime/tempPathDiagnostic.js";
 
 type ExecuteCodeInput = {
   code: string;
@@ -35,6 +36,7 @@ export type ExecuteCodeOutput = {
   tool_calls_made: number;
   duration_seconds: number;
   tool_call_log: ExecuteCodeToolCallLogEntry[];
+  path_diagnostic?: TempPathDiagnostic;
 };
 
 export type CreateExecuteCodeToolOptions = {
@@ -179,6 +181,7 @@ export function createExecuteCodeTool(
         tool_calls_made: { type: "integer" },
         duration_seconds: { type: "number" },
         tool_call_log: { type: "array" },
+        path_diagnostic: { type: "object" },
       },
     },
     isReadOnly: (input) => isExecuteCodeReadOnly(input),
@@ -379,7 +382,9 @@ async function runExecuteCode(
     return buildOutput("unsupported", "", "execute_code requires python3 on PATH.", startedAt, toolCallsMade, toolCallLog);
   }
 
-  const tempRoot = await mkdtemp(path.join(tmpdir(), "pilotdeck_execute_code_"));
+  const workDir = context.env?.PILOTDECK_WORK_DIR || tmpdir();
+  await mkdir(workDir, { recursive: true });
+  const tempRoot = await mkdtemp(path.join(workDir, "pilotdeck_execute_code_"));
   let transport = createRpcTransport();
   let server: Server | undefined;
   let child: ChildProcessByStdio<null, Readable, Readable> | undefined;
@@ -464,7 +469,15 @@ async function runExecuteCode(
     }
 
     const output = status === "error" && stderrText ? `${stdoutText}\n--- stderr ---\n${stderrText}`.trim() : stdoutText;
-    return buildOutput(status, stripAnsi(output), statusError ? stripAnsi(statusError) : undefined, startedAt, toolCallsMade, toolCallLog);
+    const pathDiagnostic = status === "error"
+      ? await diagnoseTempPathFailure(stderrText, { cwd: context.cwd, env: context.env })
+      : undefined;
+    const result = buildOutput(status, stripAnsi(output), statusError ? stripAnsi(statusError) : undefined, startedAt, toolCallsMade, toolCallLog);
+    if (pathDiagnostic) {
+      result.path_diagnostic = pathDiagnostic;
+      result.error = `${result.error}\n\n${pathDiagnostic.message}`;
+    }
+    return result;
   } catch (error) {
     return buildOutput("error", "", error instanceof Error ? error.message : String(error), startedAt, toolCallsMade, toolCallLog);
   } finally {
