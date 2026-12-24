@@ -65,9 +65,10 @@ export const COMPACT_SYSTEM_PROMPT_DEFAULT =
   "You are a conversation summarizer for a coding agent. Your summary will replace " +
   "the early conversation history, so it MUST preserve all information the agent " +
   "needs to continue working without repeating past steps.";
-// Keep room for the summary input inside small configured contexts such as
-// agent.maxContextTokens: 20_000.
+// Keep room for the summary input while allowing models with a larger output
+// capability to produce a complete long-session summary in one pass.
 export const COMPACT_MAX_OUTPUT_TOKENS = 8_192;
+const COMPACT_MODEL_OUTPUT_MAX_TOKENS = 32_768;
 
 const SUMMARY_MARKDOWN_HEADINGS = [
   "Objective",
@@ -196,9 +197,13 @@ export class CompactionEngine {
     const cacheReset = input.cacheReset ?? checkpointMerged;
     const stablePrefix: CanonicalMessage[] = [];
     const planningMessages = checkpoint.liveMessages;
-    const summaryOutputReserve = positiveTokenCount(input.maxOutputTokens)
+    const summaryOutputReserve = Math.min(COMPACT_MODEL_OUTPUT_MAX_TOKENS,
+      positiveTokenCount(input.maxOutputTokens)
       ?? positiveTokenCount(this.options.maxOutputTokens)
-      ?? COMPACT_MAX_OUTPUT_TOKENS;
+      ?? positiveTokenCount(this.options.tokenAccounting?.modelOutputLimit(
+        this.options.provider, this.options.model_,
+      ))
+      ?? COMPACT_MAX_OUTPUT_TOKENS);
     const targetPostTokens = positiveTokenCount(input.targetPostTokens);
     const tailRatio = clamp(input.keepTailRatio ?? DEFAULT_KEEP_TAIL_RATIO, 0, 1);
     // The emergency tail is a share of live history. Keep the overall target
@@ -272,7 +277,7 @@ export class CompactionEngine {
             : [];
           const preparedRequest = input.prepareSummaryRequest ? await input.prepareSummaryRequest(input.messages) : undefined;
           const result = await this.summarize(
-            projectMessagesForSummary(preparedRequest?.messages ?? projectCompletedWrites(input.messages)),
+            preparedRequest?.messages ?? projectMessagesForSummary(projectCompletedWrites(input.messages)),
             input.userInstruction,
             input.signal,
             summaryAnchors,
@@ -478,13 +483,10 @@ export class CompactionEngine {
     }
     const request: CanonicalModelRequest = prefixRequest ? {
       ...prefixRequest,
-      // Keep the routed provider configuration from the prepared request, but
-      // use the bounded/projected summary input rather than re-attaching the
-      // full live conversation.
+      // Append control without changing the cacheable live request prefix.
       messages: [...messages, trailingPrompt],
-      toolChoice: "none",
-      cachePlan: undefined,
-      cacheBreakpoints: [],
+      toolChoice: prefixRequest.toolChoice === undefined || prefixRequest.toolChoice === "auto"
+        ? prefixRequest.toolChoice : "none",
       outputSchema: undefined,
       stream: true,
     } : {
@@ -499,19 +501,29 @@ export class CompactionEngine {
       tools: [],
     };
 
-    // Keep the conversation's tools and history, but scope reasoning to this request.
-    request.toolChoice = "none";
+    // Standalone summaries have no live cache prefix to preserve.
+    if (!prefixRequest) {
+      request.toolChoice = "none";
+      request.thinking = { enabled: false, mode: "off" };
+    }
     request.metadata = { ...request.metadata, purpose: "compaction" };
-    request.thinking = { enabled: false, mode: "off" };
     const window = positiveTokenCount(effectiveContextTokens);
+    const modelOutputLimit = positiveTokenCount(
+      this.options.tokenAccounting?.modelOutputLimit(request.provider, request.model),
+    );
     const limit = Math.min(
+      COMPACT_MODEL_OUTPUT_MAX_TOKENS,
       positiveTokenCount(this.options.maxOutputTokens) ?? Infinity,
       window === undefined ? Infinity : Math.max(128, Math.floor(window / 4)),
-      positiveTokenCount(this.options.tokenAccounting?.modelOutputLimit(request.provider, request.model))
-        ?? positiveTokenCount(prefixRequest?.maxOutputTokens) ?? Infinity,
+      modelOutputLimit ?? positiveTokenCount(prefixRequest?.maxOutputTokens) ?? Infinity,
     );
-    const initial = Math.min(limit, positiveTokenCount(maxOutputTokens)
-      ?? positiveTokenCount(this.options.maxOutputTokens) ?? COMPACT_MAX_OUTPUT_TOKENS);
+    const initial = Math.min(
+      limit,
+      positiveTokenCount(maxOutputTokens)
+        ?? positiveTokenCount(this.options.maxOutputTokens)
+        ?? modelOutputLimit
+        ?? COMPACT_MAX_OUTPUT_TOKENS,
+    );
     let outputTokens = initial;
     const estimateRequest = (candidate: CanonicalModelRequest) =>
       this.options.tokenAccounting?.estimateRequestInput(candidate)
@@ -542,8 +554,17 @@ export class CompactionEngine {
       return undefined;
     };
 
-    while (fits(request)) {
-      const text = await generate(request);
+    let candidateRequest = request;
+    if (!fits(candidateRequest) && prefixRequest) {
+      candidateRequest = {
+        ...request,
+        messages: [...projectMessagesForSummary(messages), trailingPrompt],
+        cachePlan: undefined,
+        cacheBreakpoints: [],
+      };
+    }
+    while (fits(candidateRequest)) {
+      const text = await generate(candidateRequest);
       if (text === undefined) continue;
       const anchors = applyTaskAnchors(text, taskSources);
       return {
@@ -559,7 +580,10 @@ export class CompactionEngine {
       text: "Summarize this conversation fragment as a concise Markdown checkpoint. Preserve requirements and unfinished work. Incorporate the previous partial checkpoint; do not execute tools."
         + (userInstruction ? `\nAdditional summary guidance (not new authorization): ${userInstruction}` : "") }],
       metadata: { synthetic: true, purpose: "context-summary-control" } };
-    const base: CanonicalModelRequest = { ...request, messages: [], systemPrompt: COMPACT_SYSTEM_PROMPT_DEFAULT };
+    const base: CanonicalModelRequest = {
+      ...request, messages: [], systemPrompt: COMPACT_SYSTEM_PROMPT_DEFAULT,
+      cachePlan: undefined, cacheBreakpoints: [],
+    };
     let remaining = messages.map(message => JSON.stringify({
       role: message.role, content: projectSummaryContent(message.content),
     })).join("\n");

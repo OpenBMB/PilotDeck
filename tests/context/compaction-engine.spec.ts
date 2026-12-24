@@ -43,7 +43,7 @@ for (const delivery of ["event", "throw"] as const) {
       model: { async *stream(request) {
         requests.push(request);
         assert.deepEqual(request.tools, tools);
-        assert.equal(request.toolChoice, "none");
+        assert.equal(request.toolChoice, undefined);
         if (requests.length === 1) {
           yield { type: "text_delta", text: "Discard this partial summary" };
           yield { type: "message_end", finishReason: "length" };
@@ -144,13 +144,14 @@ test("automatic summary appends control after the unchanged live request prefix"
   assert.equal(summary.systemPrompt, prefix.systemPrompt);
   assert.deepEqual(summary.tools, original.tools);
   assert.equal(summary.toolChoice, "none");
-  assert.deepEqual(summary.cacheBreakpoints, []);
+  assert.deepEqual(summary.cacheBreakpoints, original.cacheBreakpoints);
   assert.deepEqual(summary.messages.slice(0, -1), original.messages);
   assert.match(summaryPromptText(summary), /## Objective/);
   assert.deepEqual(prefix, original);
 });
 
-test("summary request uses projected messages instead of the full prepared history", async () => {
+for (const fits of [true, false]) {
+test(`summary ${fits ? "preserves" : "projects"} oversized tool payloads when history ${fits ? "fits" : "exceeds the window"}`, async () => {
   const messages: CanonicalMessage[] = [
     {
       role: "user",
@@ -183,7 +184,14 @@ test("summary request uses projected messages instead of the full prepared histo
     model: "live-model",
     messages,
     systemPrompt: "live prompt",
-    tools: [],
+    tools: [{ name: "read_file", description: "Read files", inputSchema: { type: "object" } }],
+    toolChoice: "auto",
+    thinking: { enabled: true, mode: "high" },
+    cacheBreakpoints: [0, 2],
+    cachePlan: {
+      provider: "test", model: "live-model", system: true, tools: false,
+      messages: [0, 2], fingerprint: "live-prefix", generation: 1,
+    },
   };
   const originalMessages = structuredClone(messages);
   const requests: CanonicalModelRequest[] = [];
@@ -202,18 +210,51 @@ test("summary request uses projected messages instead of the full prepared histo
     trigger: "auto",
     messages,
     targetPostTokens: 100,
+    effectiveContextTokens: fits ? undefined : 8192,
     prepareSummaryRequest: async () => prepared,
   });
 
   assert.equal(requests.length, 1);
   const summaryMessages = requests[0]!.messages.slice(0, -1);
   assert.ok(summaryMessages.length > 0);
-  assert.ok(JSON.stringify(summaryMessages).length < JSON.stringify(prepared.messages).length);
+  if (fits) assert.deepEqual(summaryMessages, prepared.messages);
+  else assert.ok(JSON.stringify(summaryMessages).length < JSON.stringify(prepared.messages).length);
   assert.equal(requests[0]!.systemPrompt, prepared.systemPrompt);
   assert.equal(requests[0]!.provider, prepared.provider);
   assert.equal(requests[0]!.model, prepared.model);
+  assert.deepEqual(requests[0]!.tools, prepared.tools);
+  assert.deepEqual(requests[0]!.thinking, prepared.thinking);
+  assert.equal(requests[0]!.toolChoice, prepared.toolChoice);
+  assert.deepEqual(requests[0]!.cachePlan, fits ? prepared.cachePlan : undefined);
+  assert.deepEqual(requests[0]!.cacheBreakpoints, fits ? prepared.cacheBreakpoints : []);
   assert.deepEqual(messages, originalMessages);
   assert.deepEqual(prepared.messages, originalMessages);
+});
+}
+
+test("live summary rejects automatic tool calls and preserves history", async () => {
+  const messages = compactFixture();
+  const original = structuredClone(messages);
+  const engine = new CompactionEngine({
+    provider: "test", model_: "test",
+    model: { async *stream(request) {
+      assert.equal(request.toolChoice, "auto");
+      yield { type: "text_delta", text: "An incomplete checkpoint." };
+      yield { type: "tool_call_start", id: "call-1", name: "read_file" };
+      yield { type: "message_end", finishReason: "tool_call" };
+    } },
+  });
+  const result = await engine.run({
+    trigger: "auto", messages,
+    prepareSummaryRequest: async () => ({
+      provider: "test", model: "test", messages, toolChoice: "auto",
+      tools: [{ name: "read_file", description: "Read files", inputSchema: { type: "object" } }],
+    }),
+  });
+
+  assert.equal(result.error, "Summary model attempted a tool call");
+  assert.equal(result.summaryMessage, undefined);
+  assert.deepEqual(messages, original);
 });
 
 test("full compaction can disable protected turn preservation", async () => {
@@ -1447,7 +1488,7 @@ for (const partial of ["", "incomplete"]) {
     assert.deepEqual(requests.map(r => r.maxOutputTokens), [8192, 12000]);
     assert.equal(result.summaryUsage?.outputTokens, 84);
     for (const request of requests) {
-      assert.deepEqual(request.thinking, { enabled: false, mode: "off" });
+      assert.deepEqual(request.thinking, prefix.thinking);
       assert.equal(request.metadata?.purpose, "compaction");
     }
     assert.equal(prefix.thinking?.mode, "high");
@@ -1499,6 +1540,34 @@ test("a length retry resizes only the unfinished fragment and preserves source o
   assert.ok(blocks[1].startsWith(blocks[2]) && blocks[1].length > blocks[2].length);
   assert.equal([blocks[0], ...blocks.slice(2)].join(""), JSON.stringify(messages[0]));
 });
+
+for (const [modelCap, window, expected] of [
+  [16384, 200000, 16384],
+  [393216, 200000, 32768],
+  [32768, 20000, 5000],
+] as const) {
+  test(`ordinary summary uses model cap ${modelCap} within window ${window}`, async () => {
+    const modelConfig = parseModelConfig({ providers: { local: {
+      protocol: "openai", url: "https://example.test/v1", apiKey: "test",
+      models: { chat: { capabilities: { maxOutputTokens: modelCap } } },
+    } } });
+    const caps: (number | undefined)[] = [];
+    const engine = new CompactionEngine({
+      provider: "local", model_: "chat",
+      tokenAccounting: new TokenAccountingRuntime({ modelConfig }),
+      model: { async *stream(request) {
+        caps.push(request.maxOutputTokens);
+        yield { type: "text_delta", text: "## Objective\nContinue." };
+        yield { type: "message_end", finishReason: "stop" };
+      } },
+    });
+    const result = await engine.run({
+      trigger: "auto", messages: compactFixture(), effectiveContextTokens: window,
+    });
+    assert.equal(result.error, undefined);
+    assert.deepEqual(caps, [expected]);
+  });
+}
 
 test("length cannot trigger an identical retry at the model or small-window limit", async () => {
   const modelConfig = parseModelConfig({ providers: { local: {

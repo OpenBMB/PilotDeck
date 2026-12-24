@@ -66,10 +66,10 @@ formats retain their normal behavior. The main conversation's settings are uncha
 
 ## Context summaries
 
-A summary requests reasoning off when the configured adapter supports it. If the
-adapter requires reasoning, the summary selects the lowest supported effort in
-the configured list. Without a supported control it keeps the server default.
-These overrides apply only to summary requests, including their retries.
+Summaries prepared from a live conversation preserve its reasoning settings
+to avoid changing the cacheable request prefix. Standalone summaries request
+reasoning off where supported, or the lowest supported effort on always-thinking
+models. Neither path changes the main conversation's settings.
 
 ## Migration
 
