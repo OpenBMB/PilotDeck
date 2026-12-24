@@ -213,3 +213,13 @@ test('literal diagnostics avoid scans while compound commands and writes retain 
   assert.equal(captured, 5);
   assert.equal(released, captured);
 });
+
+test('remote edit_file matches LF input against CRLF and preserves each original ending', async t => {
+  const f = await fixture(t);
+  f.files.set('mixed.txt', Buffer.from('one\r\ntwo\r\none\ntwo\n'));
+  await f.invoke('read_file', { file_path: 'mixed.txt' });
+  const input = { file_path: 'mixed.txt', old_string: 'one\ntwo', new_string: 'new\n$&' };
+  await assert.rejects(f.invoke('edit_file', input), /exactly once/);
+  await f.invoke('edit_file', { ...input, replace_all: true });
+  assert.equal(f.files.get('mixed.txt')?.toString(), 'new\r\n$&\r\nnew\n$&\n');
+});

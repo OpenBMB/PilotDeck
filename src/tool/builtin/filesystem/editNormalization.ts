@@ -50,9 +50,21 @@ export function findActualStrings(
   return [];
 }
 
-export function preserveLineEndings(replacement: string, matchedText: string, fileContent: string): string {
-  const ending = /\r?\n/.exec(matchedText)?.[0] ?? /\r?\n/.exec(fileContent)?.[0] ?? "\n";
-  return replacement.replace(/\r?\n/g, ending);
+export function replaceMatches(
+  content: string,
+  matches: ReturnType<typeof findActualStrings>,
+  replacement: string,
+): string {
+  const defaultEnding = /\r?\n/.exec(content)?.[0] ?? "\n";
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const match of matches) {
+    const ending = /\r?\n/.exec(match.text)?.[0] ?? defaultEnding;
+    parts.push(content.slice(cursor, match.index), replacement.replace(/\r?\n/g, ending));
+    cursor = match.index + match.text.length;
+  }
+  parts.push(content.slice(cursor));
+  return parts.join("");
 }
 
 /**

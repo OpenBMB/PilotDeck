@@ -13,7 +13,7 @@ import {
   recordWriteSnapshot,
   validateWriteSnapshotFresh,
 } from "./filesystem/writeSnapshots.js";
-import { findActualStrings, normalizeEditInput, preserveLineEndings } from "./filesystem/editNormalization.js";
+import { findActualStrings, normalizeEditInput, replaceMatches } from "./filesystem/editNormalization.js";
 import { formatSyntaxDiagnostics } from "./filesystem/syntaxDiagnostics.js";
 
 export type EditFileInput = {
@@ -23,7 +23,11 @@ export type EditFileInput = {
   replace_all?: boolean;
 };
 
-export function createEditFileTool(): PilotDeckToolDefinition<EditFileInput> {
+export function createEditFileTool(): PilotDeckToolDefinition<EditFileInput, {
+  filePath: string;
+  replacements: number;
+  changed: boolean;
+}> {
   return {
     name: "edit_file",
     aliases: ["Edit"],
@@ -197,14 +201,7 @@ export function createEditFileTool(): PilotDeckToolDefinition<EditFileInput> {
               `Found ${occurrences} matches of old_string. Set replace_all to true to replace all occurrences, or provide a more specific old_string.`,
             );
           }
-          const parts: string[] = [];
-          let cursor = 0;
-          for (const match of matches) {
-            parts.push(content.slice(cursor, match.index), preserveLineEndings(normalizedNew, match.text, content));
-            cursor = match.index + match.text.length;
-          }
-          parts.push(content.slice(cursor));
-          nextContent = parts.join("");
+          nextContent = replaceMatches(content, matches, normalizedNew);
         }
 
         const action = await writeTextFile(resolved.absolutePath, nextContent, { allowOverwrite: freshness.exists });
