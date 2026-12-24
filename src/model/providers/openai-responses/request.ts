@@ -1,4 +1,4 @@
-import { COMPUTER_USE_DIRECTORY, toolLoadingPlan } from "../../protocol/toolLoading.js";
+import { toolLoadingPlan } from "../../protocol/toolLoading.js";
 import type {
   CanonicalContentBlock,
   CanonicalMessage,
@@ -78,11 +78,10 @@ export function buildOpenAIResponsesRequest(
   const thinkingPlan = resolveThinkingPlan(request.thinking, provider ?? { id: "openai", protocol: "openai-responses", url: "", apiKey: "", headers: {}, models: {} }, model);
   throwIfUnsupportedThinkingPlan(thinkingPlan, request);
   const plan = toolLoadingPlan(request, model, provider);
-  const searches = new Set<string>();
   const body: OpenAIResponsesRequestBody = {
     model: request.model,
     input: request.messages.flatMap((message, index) => {
-      const items = toResponsesInputItems(message, plan.mode === "tool_search" ? searches : undefined, plan.byCall);
+      const items = toResponsesInputItems(message, plan.mode === "tool_search" ? plan : undefined);
       const additions = plan.afterMessage.get(index);
       if (additions && plan.mode === "additional_tools") {
         items.push({ type: "additional_tools", role: "developer", tools: additions.map(toResponsesTool) });
@@ -125,8 +124,7 @@ export function buildOpenAIResponsesRequest(
   return body;
 }
 
-function toResponsesInputItems(message: CanonicalMessage, searches: Set<string> | undefined,
-  byCall: Map<string, CanonicalToolSchema[]>): OpenAIResponsesInputItem[] {
+function toResponsesInputItems(message: CanonicalMessage, search?: ReturnType<typeof toolLoadingPlan>): OpenAIResponsesInputItem[] {
   const items: OpenAIResponsesInputItem[] = [];
   const normalContent: CanonicalContentBlock[] = [];
   const content = messageContent(message);
@@ -141,16 +139,16 @@ function toResponsesInputItems(message: CanonicalMessage, searches: Set<string> 
   };
 
   for (const block of content) {
-    if (searches && block.type === "tool_call" && block.name === COMPUTER_USE_DIRECTORY) {
+    if (block.type === "tool_call" && search?.searches.has(block)) {
       flushContent();
-      searches.add(block.id);
       items.push({ type: "tool_search_call", call_id: block.id, execution: "client", arguments: block.input });
       continue;
     }
-    if ((block.type === "tool_result" || block.type === "tool_result_reference") && searches?.has(block.toolCallId)) {
+    const loaded = search?.byResult.get(block);
+    if (loaded && (block.type === "tool_result" || block.type === "tool_result_reference")) {
       flushContent();
       items.push({ type: "tool_search_output", call_id: block.toolCallId, execution: "client",
-        tools: (byCall.get(block.toolCallId) ?? []).map(toResponsesTool) });
+        tools: loaded.map(toResponsesTool) });
       continue;
     }
     if (block.type === "tool_call") {

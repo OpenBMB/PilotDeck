@@ -153,6 +153,8 @@ export type CanonicalMessageMetadata = {
   transientId?: string;
   /** Originating tool call for projected supplemental result messages. */
   toolCallId?: string;
+  /** Final directory selections after name repair and input hooks, scoped to this result batch. */
+  toolSelections?: { toolCallId: string; names: string[] }[];
   /** Message replaces compacted history and is omitted from the visible transcript. */
   compactReplacement?: boolean;
   /** Compaction id of the effective replacement snapshot persisted in the transcript. */

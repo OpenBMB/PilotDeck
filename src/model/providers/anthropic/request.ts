@@ -109,7 +109,7 @@ export function buildAnthropicRequest(
     max_tokens: request.maxOutputTokens ?? model.capabilities.maxOutputTokens,
     messages: request.messages.flatMap((message, index): AnthropicMessage[] => {
       const current = toAnthropicMessage(message, cacheBreakpoints?.has(index) ?? false,
-        plan.mode === "tool_reference" ? plan.byCall : undefined);
+        plan.mode === "tool_reference" ? plan.byResult : undefined);
       const additions = plan.afterMessage.get(index);
       if (!additions || plan.mode !== "tool_addition") return [current];
       return [current, { role: "system", content: additions.map(tool => ({
@@ -152,12 +152,12 @@ function toAnthropicStructuredOutputTool(
 function toAnthropicMessage(
   message: CanonicalMessage,
   markCacheBreakpoint: boolean,
-  references?: Map<string, CanonicalToolSchema[]>,
+  references?: Map<CanonicalContentBlock, CanonicalToolSchema[]>,
 ): AnthropicMessage {
   const content = messageContent(message).map(block => {
     if (block.type === "tool_result" || block.type === "tool_result_reference") {
-      const tools = references?.get(block.toolCallId);
-      if (tools) return { type: "tool_result", tool_use_id: block.toolCallId,
+      const tools = references?.get(block);
+      if (tools?.length) return { type: "tool_result", tool_use_id: block.toolCallId,
         content: tools.map(tool => ({ type: "tool_reference", tool_name: tool.name })) };
     }
     return toAnthropicContentBlock(block);

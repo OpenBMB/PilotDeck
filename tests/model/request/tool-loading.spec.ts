@@ -152,3 +152,82 @@ test("streaming negotiation removes rejected search items and preserves ordinary
   assert.ok(events.some(e => e.type === "text_delta" && e.text === "ok"));
   assert.equal(events.at(-1)?.type, "message_end");
 });
+
+test("reused call IDs keep each directory result and later device output in their own turn", () => {
+  const click = "mcp__pilotdeck-computer-use__click";
+  const reused: CanonicalModelRequest = {
+    ...request, tools: [...request.tools!, { name: click, inputSchema, loadedBy: "load" }],
+    messages: [
+      ...request.messages,
+      { role: "assistant", content: [{ type: "tool_call", id: "load", name: "computer_use", input: { tools: ["click"] } }] },
+      { role: "user", content: [{ type: "tool_result", toolCallId: "load", content: [] }] },
+      { role: "assistant", content: [{ type: "tool_call", id: "load", name: click, input: {} }] },
+      { role: "user", content: [{ type: "tool_result", toolCallId: "load", content: [{ type: "text", text: "clicked" }] }] },
+    ],
+  };
+  for (const mode of ["additional_tools", "tool_search"] as const) {
+    const { model, provider } = fixture("openai-responses", mode);
+    const { input } = buildOpenAIResponsesRequest(reused, model, provider);
+    const additions = input.flatMap((item, index) => "tools" in item ? [[index, item.tools.map(t => t.name)]] : []);
+    assert.deepEqual(additions, mode === "tool_search" ? [[3, [action]], [8, [click]]] : [[5, [action]], [10, [click]]]);
+    assert.deepEqual(input.at(-1), { type: "function_call_output", call_id: "load", output: "clicked" });
+  }
+  for (const mode of ["tool_reference", "tool_addition"] as const) {
+    const { model, provider } = fixture("anthropic", mode);
+    const { messages } = buildAnthropicRequest(reused, model, provider);
+    const refs = messages.flatMap((m, index) => JSON.stringify(m).includes("tool_reference") ? [index] : []);
+    assert.deepEqual(refs, mode === "tool_reference" ? [2, 7] : [4, 9]);
+    assert.doesNotMatch(JSON.stringify(messages[refs[0]!]!), /click/);
+    assert.match(JSON.stringify(messages.at(-1)), /clicked/);
+  }
+});
+
+test("an explicit extension rejection is negotiated at the working endpoint before URL fallback", async () => {
+  const { config } = fixture("openai-responses", "additional_tools", "https://example.test");
+  const calls: string[] = [];
+  const result = await complete(request, config, { fetch: async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    calls.push(path);
+    if (path !== "/v1/responses") return new Response("Not found", { status: 404 });
+    if (String(init?.body).includes("additional_tools")) {
+      return Response.json({ error: { message: "Unsupported input type: additional_tools" } }, { status: 400 });
+    }
+    return Response.json({ status: "completed", output: [], output_text: "ok" });
+  } });
+  assert.equal(result.finishReason, "stop");
+  assert.deepEqual(calls, ["/v1/responses", "/v1/responses"]);
+});
+
+test("a validation error echoing the request does not disable native tool loading", async () => {
+  const { config } = fixture("openai-responses", "tool_search");
+  let calls = 0;
+  await assert.rejects(complete(request, config, { fetch: async (_url, init) => {
+    calls++;
+    return Response.json({ detail: [{ type: "extra_forbidden", loc: ["body", "reasoning"], input: JSON.parse(String(init?.body)) }] },
+      { status: 422 });
+  } }));
+  assert.equal(calls, 1);
+  assert.match(JSON.stringify(buildModelRequest(request, config)), /tool_search/);
+});
+
+test("Messages negotiates a rejected deferred schema and keeps the original result text", async () => {
+  for (const mode of ["tool_reference", "tool_addition"] as const) {
+    const { config } = fixture("anthropic", mode, "https://example.test");
+    const payloads: string[] = [];
+    const messages = request.messages.slice(0, 4);
+    messages[2] = { role: "user", content: [{ type: "tool_result", toolCallId: "load",
+      content: [{ type: "text", text: "Loaded inspect" }] }] };
+    await complete({ ...request, messages }, config, { fetch: async (_url, init) => {
+      payloads.push(String(init?.body));
+      if (payloads.length === 1) return Response.json({ detail: [{
+        type: "extra_forbidden", loc: ["body", "tools", 2, "defer_loading"], msg: "Extra inputs are not permitted",
+      }] }, { status: 422 });
+      return Response.json({ type: "message", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" });
+    } });
+    assert.equal(payloads.length, 2);
+    assert.match(payloads[0]!, /defer_loading/);
+    assert.doesNotMatch(payloads[1]!, /defer_loading|tool_reference|tool_addition|toolSelections/);
+    assert.match(payloads[1]!, /Loaded inspect/);
+    assert.equal(JSON.parse(payloads[1]!).tools.at(-1).name, action);
+  }
+});
