@@ -1680,3 +1680,46 @@ test("length cannot trigger an identical retry at the model or small-window limi
     assert.deepEqual(caps, [Math.min(window / 4, 6000)]);
   }
 });
+
+for (const [window, reserve, tokens] of [[65536, 16384, 40000], [131072, 32768, 80000]] as const) {
+  test('automatic compaction reserves output once in a ' + window + '-token window', async () => {
+    const tokenBudget = new TokenBudgetManager();
+    const modelConfig = parseModelConfig({ providers: { local: {
+      protocol: "openai", url: "https://example.test/v1", apiKey: "test",
+      models: { chat: { capabilities: { maxContextTokens: window, maxOutputTokens: reserve } } },
+    } } });
+    const accounting = new TokenAccountingRuntime({ tokenBudget, modelConfig });
+    const messages = Array.from({ length: 40 }, (_, i): CanonicalMessage => ({
+      role: i % 2 ? "assistant" : "user", content: [{ type: "text", text: " token".repeat(tokens / 40) }],
+    }));
+    const live = (messages: CanonicalMessage[]): CanonicalModelRequest => ({
+      provider: "local", model: "chat", systemPrompt: "Stable system", messages, maxOutputTokens: reserve,
+    });
+    const requests: CanonicalModelRequest[] = [];
+    const runtime = new DefaultContextRuntime({
+      tokenBudget, autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
+      compactionEngine: new CompactionEngine({
+        tokenBudget, tokenAccounting: accounting, provider: "local", model_: "chat",
+        model: { async *stream(request) {
+          requests.push(request);
+          yield { type: "text_delta", text: "## Objective\nContinue." };
+          yield { type: "message_end", finishReason: "stop" };
+        } },
+      }),
+    });
+    const result = await runtime.tryAutoCompact({
+      sessionId: "budget", turnId: "turn", messages, maxContextTokens: window, reservedOutputTokens: reserve,
+      budgetEvaluator: async candidate => accounting.snapshotFromTokens(
+        accounting.estimateRequestInput(live(candidate)), window, { reservedOutputTokens: reserve },
+      ),
+      prepareSummaryRequest: async candidate => live(candidate),
+    });
+    assert.equal(result.type, "compacted");
+    assert.equal(requests.length, 1);
+    const summary = requests[0]!;
+    assert.equal(summary.maxOutputTokens, reserve);
+    assert.deepEqual(summary.messages.slice(0, -1), messages);
+    assert.equal(summary.systemPrompt, "Stable system");
+    assert.ok(accounting.estimateRequestInput(summary) + reserve <= window);
+  });
+}

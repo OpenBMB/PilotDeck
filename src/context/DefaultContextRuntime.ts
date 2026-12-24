@@ -518,6 +518,7 @@ export class DefaultContextRuntime implements ContextRuntime {
       trigger: input.manual ? "manual" : "auto",
       messages,
       effectiveContextTokens,
+      totalContextTokens: currentSnapshot.totalContextTokens,
       targetPostTokens,
       // A manual command may arrive far below the normal trigger. Budget
       // the tail against live messages rather than fixed tool definitions.
@@ -734,6 +735,7 @@ export class DefaultContextRuntime implements ContextRuntime {
         messages,
         keepTailRatio: EMERGENCY_KEEP_TAIL_RATIO,
         effectiveContextTokens: options.effectiveContextTokens,
+        totalContextTokens: snapshot.totalContextTokens,
         targetPostTokens: options.targetPostTokens,
         transcriptPath: options.input.transcriptPath,
         protectedToolNames: null,
