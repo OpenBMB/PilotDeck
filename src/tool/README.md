@@ -16,6 +16,8 @@ Foreground `bash` decodes stdout and stderr independently. Windows also detects 
 
 ToolRuntime validates mode restrictions, input schema and prompt capability after hooks and again before dispatch. Permission-rewritten inputs also pass the tool's semantic validator and todo gate. Cancellation after permission handling prevents a new tool body from starting; every early rejection retains its structured result and audit record.
 
+`edit_file` matches LF and CRLF line endings equivalently, including uniqueness checks and `replace_all`. Replacement text uses the first line ending in each matched region, falling back to the file's first line ending or LF. Unchanged regions retain their original bytes.
+
 The concurrent scheduler overlaps consecutive calls declared safe for their input, with a default limit of four active runtime calls per batch. The optional `{ maxConcurrency }` constructor argument accepts a positive safe integer; `1` serializes execution. Exclusive and unknown calls are barriers, and results keep submitted order. Unexpected failures stop dispatch and drain started work. Queued cancelled calls use ToolRuntime's audited abort path. This limit does not apply globally across sessions or nested tool calls.
 
 A hook that changes a parallel-dispatched call into exclusive work receives an error before its body starts; retry that call alone. Running bodies must still cooperate with cancellation. Tool names and aliases share one namespace; registration and replacement validate the entire alias set before mutating it, so a failed reload preserves the previous definition.

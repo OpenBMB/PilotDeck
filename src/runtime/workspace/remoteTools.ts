@@ -9,6 +9,7 @@ import type { PilotDeckToolDefinition, PilotDeckToolRuntimeContext } from "../..
 import { PilotDeckToolRuntimeError } from "../../tool/protocol/errors.js";
 import { classifyBashPermission } from "../../tool/builtin/bash/permissions.js";
 import { createReadFileTool } from "../../tool/builtin/readFile.js";
+import { findActualStrings, replaceMatches } from "../../tool/builtin/filesystem/editNormalization.js";
 import { editNotebookContent } from "../../tool/builtin/editNotebook.js";
 import { extractGlobBaseDirectory, formatGlobResult } from "../../tool/builtin/glob.js";
 import { globPatternToRegExp } from "../../tool/builtin/filesystem/globPattern.js";
@@ -140,9 +141,10 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
       } else if (input.content !== undefined) next = input.content;
       else {
         if (!previous || !input.old_string) throw new Error("edit_file requires an existing file and nonempty old_string.");
-        const original = previous.bytes.toString("utf8"), count = original.split(input.old_string).length - 1;
-        if (!count || (!input.replace_all && count > 1)) throw new Error("old_string must match exactly once unless replace_all is set.");
-        next = input.replace_all ? original.split(input.old_string).join(input.new_string) : original.replace(input.old_string, () => input.new_string);
+        const original = previous.bytes.toString("utf8");
+        const matches = findActualStrings(original, input.old_string);
+        if (!matches.length || (!input.replace_all && matches.length > 1)) throw new Error("old_string must match exactly once unless replace_all is set.");
+        next = replaceMatches(original, matches, input.new_string);
       }
       await context.fileHistory?.trackEdit(filePath, context.messageId ?? context.turnId, { signal: context.abortSignal });
       checkRemoteCancellation(context.abortSignal);
