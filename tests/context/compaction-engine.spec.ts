@@ -40,7 +40,8 @@ for (const delivery of ["event", "throw"] as const) {
       new Error("This model does not support image input"), 400);
     const engine = new CompactionEngine({
       provider: "test", model_: "test",
-      model: { async *stream(request) {
+      model: { async *stream(request, _signal, prefixOwner) {
+        assert.equal(prefixOwner, requests.length === 0 ? "child-session" : undefined);
         requests.push(request);
         assert.deepEqual(request.tools, tools);
         assert.equal(request.toolChoice, undefined);
@@ -59,7 +60,7 @@ for (const delivery of ["event", "throw"] as const) {
         yield { type: "message_end", finishReason: "stop" };
       } },
     });
-    const result = await engine.run({ trigger: "auto", messages,
+    const result = await engine.run({ trigger: "auto", messages, sessionId: "child-session",
       prepareSummaryRequest: async () => ({ provider: "test", model: "test", messages, tools }) });
     assert.equal(result.error, undefined);
     assert.equal(requests.length, 2);
@@ -163,7 +164,9 @@ test(`summary ${fits ? "preserves" : "projects"} oversized tool payloads when hi
         type: "tool_call",
         id: "large-call",
         name: "read_file",
-        input: { file_path: "large.txt", query: "x".repeat(10_000) },
+        // Keep 10,000 characters and exceed the argument limit without making
+        // the tokenizer merge a single 10,000-character word on every estimate.
+        input: { file_path: "large.txt", query: "item ".repeat(2_000) },
       }],
     },
     {
@@ -195,11 +198,13 @@ test(`summary ${fits ? "preserves" : "projects"} oversized tool payloads when hi
   };
   const originalMessages = structuredClone(messages);
   const requests: CanonicalModelRequest[] = [];
+  const owners: (string | undefined)[] = [];
   const engine = new CompactionEngine({
     provider: "fallback",
     model_: "fallback-model",
     model: {
-      async *stream(request) {
+      async *stream(request, _signal, prefixOwner) {
+        owners.push(prefixOwner);
         requests.push(request);
         yield { type: "text_delta", text: "## Objective\nContinue." };
       },
@@ -209,16 +214,22 @@ test(`summary ${fits ? "preserves" : "projects"} oversized tool payloads when hi
   await engine.run({
     trigger: "auto",
     messages,
+    sessionId: "owner",
     targetPostTokens: 100,
     effectiveContextTokens: fits ? undefined : 8192,
     prepareSummaryRequest: async () => prepared,
   });
 
   assert.equal(requests.length, 1);
+  assert.deepEqual(owners, [fits ? "owner" : undefined]);
   const summaryMessages = requests[0]!.messages.slice(0, -1);
   assert.ok(summaryMessages.length > 0);
   if (fits) assert.deepEqual(summaryMessages, prepared.messages);
-  else assert.ok(JSON.stringify(summaryMessages).length < JSON.stringify(prepared.messages).length);
+  else {
+    assert.ok(JSON.stringify(summaryMessages).length < JSON.stringify(prepared.messages).length);
+    assert.ok(!JSON.stringify(summaryMessages).includes("item ".repeat(2_000)));
+    assert.ok(!JSON.stringify(summaryMessages).includes("result ".repeat(10_000)));
+  }
   assert.equal(requests[0]!.systemPrompt, prepared.systemPrompt);
   assert.equal(requests[0]!.provider, prepared.provider);
   assert.equal(requests[0]!.model, prepared.model);

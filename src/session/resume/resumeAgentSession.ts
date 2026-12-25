@@ -77,7 +77,7 @@ export async function resumeAgentSession(options: ResumeAgentSessionOptions): Pr
   const { session } = createAgentSessionWithStorage({
     ...options,
     dependencies,
-    projectStorage: options.projectStorage,
+    storage,
     transcript: storage.transcript,
     initialState: createAgentSessionStateFromReplay(options.sessionId, replay),
     replayEvents: replay.events,

@@ -6,6 +6,8 @@ Entry points: [ModelRuntime.ts](ModelRuntime.ts), [canonical.ts](protocol/canoni
 
 Keep provider wire formats separate from transcript metadata and never log credentials or raw private prompts.
 
+[Prompt cache affinity](../../docs/model-pool-settings-api.md#prompt-cache-affinity) is opt-in per Chat Completions provider. Only an explicit call scope can request an opaque route. The transport applies it after route selection and body overrides. Keep it out of history, request fingerprints and model metadata. Usage normalization prefers standard cache details and also accepts `prompt_cache_hit_tokens` and `prompt_cache_miss_tokens`.
+
 [Provider headers](../network/httpHeaders.ts) set a standard User-Agent and preserve explicit provider headers. Do not attach installation, user, device, project, session, or turn identifiers for attribution. Internal routing and usage metadata stays local. Explicit provider body overrides still apply. [Transport tests](../../tests/network/provider-headers.spec.ts) inspect requests to loopback endpoints for all four protocols.
 
 Media-reference preparation bounds filesystem reads to four at a time by default, reads duplicate paths once per preparation, and preserves message/block order. Abort stops queued work and propagates cancellation; missing files retain their text preview. Request attempts reuse materialized media across route projections without caching it across turns.

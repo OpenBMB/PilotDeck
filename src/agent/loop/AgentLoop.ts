@@ -42,6 +42,7 @@ import type { AgentEvent } from "../protocol/events.js";
 import type { AgentPermissionDenial, AgentTurnResult } from "../protocol/result.js";
 import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
 import type { AgentRuntimeDependencies } from "../runtime/AgentRuntimeDependencies.js";
+import { SessionCacheAffinity } from "../../session/storage/SessionCacheAffinity.js";
 import type { LifecycleDispatchResult } from "../../lifecycle/index.js";
 import type { PilotDeckHookEvent } from "../../extension/hooks/protocol/events.js";
 import type { AgentContextRuntime } from "../../context/ContextRuntime.js";
@@ -158,6 +159,7 @@ export type AgentLoopSeedState = {
 };
 
 export class AgentLoop {
+  private readonly cacheAffinity: SessionCacheAffinity;
   private readonly approvalHistory: ApprovalHistory;
   private readonly readFileState: PilotDeckReadFileStateMap;
   private readonly writeSnapshots: PilotDeckWriteSnapshotMap;
@@ -175,6 +177,7 @@ export class AgentLoop {
     private readonly dependencies: AgentRuntimeDependencies,
     seedState?: AgentLoopSeedState,
   ) {
+    this.cacheAffinity = dependencies.cacheAffinity ?? new SessionCacheAffinity();
     this.approvalHistory = seedState?.approvalHistory ?? new ApprovalHistory();
     this.readFileState = cloneReadFileStateMap(seedState?.readFileState);
     this.writeSnapshots = cloneWriteSnapshotMap(seedState?.writeSnapshots);
@@ -710,6 +713,7 @@ export class AgentLoop {
       let omittedImages = 0;
       try {
         for await (const event of this.dependencies.router.execute(decision, request, {
+          cacheAffinity: this.cacheAffinity.scope(input.sessionId, "session"),
           retryBudget,
           sessionId: input.sessionId,
           turnId: input.turnId,

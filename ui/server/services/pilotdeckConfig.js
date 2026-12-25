@@ -1,4 +1,5 @@
 import { parseThinkingSettings } from '../../../src/model/thinking/settings.js';
+import { parseCacheAffinity } from '../../../src/model/cache/CacheAffinity.js';
 import fs from 'fs';
 import fsPromises from 'fs/promises';
 import os from 'os';
@@ -300,6 +301,13 @@ function validateProvider(id, provider, errors) {
     return;
   }
   const protocol = normalizeString(provider.protocol).toLowerCase();
+  if (provider.cacheAffinity !== undefined) {
+    try {
+      parseCacheAffinity(provider.cacheAffinity, id, protocol, provider.headers ?? {});
+    } catch (error) {
+      errors.push(error.message);
+    }
+  }
   if (!protocol) errors.push(`model.providers.${id}.protocol is required`);
   else if (protocol !== 'openai' && protocol !== 'openai-responses' && protocol !== 'anthropic' && protocol !== 'google') {
     errors.push(`model.providers.${id}.protocol must be "openai", "openai-responses", "anthropic", or "google"`);

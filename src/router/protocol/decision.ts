@@ -98,6 +98,7 @@ export type RouterDecisionInput = {
 };
 
 export type RouterExecuteContext = {
+  cacheAffinity?: import("../../model/cache/CacheAffinity.js").CacheAffinityContext;
   retryBudget?: import("../../model/config/retryDefaults.js").StreamRetryBudget;
   sessionId: string;
   turnId: string;

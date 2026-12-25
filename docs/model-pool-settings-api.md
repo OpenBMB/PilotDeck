@@ -34,6 +34,38 @@ Keep pricing values unchanged. GET model-references accepts providerId and optio
 
 Auto routing consults the available models in this pool after trying the eligible configured tiers. Legacy `router.fallback` entries are retained in YAML and excluded from active model references. See the [router settings contract](trd/53-router-settings-api.md#candidate-order-and-failover).
 
+## Prompt cache affinity
+
+For a trusted Chat Completions gateway, add `cacheAffinity` to an individual
+`model.providers.<provider>` entry in the structured config or raw YAML.
+This example enables two model IDs on a provider whose protocol is `openai`.
+
+```yaml
+cacheAffinity:
+  enabled: true
+  header: X-PilotDeck-Cache-Key
+  models: [small, large]
+```
+
+The feature defaults to off. Omitting `header` uses the name shown above.
+Omitting `models` enables every model on that provider. A supplied list must
+be nonempty and matches final wire model IDs exactly. Configure the gateway
+to route by the value of the same request header. A static provider header
+with that name conflicts even if its casing differs. Use a custom routing
+header such as `X-Session-Affinity`. Authentication, forwarding and HTTP
+control headers are unsuitable. Requests with generated keys reject redirects.
+
+The receiving service can correlate requests with the same opaque UUID.
+Each conversation or independent subagent gets a separate key per provider,
+base URL and model. Retries, tool follow-ups and resumed turns reuse it.
+An intact live summary may borrow the existing route. Projected summaries,
+title generation, classifiers and probes receive no automatic key.
+
+Use `NODE_DEBUG=pilotdeck-cache` to inspect key creation, restoration and
+reuse locally. These events omit keys, paths and prompts. Only reported cache
+reads measure reuse. A stable key cannot guarantee an available replica or
+an identical token prefix.
+
 ## Model discovery and single-model probes
 
 `POST /api/config/models` accepts providerId, providerType, baseUrl and apiKey. Provider types are openai, openai-responses, anthropic and google. A mask or empty key may reuse the saved credential for that provider; never forward the mask upstream. A missing baseUrl returns 400. Normalize and deduplicate upstream data[]/models[] into `{ "ok": true, "models": [{"id": "model-a", "displayName": "Model A"}] }`. Preserve upstream error status where available; report stable timeout errors.

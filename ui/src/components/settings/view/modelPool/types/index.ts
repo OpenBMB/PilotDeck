@@ -5,6 +5,7 @@ export type V2Provider = {
   url?: string;
   apiKey?: string;
   models?: Record<string, Record<string, unknown> | null>;
+  cacheAffinity?: { enabled: boolean; header?: string; models?: string[] };
   retry?: {
     requestMaxRetries?: number;
     streamMaxRetries?: number;
