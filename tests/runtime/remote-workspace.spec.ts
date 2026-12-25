@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, realpath, readFile, writeFile, rm } from 'node:fs/promises';
@@ -23,13 +23,27 @@ import { RemoteInstructionDiscovery } from '../../src/runtime/workspace/RemoteIn
 import type { PilotDeckToolRuntimeContext } from '../../src/tool/protocol/types.js';
 
 const binary = process.env.PILOTDECK_TEST_WORKER_BINARY ?? resolve('packages/remote-worker/target/release/pilotdeck-worker');
-test('remote tools, user edits, checkpoint restore, Git and finite terminal leases use the registered server directory', { skip: !existsSync(binary), timeout: 30_000 }, async t => {
+
+const options = { skip: !existsSync(binary), timeout: 30_000 };
+
+async function fixture(t: TestContext) {
   const base = await realpath(await mkdtemp('/tmp/pdws-'));
   const generation = 'b'.repeat(64), server = join(base, 'worker');
   const root = join(base, 'server'), home = join(base, 'home'), state = join(server, 'run', generation.slice(0, 20));
   await mkdir(root); await mkdir(home);
   const worker = spawn(binary, ['serve', server, generation], { stdio: 'ignore' });
   let socket: ReturnType<typeof createConnection> | undefined;
+  let release: (() => void) | undefined;
+  t.after(async () => {
+    release?.();
+    socket?.destroy();
+    if (worker.exitCode === null && !worker.signalCode && worker.pid) {
+      const exited = new Promise<void>(resolve => worker.once('exit', () => resolve()));
+      worker.kill();
+      await exited;
+    }
+    await rm(base, { recursive: true, force: true });
+  });
   for (let n = 0; n < 100; n++) {
     const candidate = createConnection(join(state, 'worker.sock'));
     if (await new Promise<boolean>(r => { candidate.once('connect', () => r(true)); candidate.once('error', () => r(false)); })) { socket = candidate; break; }
@@ -47,7 +61,9 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
       if (response.error) job?.reject(new Error(response.error.message)); else job?.resolve(response.result);
     }
   });
-  const call = (method: string, params = {}) => new Promise<any>((resolve, reject) => {
+  const call = (method: string, params = {}, options?: { signal?: AbortSignal }) => new Promise<any>((resolve, reject) => {
+    // Match SshConnection.call before dispatch, including empty checkpoint scans.
+    options?.signal?.throwIfAborted();
     const id = randomUUID(); const timer = setTimeout(() => reject(new Error(`Timeout: ${method}`)), 5000);
     pending.set(id, { resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } });
     socket!.write(JSON.stringify({ id, epoch, method, params }) + '\n');
@@ -55,32 +71,46 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   const hello = await call('hello'); epoch = hello.epoch;
   const profile = await saveConnection(home, { name: 'Synthetic Linux', host: 'example.test' });
   const connection = connectionFor(home, profile.id);
+  release = () => connection.dispose();
   connection.connect = async () => hello;
   connection.call = call;
   const { projectKey } = await registerRemoteProject(home, profile.id, root, 'Remote fixture');
   const workspace = new SshWorkspace(connection, root);
+  const registry = createBuiltinRegistry({ agent: false, webSearch: false, webFetch: false }); registry.register(createTerminalTool(new PersistentTerminalRuntime()));
+  registry.register(createTaskCreateTool()); registry.register(createTaskWaitTool()); registry.register(createTaskOutputTool());
+  const dispose = bindRemoteTools(registry, workspace, projectKey);
+  release = () => { dispose(); connection.dispose(); };
+  const history = new WorkspaceCheckpoints(projectKey, home), store = await getCheckpointStore(projectKey, home);
+  const context: PilotDeckToolRuntimeContext = { cwd: root, projectKey, sessionId: 'session', turnId: 'turn', fileHistory: history,
+    permissionMode: 'bypassPermissions', permissionContext: { cwd: root, mode: 'bypassPermissions', additionalWorkingDirectories: [], canPrompt: false, bypassAvailable: true, rules: { allow: [], deny: [], ask: [] } } };
+  const invoke = (name: string, input: unknown) => registry.get(name)!.execute(input, context);
+  return { root, home, workspace, projectKey, connection, call, registry, history, store, context, invoke, dispose };
+}
+
+test('external changes wake the registered remote workspace watcher', options, async t => {
+  const { root, workspace } = await fixture(t);
   const watched = await workspace.call('fs.watch', { waitMs: 0 });
   await mkdir(join(root, 'external'));
   await writeFile(join(root, 'external', 'outside.txt'), 'external writer');
   const changed = await workspace.call('fs.watch', { cursor: watched.cursor, waitMs: 4000 });
   assert.notEqual(changed.cursor, watched.cursor, 'external filesystem mutations wake the remote watcher');
   assert.equal(changed.changed, true);
+});
 
-  const registry = createBuiltinRegistry({ agent: false, webSearch: false, webFetch: false }); registry.register(createTerminalTool(new PersistentTerminalRuntime()));
-  registry.register(createTaskCreateTool()); registry.register(createTaskWaitTool()); registry.register(createTaskOutputTool());
-  const dispose = bindRemoteTools(registry, workspace, projectKey);
-  const history = new WorkspaceCheckpoints(projectKey, home), store = await getCheckpointStore(projectKey, home);
-  t.after(async () => {
-    dispose(); socket!.destroy(); connection.dispose(); worker.kill();
-    await new Promise<void>(r => { if (worker.exitCode !== null || worker.signalCode) r(); else worker.once('exit', () => r()); });
-    await rm(base, { recursive: true, force: true });
-  });
-  const context: PilotDeckToolRuntimeContext = { cwd: root, projectKey, sessionId: 'session', turnId: 'turn', fileHistory: history,
-    permissionMode: 'bypassPermissions', permissionContext: { cwd: root, mode: 'bypassPermissions', additionalWorkingDirectories: [], canPrompt: false, bypassAvailable: true, rules: { allow: [], deny: [], ask: [] } } };
-  const invoke = (name: string, input: unknown) => registry.get(name)!.execute(input, context);
+test('remote writes allow overwriting an unread file under the default snapshot policy', options, async t => {
+  const { root, invoke } = await fixture(t);
+  await writeFile(join(root, 'a.txt'), 'before');
+  await invoke('write_file', { file_path: 'a.txt', content: 'after' });
+  assert.equal(await readFile(join(root, 'a.txt'), 'utf8'), 'after');
+});
+
+test('strict remote writes require a snapshot and restore the previous content', options, async t => {
+  const { root, projectKey, history, store, context, invoke } = await fixture(t);
+  context.writeSnapshotPolicy = 'strict';
   await writeFile(join(root, 'a.txt'), 'before\n');
   await history.beginTurn('session', 'turn', []);
   await assert.rejects(invoke('write_file', { file_path: 'a.txt', content: 'unsafe' }), /Read the current/);
+  assert.equal(await readFile(join(root, 'a.txt'), 'utf8'), 'before\n');
   await invoke('read_file', { file_path: 'a.txt' });
   await invoke('edit_file', { file_path: 'a.txt', old_string: 'before', new_string: 'after' });
   const summary = (await history.finishTurn('complete'))!;
@@ -89,6 +119,11 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   assert.equal((await store.diff('session', summary.id, 'a.txt')).oldContent, 'before\n');
   await store.restore('session', (await store.preview('session', summary.id)).id);
   assert.equal(await readFile(join(root, 'a.txt'), 'utf8'), 'before\n');
+});
+
+test('remote uploads and user saves enforce project and version boundaries', options, async t => {
+  const { root, home, workspace, projectKey, registry } = await fixture(t);
+  await writeFile(join(root, 'a.txt'), 'before\n');
   const uploadedPath = join(projectKey, 'uploaded.txt'); await writeFile(uploadedPath, 'attachment bytes');
   const attachments = await prepareRemoteAttachments(workspace, [{ type: 'file', path: uploadedPath, name: 'example.txt' }], new Set([uploadedPath]));
   assert.equal(attachments[0].type, 'text');
@@ -104,6 +139,10 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   await runWorkspaceFileOperation(projectKey, home, { operation: 'save', path: 'a.txt', content: 'user\n', expectedHash: file.version });
   await assert.rejects(runWorkspaceFileOperation(projectKey, home, { operation: 'save', path: 'a.txt', content: 'stale', expectedHash: file.version }), /CONFLICT/);
   assert.equal(await readFile(join(root, 'a.txt'), 'utf8'), 'user\n');
+});
+
+test('remote project instructions refresh and enforce size and entry limits', options, async t => {
+  const { root, home, workspace, projectKey } = await fixture(t);
   const empty = await workspace.call('fs.instructions');
   assert.deepEqual(empty.entries, []);
   assert.deepEqual(await workspace.call('fs.instructions', { known: empty.version }), { version: empty.version });
@@ -133,6 +172,11 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   await rm(join(root, 'PILOTDECK.local.md'));
   assert.equal((await workspace.call('fs.instructions', { known: changedRules.version })).entries.length, 1);
   assert.ok((await new RemoteInstructionDiscovery(projectKey, home, workspace).discover()).some(layer => layer.content.includes('Synthetic remote instruction')));
+});
+
+test('remote Git staging verifies large files and submodule fingerprints', options, async t => {
+  const { root, workspace, projectKey } = await fixture(t);
+  await writeFile(join(root, 'a.txt'), 'user\n');
   await runRepositoryOperation(projectKey, { operation: 'init' }, workspace);
   await runRepositoryOperation(projectKey, { operation: 'stage', files: ['a.txt'], expectedFiles: { 'a.txt': await remoteFileFingerprint(workspace, 'a.txt') } }, workspace);
   assert.match((await remoteGit(workspace, ['diff', '--cached', '--', 'a.txt'])).stdout, /\+user/);
@@ -151,13 +195,16 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   await writeFile(join(root, 'module', 'a.txt'), 'dirty submodule');
   assert.notEqual(await remoteFileFingerprint(workspace, 'module'), moduleBefore);
   await rm(join(root, largePath));
+});
 
+test('remote checkpoints batch shard observations and detect large file changes', options, async t => {
+  const { root, connection, call, history, store, invoke } = await fixture(t);
   // The observation cost must not grow by one round trip per shard.
   const calls: string[] = [];
   const snapshots: any[] = [];
-  connection.call = async (method, params) => {
+  connection.call = async (method, params, options) => {
     calls.push(method);
-    const result = await call(method, params);
+    const result = await call(method, params, options);
     if (method === 'fs.checkpoint') snapshots.push(result.entries);
     return result;
   };
@@ -184,7 +231,10 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   await rm(join(root, 'shards'), { recursive: true });
   await rm(join(root, 'download.log'));
   connection.call = call;
+});
 
+test('lost command observation retains the checkpoint lease through reconnect', options, async t => {
+  const { workspace, history, store, invoke } = await fixture(t);
   await history.beginTurn('session', 'disconnected-command', []);
   const observe = workspace.observe.bind(workspace);
   workspace.observe = async () => { throw new Error('synthetic SSH disconnect after dispatch'); };
@@ -195,7 +245,10 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   while (store.busy) { assert.ok(Date.now() < reconnectDeadline); await delay(50); }
   const disconnectedSummary = (await history.finishTurn('complete'))!;
   assert.equal((await store.diff('session', disconnectedSummary.id, 'disconnected.txt')).newContent, 'delayed');
+});
 
+test('checkpoint budgets distinguish cache directories and unchanged files', options, async t => {
+  const { root, history, store, invoke } = await fixture(t);
   await history.beginTurn('session', 'cache-named-file', []);
   await invoke('bash', { command: 'mkdir -p .cache; echo ignored > .cache/temp; echo report > coverage' });
   const report = (await history.finishTurn('complete'))!;
@@ -209,7 +262,10 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   const shifted = (await history.finishTurn('complete'))!;
   assert.deepEqual((await store.readCheckpoint(shifted.id, 'session')).changes!.map(c => c.path), ['budget/0']);
   await rm(join(root, 'budget'), { recursive: true });
+});
 
+test('oversized trees retain bounded checkpoints and allow explicit restore', options, async t => {
+  const { root, connection, call, history, store, invoke } = await fixture(t);
   // A deep tree triggers the same bounded fallback as a large home directory.
   const deep = Array(66).fill('d').join('/');
   const large = join(root, 'unbounded');
@@ -230,9 +286,9 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   assert.deepEqual([...pageOne.entries, ...pageTwo.entries].map(e => e.name).sort(), ['.cache', 'page1', 'page2']);
 
   let scans = 0;
-  connection.call = async (method, params) => {
+  connection.call = async (method, params, options) => {
     if (method === 'fs.checkpoint') scans++;
-    return call(method, params);
+    return call(method, params, options);
   };
   await history.beginTurn('session', 'over-limit', []);
   const guarded = await history.trackCommand({ background: true });
@@ -264,15 +320,22 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   assert.deepEqual(grown.changes, [], 'a partial after-scan cannot turn existing files into deletions');
   await rm(large, { recursive: true });
   connection.call = call;
+});
 
+test('aborting checkpoint observation releases the writer', options, async t => {
+  const { history, store } = await fixture(t);
   const controller = new AbortController();
   await history.beginTurn('session', 'cancel-observation', []);
   const finish = await history.trackCommand({ signal: controller.signal });
+  assert.equal(store.busy, true);
   controller.abort();
   await finish();
   assert.equal(store.busy, false);
   assert.equal((await history.finishTurn('complete'))!.status, 'incomplete');
+});
 
+test('remote task output is owner scoped, bounded and replayable', options, async t => {
+  const { workspace, projectKey, invoke } = await fixture(t);
   const task = (await invoke('task_create', { command: 'printf start; sleep 0.2; printf finished' })).data as any;
   const waited = (await invoke('task_wait', { taskId: task.taskId, timeoutMs: 5000 })).data as any;
   assert.equal(waited.status, 'completed'); assert.equal(waited.content, 'startfinished');
@@ -324,6 +387,10 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   const retained = await page(evictedTask.taskId, evicted.nextOffset);
   assert.equal(retained.truncated, false); assert.equal(retained.nextOffset, evicted.nextOffset + 4);
   await assert.rejects(invoke('bash', { command: 'printf diagnostic >&2; exit 7' }), (error: any) => error.code === 'tool_execution_failed' && error.details.exitCode === 7);
+});
+
+test('finite terminal leases settle while services survive session retirement', options, async t => {
+  const { root, projectKey, workspace, history, store, invoke, dispose } = await fixture(t);
   await history.beginTurn('session', 'finite', []);
   const started = await invoke('terminal', { command: "sleep 0.1; printf terminal > final.txt", lifecycle: 'finite', wait_ms: 0 });
   assert.equal(store.busy, true);
@@ -342,6 +409,10 @@ test('remote tools, user edits, checkpoint restore, Git and finite terminal leas
   assert.equal((await workspace.observe(`${projectKey}:session`, (service.data as any).terminal_id, 0, 0, 0)).status, 'running', 'retiring a session detaches services');
   await workspace.close(`${projectKey}:session`, (service.data as any).terminal_id);
   await history.finishTurn('complete');
+});
+
+test('a missing remote registration refuses local fallback', options, async t => {
+  const { home, projectKey } = await fixture(t);
   await rm(join(projectKey, 'remote-project.json'));
   assert.throws(() => readRemoteProject(projectKey, home), /refusing local fallback/);
 });

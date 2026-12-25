@@ -80,9 +80,11 @@ External programs such as LibreOffice and Poppler remain separate dependencies.
 
 Run `pnpm run test:python` after preparing a native payload. Override
 `PILOTDECK_PYTHON_TEST_ROOT` to test an installed/copied payload; native checks are
-skipped only when no bundle is available in an ordinary source checkout. CI runs `test:python:contracts`
-once in Web Regression or the shared Desktop renderer job. Each selected OS runs
-`test:python:runtime` once, including ARM64-only Linux builds. Every package runs
+skipped only when no bundle is available in an ordinary source checkout. Web Regression includes
+the Python contract and simulated runtime suites in its compiled backend run.
+The shared Desktop renderer runs `test:python:contracts` when Web Regression
+does not cover them. Desktop also runs `test:python:runtime` once per selected
+OS, including ARM64-only Linux builds. Every package runs
 `test:python:native` with an explicit payload path, covering both architectures
 on macOS, Windows, Linux DEB and Linux RPM. Tests cover offline documents/data/plots, writable
 package isolation, real shell and MCP execution, model context, and preference changes
@@ -109,6 +111,11 @@ the latest unified release tag:
   installers, Ubuntu DEBs, and RHEL-family RPMs for x64 and arm64, then publish one
   dated GitHub Release;
 - repeated manual release on the same date: use `-r2`, `-r3`, and so on.
+
+Test-only and developer guide changes identified by `apps/desktop/scripts/build-inputs.mjs`
+skip automatic releases. Moving a production file into a test directory still
+counts as a production change. Runtime skills, plugin Markdown and release inputs
+remain eligible. The manual force option still overrides change detection.
 
 Daily Release, Desktop Build and the packaging jobs in Desktop PR checks use
 `desktop-assets.yml`. The renderer and both Linux workspace workers build in

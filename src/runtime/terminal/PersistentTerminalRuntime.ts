@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
+import { setTimeout as delay } from "node:timers/promises";
 import { TerminalTextStream } from "./TerminalTextStream.js";
 import type { IPty } from "node-pty";
-import { resolveDefaultCommandShell, terminalShellArgs } from "../commandShell.js";
+import { resolveDefaultCommandShell, terminalShellArgs, type CommandShellKind } from "../commandShell.js";
 
 export type TerminalInput = {
   command: string;
@@ -186,7 +187,7 @@ export class PersistentTerminalRuntime {
           entry.ptyReady = true;
           // node-pty marks ConPTY ready after dispatching the first data event.
           // Killing its shell earlier can strand its deferred kill forever.
-          if (entry.status === "closed") queueMicrotask(() => this.killOwnedProcess(entry, true));
+          if (entry.status === "closed") queueMicrotask(() => this.killOwnedProcess(entry, shell.kind));
         }
         const chunk = text.write(raw);
         entry.totalChars += chunk.length;
@@ -237,17 +238,21 @@ export class PersistentTerminalRuntime {
     for (const notify of entry.listeners) notify();
   }
 
-  private async killOwnedProcess(entry: TerminalEntry, closedDuringStartup = false): Promise<void> {
+  private async killOwnedProcess(entry: TerminalEntry, startupShell?: CommandShellKind): Promise<void> {
     if (entry.ptyDisposed) return;
     if (process.platform === "win32") {
       // node-pty 1.1 starts enumerating the console and closes it immediately.
       // AttachConsole then races shell exit, leaving some foreground jobs alive.
       const deadline = performance.now() + 2000;
       let children = await windowsConsoleChildren(entry.pty, deadline);
-      // The first output can precede the actual program. Git Bash may have
-      // attached just its launcher and inner shell. Take at most one fresh
-      // snapshot and never combine PIDs from different points in time.
-      if (closedDuringStartup && !entry.ptyDisposed && (!children || children.length < 2)) {
+      // Git Bash can still be starting its foreground program after two
+      // snapshots show only the launcher and inner shell. Space out fresh
+      // queries during startup, sharing one deadline and never merging PIDs.
+      const retries = startupShell === "bash" ? [0, 100, 250, 500] : startupShell ? [0] : [];
+      for (const wait of retries) {
+        if (entry.ptyDisposed || (children && children.length >= 2) || performance.now() + wait >= deadline) break;
+        if (wait) await delay(wait);
+        if (entry.ptyDisposed) return;
         children = await windowsConsoleChildren(entry.pty, deadline);
       }
       if (entry.ptyDisposed) return; // A natural exit invalidates the snapshot.

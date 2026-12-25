@@ -12,8 +12,12 @@ import { fileSymlinkOrSkip } from '../test-support/symlink.js';
 const temporary = [];
 const services = [];
 afterEach(async () => {
-  await Promise.all(services.splice(0).map(search => search.close()));
-  await Promise.all(temporary.splice(0).map(root => rm(root, { recursive: true, force: true })));
+  try {
+    await Promise.all(services.splice(0).map(search => search.close()));
+  } finally {
+    vi.restoreAllMocks();
+    await Promise.all(temporary.splice(0).map(root => rm(root, { recursive: true, force: true })));
+  }
 });
 const entry = (type, sequence, extra = {}) => ({ type, sessionId: 'old-session', turnId: `turn-${sequence}`,
   sequence, createdAt: '2026-10-27T08:00:00Z', entryId: `entry-${sequence}`, ...extra });

@@ -13,13 +13,14 @@ test('ordinary UI, gateway and documentation changes keep fast regressions', () 
 
 test('chat UI keeps full Web and browser regression without unrelated native or image builds', () => {
   assert.deepEqual(classifyCiChanges(['ui/src/components/chat/hooks/useScrollFollow.ts', 'ui/e2e/chat-media-scroll.spec.mjs']),
-    { packaging: false, linux: false, macos: false, windows: false, python_runtime: false, checks: false, checkpoints: false, web: true, browser: true, docker: false });
+    { packaging: false, worker: false, linux: false, macos: false, windows: false, python_runtime: false, checks: false, checkpoints: false, web: true, browser: true, docker: false });
 });
 
 test('maintained documentation and OBS-only changes do not select application builds', () => {
-  for (const files of [['docs/testing.md', 'README_CN.md', 'ui/README.md'], ['.github/scripts/release_to_obs.py', '.github/workflows/obs-release-retention.yml', '.github/workflows/release-to-obs.yml']]) {
+  for (const files of [['docs/testing.md', 'README_CN.md', 'ui/README.md', 'scripts/README.md',
+    'tests/README.md', 'src/runtime/workspace/README.md', 'packages/remote-worker/README.md', 'apps/desktop/resources/installer/README.md'], ['.github/scripts/release_to_obs.py', '.github/workflows/obs-release-retention.yml', '.github/workflows/release-to-obs.yml']]) {
     // The OBS workflow owns its credential-free tests; it does not need Web or native builds.
-    assert.deepEqual(classifyCiChanges(files), { packaging: false, linux: false, macos: false, windows: false, python_runtime: false, checks: false, checkpoints: false, web: false, browser: false, docker: false });
+    assert.deepEqual(classifyCiChanges(files), { packaging: false, worker: false, linux: false, macos: false, windows: false, python_runtime: false, checks: false, checkpoints: false, web: false, browser: false, docker: false });
   }
 });
 
@@ -45,7 +46,7 @@ test('image inputs keep Docker verification, including shared desktop appearance
 
 test('dependencies and routing changes exercise every selected boundary', () => {
   for (const file of ['package.json', 'ui/package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', '.npmrc', 'tsconfig.json',
-    'packages/config/index.cjs', 'apps/desktop/scripts/classify-ci-changes.mjs', 'apps/desktop/scripts/classify-ci-changes.test.mjs']) {
+    'packages/config/index.cjs', 'apps/desktop/scripts/build-inputs.mjs', 'apps/desktop/scripts/classify-ci-changes.mjs', 'apps/desktop/scripts/classify-ci-changes.test.mjs']) {
     assert.ok(Object.values(classifyCiChanges([file])).every(Boolean), file);
   }
 });
@@ -79,7 +80,7 @@ test('CLI uses the PR merge-base and retains the removed side of a rename', () =
     const result = execFileSync(process.execPath, [fileURLToPath(new URL('./classify-ci-changes.mjs', import.meta.url)), base, git('rev-parse', 'HEAD')],
       { cwd: directory, env: { ...process.env, GITHUB_OUTPUT: output }, encoding: 'utf8' });
     const selected = JSON.parse(result);
-    assert.deepEqual(selected, { packaging: false, linux: false, macos: false, windows: false, python_runtime: false, checks: false, checkpoints: true, web: true, browser: false, docker: true });
+    assert.deepEqual(selected, { packaging: false, worker: false, linux: false, macos: false, windows: false, python_runtime: false, checks: false, checkpoints: true, web: true, browser: false, docker: true });
     for (const [key, value] of Object.entries(selected)) assert.ok(readFileSync(output, 'utf8').includes(`${key}=${value}\n`));
   } finally { rmSync(directory, { recursive: true, force: true }); }
 });
@@ -109,7 +110,8 @@ test('native packaging follows the union of affected platforms and retains share
   assert.deepEqual(targets([mac]), ['macos']);
   assert.deepEqual(targets([windows, linux]), ['linux', 'windows']);
   assert.deepEqual(targets([mac, 'apps/desktop/scripts/verify-differential-update.cjs']), ['macos', 'windows']);
-  assert.deepEqual(targets(['apps/desktop/scripts/release-version.test.mjs', 'scripts/benchmark-startup.mjs']), []);
+  assert.deepEqual(targets(['apps/desktop/scripts/release-version.test.mjs', 'apps/desktop/scripts/build-inputs.test.mjs',
+    'apps/desktop/scripts/window-appearance.test.mjs', 'scripts/benchmark-startup.mjs']), []);
   for (const file of ['apps/desktop/scripts/new-helper.mjs', 'apps/desktop/scripts/computer-use.test.mjs',
     'apps/desktop/src/updates.ts', 'apps/desktop/scripts/build-runtime.mjs', 'skills/example/SKILL.md',
     '.github/workflows/desktop-assets.yml', 'pnpm-lock.yaml']) {
@@ -127,4 +129,32 @@ test('icon and PTY regressions select their host checks', () => {
   for (const file of ['tests/scripts/node-pty-install.test.mjs', 'ui/scripts/fix-node-pty.js']) {
     assert.equal(classifyCiChanges([file]).checkpoints, true);
   }
+});
+
+test('every desktop source copied by Docker selects Web, browser and image validation', () => {
+  const dockerfile = readFileSync(new URL('../../../Dockerfile', import.meta.url), 'utf8');
+  const sources = dockerfile.match(/apps\/desktop\/src\/[\w-]+\.ts/g);
+  assert.ok(sources?.length);
+  for (const file of sources) {
+    const { web, browser, docker } = classifyCiChanges([file]);
+    assert.ok(web && browser && docker, file);
+  }
+});
+
+test('shell rendering fixture changes run browser acceptance', () => {
+  for (const file of ['tests/tool/fixtures/run-legacy-chinese.ts', 'src/tool/builtin/bash/commandRunner.ts']) {
+    assert.equal(classifyCiChanges([file]).browser, true, file);
+  }
+});
+
+test('test-only changes keep applicable suites without rebuilding distributables', () => {
+  for (const file of ['ui/server/services/computerUse.test.js', 'ui/server/webRuntimeSupervisor.test.js',
+    'packages/config/tests/errors.test.cjs']) {
+    const result = classifyCiChanges([file]);
+    assert.equal(result.packaging, false, file);
+    assert.equal(result.docker, false, file);
+    assert.equal(result.web, true, file);
+    assert.equal(result.checkpoints, true, file);
+  }
+  assert.equal(classifyCiChanges(['packages/config/tests/errors.test.cjs']).checks, true);
 });
