@@ -129,3 +129,17 @@ test("global search returns workspace keys that reopen sessions in colliding reg
     assert.deepEqual(scoped.matches, [match]);
   }
 });
+
+test("global search keeps the storage label when an archived workspace cannot be resolved", async (t) => {
+  const { pilotHome } = await fixture(t);
+  const storageId = "missing-archived-project";
+  const chatDir = join(pilotHome, "projects", storageId, "chats");
+  await mkdir(chatDir, { recursive: true });
+  await writeFile(join(chatDir, "saved.jsonl"), JSON.stringify({
+    type: "accepted_input", sessionId: "saved",
+    messages: [{ role: "user", content: [{ type: "text", text: "archived meeting" }] }],
+  }));
+
+  const { matches } = await searchChatHistory({ pilotHome, query: "meeting" });
+  assert.deepEqual(matches.map(match => [match.projectKey, match.text]), [[storageId, "archived meeting"]]);
+});
