@@ -84,6 +84,14 @@ describe('streaming presentation identity', () => {
       toolBoundaryIdAtStart: 'read-settings',
     });
   });
+  it('reserves keys held later in the timeline and assigns only the remaining confirmations in order', () => {
+    const previous = ['a', 'b', 'c'].map(renderKey => ({ ...msg(`live-${renderKey}`), renderKey }));
+    const next = [msg('first'), msg('second'), msg('third'), previous[0]];
+    const result = inheritMessageRenderKeys(previous, next);
+    expect(result.map(row => row.renderKey)).toEqual(['b', 'c', undefined, 'a']);
+    expect(result[3]).toBe(previous[0]);
+    expect(inheritMessageRenderKeys(previous, result)).toBe(result);
+  });
   it('preserves keys when the server confirms content, without crossing runs or duplicating keys', () => {
     const previous = [{ ...msg('live'), renderKey: 'render-one' }];
     expect(inheritMessageRenderKeys(previous, [msg('server')])[0].renderKey).toBe('render-one');
