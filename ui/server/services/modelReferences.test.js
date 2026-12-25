@@ -64,6 +64,22 @@ describe('findModelReferences', () => {
 });
 
 describe('planModelRemoval', () => {
+  it('drops only the removed model from explicit affinity lists and turns off the last opt-in', () => {
+    const config = { model: { providers: { gateway: provider(['small', 'large']) } } };
+    const header = 'X-Route';
+    const target = { providerId: 'gateway', modelId: 'small' };
+    for (const [before, expected] of [
+      [{ enabled: true }, { enabled: true }],
+      [{ enabled: true, models: ['small', 'large'] }, { enabled: true, models: ['large'] }],
+      [{ enabled: true, models: ['small'] }, { enabled: false }],
+    ]) {
+      config.model.providers.gateway.cacheAffinity = { ...before, header };
+      const result = planModelRemoval(config, target);
+      expect(result.config.model.providers.gateway.cacheAffinity).toEqual({ ...expected, header });
+      expect(config.model.providers.gateway.cacheAffinity).toEqual({ ...before, header });
+    }
+  });
+
   it('requires an explicit replacement for a fixed reviewer and never silently inherits', () => {
     const input = reportedConfig();
     input.approval = { model: 'HX API/other' };

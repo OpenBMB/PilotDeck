@@ -36,6 +36,14 @@ Auto routing consults the available models in this pool after trying the eligibl
 
 ## Prompt cache affinity
 
+In Model settings, expand Advanced settings and turn on Session affinity for
+one model at a time. The switch defaults to off and appears only for OpenAI
+Chat Completions. Saving updates the provider's `cacheAffinity.models` list
+and preserves its custom header. If all models were enabled through YAML,
+turning one off selects only the other currently configured models. Turning
+off the last selected model disables affinity. Saving a change to another
+protocol also disables affinity. Connection tests do not use a conversation key.
+
 For a trusted Chat Completions gateway, add `cacheAffinity` to an individual
 `model.providers.<provider>` entry in the structured config or raw YAML.
 This example enables two model IDs on a provider whose protocol is `openai`.
