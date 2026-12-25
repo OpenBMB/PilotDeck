@@ -386,10 +386,12 @@ export type PilotDeckToolRuntimeContext = {
    */
   allowedReadFiles?: string[];
   /**
-   * Optional session-scoped map of full-text reads that may authorize
-   * subsequent write_file overwrites. Only complete text reads populate this.
+   * Session-scoped read/write snapshots used by the write freshness policy.
+   * Paged text reads also record snapshots for follow-up edits.
    */
   writeSnapshots?: PilotDeckWriteSnapshotMap;
+  /** Missing means off; warn reports stale/unread writes without rejecting them. */
+  writeSnapshotPolicy?: import("../../pilot/config/types.js").PilotToolsConfig["writeSnapshotPolicy"];
   /**
    * Optional sink that propagates successful file writes to host integrations
    * such as LSP bridges or editor diff views.

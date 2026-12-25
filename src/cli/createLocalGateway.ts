@@ -1905,6 +1905,7 @@ class ProjectRuntimeRegistry {
     }
     const local = !readRemoteProject(runtime.projectRoot, this.options.pilotHome);
     return {
+      writeSnapshotPolicy: runtime.snapshot.config.tools?.writeSnapshotPolicy ?? "off",
       provider: agent.model.provider,
       env: local ? runtime.python?.env : undefined,
       pythonRuntime: local ? runtime.python?.status : undefined,

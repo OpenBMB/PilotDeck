@@ -129,7 +129,9 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
     const filePath = join(projectKey, relative), key = `${context.sessionId}:${relative}`;
     const work = async () => {
       const previous = await workspace.read(relative, context.abortSignal).catch(error => { if (missing(error)) return undefined; throw error; });
-      if (previous && snapshots.get(key) !== previous.version) throw new Error("Read the current file with read_file before editing; the file may have changed.");
+      const policy = context.writeSnapshotPolicy ?? "off";
+      const stale = previous && policy !== "off" && snapshots.get(key) !== previous.version;
+      if (stale && policy === "strict") throw new Error("Read the current file with read_file before editing; the file may have changed.");
       if (previous?.bytes.includes(0)) throw new Error("Text tools cannot overwrite a binary file.");
       let next: string;
       if (notebook) {
@@ -149,7 +151,7 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
       const result = await workspace.write(relative, Buffer.from(next), previous?.version ?? null, context.abortSignal);
       snapshots.set(key, result.version);
       await context.fileHistory?.recordEdit?.(filePath, context.messageId ?? context.turnId, next);
-      return output(`Updated remote file ${relative}`, { filePath: posix.join(workspace.location.rootPath, relative), type: previous ? "update" : "create", content: next, originalFile: previous?.bytes.toString("utf8") ?? null });
+      return output(`Updated remote file ${relative}${stale ? "\n\nWarning: write snapshot is missing or stale. Proceeding with current remote content." : ""}`, { filePath: posix.join(workspace.location.rootPath, relative), type: previous ? "update" : "create", content: next, originalFile: previous?.bytes.toString("utf8") ?? null });
     };
     return context.fileHistory?.runEdit ? context.fileHistory.runEdit(filePath, work, context.abortSignal) : work();
   }

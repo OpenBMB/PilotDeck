@@ -36,6 +36,7 @@ async function fixture(t: TestContext) {
   const dispose = bindRemoteTools(registry, workspace, projectKey);
   t.after(async () => { dispose(); connection.dispose(); await rm(home, { recursive: true, force: true }); });
   const context: PilotDeckToolRuntimeContext = {
+    writeSnapshotPolicy: 'strict',
     sessionId: 'synthetic', turnId: 'turn', cwd: workspace.location.rootPath, projectKey,
     permissionMode: 'default', permissionContext: { cwd: workspace.location.rootPath, mode: 'default',
       additionalWorkingDirectories: [], canPrompt: false, bypassAvailable: false, rules: { allow: [], deny: [], ask: [] } },
@@ -57,6 +58,30 @@ test('remote large-file and ranged reads authorize version-checked edits without
   assert.equal(f.files.get('large.txt')!.toString(), 'fresh change\n');
   assert.deepEqual(await readdir(join(f.projectKey, '.pilotdeck', 'remote-read')), [], 'temporary read payloads are removed');
 });
+
+for (const policy of [undefined, 'off', 'warn', 'strict'] as const) {
+  test(`remote snapshot policy ${policy ?? 'default off'} retains publication version checks`, async t => {
+    const f = await fixture(t);
+    f.context.writeSnapshotPolicy = policy;
+    f.files.set('target.txt', Buffer.from('initial'));
+    const write = () => f.invoke('write_file', { file_path: 'target.txt', content: 'written' });
+    if (policy === 'strict') await assert.rejects(write(), /Read the current file/);
+    else assert.equal(text(await write()).includes('Warning:'), policy === 'warn');
+    await f.invoke('read_file', { file_path: 'target.txt' });
+    f.files.set('target.txt', Buffer.from('external'));
+    const edit = () => f.invoke('edit_file', { file_path: 'target.txt', old_string: 'external', new_string: 'edited' });
+    if (policy === 'strict') await assert.rejects(edit(), /Read the current file/);
+    else {
+      assert.equal(text(await edit()).includes('Warning:'), policy === 'warn');
+      assert.equal(f.files.get('target.txt')!.toString(), 'edited');
+      assert.doesNotMatch(text(await write()), /Warning:/);
+      await assert.rejects(f.invoke('edit_file', { file_path: 'target.txt', old_string: 'absent', new_string: 'bad' }), /old_string must match/);
+    }
+    await f.invoke('read_file', { file_path: 'target.txt' });
+    f.workspace.write = async () => { throw new Error('VERSION_CONFLICT'); };
+    await assert.rejects(write(), /VERSION_CONFLICT/);
+  });
+}
 
 test('remote long-line pages advance with server paths and keep edits guarded by the read version', async t => {
   const f = await fixture(t);
