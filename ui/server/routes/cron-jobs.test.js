@@ -1,4 +1,5 @@
 import express from 'express';
+import { once } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createCronDeleteHandler, createCronUpdateHandler } from './cron-jobs.js';
 
@@ -193,7 +194,8 @@ function createCronDeleteApp(cronDelete) {
 }
 
 async function requestJson(app, path, init = {}) {
-    const server = app.listen(0);
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
     try {
         const { port } = server.address();
         const response = await nativeFetch(`http://127.0.0.1:${port}${path}`, {
