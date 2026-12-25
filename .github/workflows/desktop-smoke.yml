@@ -120,6 +120,14 @@ jobs:
         if: matrix.shard == 1
         run: pnpm run test:checkpoints
 
+      - name: Test workspace cwd and cross-process temporary paths
+        if: matrix.shard == 1
+        run: >-
+          node --test --test-timeout 60000
+          dist/tests/runtime/temp-path-diagnostic.spec.js
+          dist/tests/agent/turn-environment.spec.js
+          dist/tests/tool/workspace-command-environment.spec.js
+
       - name: Test persistent terminal processes, permissions and session ownership
         if: matrix.shard == 1
         run: pnpm run test:terminal

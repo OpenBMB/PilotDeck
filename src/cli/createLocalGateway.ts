@@ -1915,6 +1915,7 @@ class ProjectRuntimeRegistry {
       model: agent.model.model,
       modelMultimodal,
       cwd,
+      remoteWorkspace: !local,
       projectKey: runtime.projectRoot,
       permissionMode,
       jsonSelfCorrect: true,

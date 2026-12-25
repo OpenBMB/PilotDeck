@@ -6,6 +6,8 @@ import { recoveryTranscriptPath } from "../../session/transcript/RecoveryTranscr
 import { createModelContextSnapshot, type ModelContextSnapshot } from '../../session/context/ModelContextSnapshot.js';
 import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
+import { buildTurnEnvironment, prepareTurnEnvironment } from "../runtime/toolDefaults.js";
+export { buildTurnEnvironment, prepareTurnEnvironment } from "../runtime/toolDefaults.js";
 import { randomUUID } from "node:crypto";
 import {
   applyModelEventToAssembler,
@@ -2261,13 +2263,16 @@ export class AgentLoop {
 
   private turnEnvironment(input: AgentLoopInput) {
     const { pythonLease, cwd, env } = this.config;
+    if (this.config.remoteWorkspace) return { env };
     const build = (base?: NodeJS.ProcessEnv) => buildTurnEnvironment(base, cwd, input.sessionId, input.turnId);
     return {
       env: build(pythonLease?.current().env ?? env),
-      resolveCommandEnv: pythonLease && (async () => {
-        const python = await awaitWithAbort(input.abortSignal, () => pythonLease.ready);
-        return build(python.env);
-      }),
+      resolveCommandEnv: async () => {
+        const base = pythonLease
+          ? (await awaitWithAbort(input.abortSignal, () => pythonLease.ready)).env
+          : env;
+        return prepareTurnEnvironment(base, cwd, input.sessionId, input.turnId);
+      },
     };
   }
 
@@ -2490,31 +2495,6 @@ export class AgentLoop {
   }
 
   private readonly now = (): Date => this.dependencies.now?.() ?? new Date();
-}
-
-export function buildTurnEnvironment(
-  baseEnv: NodeJS.ProcessEnv | undefined,
-  cwd: string,
-  sessionId: string,
-  turnId: string,
-): NodeJS.ProcessEnv {
-  return {
-    ...(baseEnv ?? process.env),
-    PILOTDECK_SESSION_ID: sessionId,
-    PILOTDECK_TURN_ID: turnId,
-    PILOTDECK_WORK_DIR: path.join(
-      path.resolve(cwd),
-      ".pilotdeck",
-      "work",
-      safeWorkPathSegment(sessionId),
-      safeWorkPathSegment(turnId),
-    ),
-  };
-}
-
-function safeWorkPathSegment(value: string): string {
-  const normalized = value.normalize("NFKC").replace(/[^a-zA-Z0-9._-]+/g, "-");
-  return normalized.replace(/^[-.]+|[-.]+$/g, "").slice(0, 96) || "unknown";
 }
 
 function mergeUserRules(target: PermissionRule[], userRules: PermissionRule[] | undefined): void {
