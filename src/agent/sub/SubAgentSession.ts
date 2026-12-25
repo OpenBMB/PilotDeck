@@ -297,6 +297,7 @@ export class SubAgentSession {
           tool => this.includesTool(tool) && (include?.(tool) ?? true))
         : undefined,
       context: this.options.parentDependencies.context,
+      cacheAffinity: this.options.parentDependencies.cacheAffinity,
       now: this.options.parentDependencies.now,
       uuid: this.options.parentDependencies.uuid,
       auditRecorder: this.options.parentDependencies.auditRecorder,

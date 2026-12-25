@@ -38,7 +38,10 @@ export type CompactionEngineOptions = {
    * AgentLoop-supplied model runtime. CompactionEngine **does not** sit inside
    * `ContextRuntime`; the loop owns this dependency (decision §3.2).
    */
-  model: { stream(request: CanonicalModelRequest, signal?: AbortSignal): AsyncIterable<CanonicalModelEvent> };
+  model: {
+    /** Only intact live prefixes can borrow their owning conversation's route. */
+    stream(request: CanonicalModelRequest, signal?: AbortSignal, prefixOwner?: string): AsyncIterable<CanonicalModelEvent>;
+  };
   tokenBudget?: TokenBudgetManager;
   tokenAccounting?: TokenAccountingRuntime;
   /** Optional lifecycle dispatcher (PreCompact / PostCompact). */
@@ -321,6 +324,7 @@ export class CompactionEngine {
           preparedRequest,
           taskSources,
           input.messages,
+          input.sessionId,
         );
         summaryMessage = wrapSummaryMessage(result.message);
         taskReplacements = result.taskReplacements;
@@ -498,6 +502,7 @@ export class CompactionEngine {
     prefixRequest?: CanonicalModelRequest,
     taskSources: TaskAnchorSource[] = [],
     originalMessages: CanonicalMessage[] = messages,
+    prefixOwner?: string,
   ): Promise<{ message: CanonicalMessage; usage?: CanonicalUsage;
     taskReplacements: Map<CanonicalMessage, CanonicalMessage> }> {
     const trailingPrompt: CanonicalMessage = {
@@ -560,7 +565,10 @@ export class CompactionEngine {
     let usage: CanonicalUsage | undefined;
     const generate = async (candidate: CanonicalModelRequest): Promise<string | undefined> => {
       signal?.throwIfAborted();
-      const result = await this.streamSummary({ ...candidate, maxOutputTokens: outputTokens }, signal);
+      const intact = prefixRequest && candidate === request && prefixRequest.toolChoice === request.toolChoice
+        && !prefixRequest.outputSchema;
+      const result = await this.streamSummary({ ...candidate, maxOutputTokens: outputTokens }, signal,
+        intact ? prefixOwner : undefined);
       signal?.throwIfAborted();
       if (result.usage) {
         usage ??= {};
@@ -645,7 +653,7 @@ export class CompactionEngine {
       taskReplacements, usage };
   }
 
-  private async streamSummary(request: CanonicalModelRequest, signal?: AbortSignal):
+  private async streamSummary(request: CanonicalModelRequest, signal?: AbortSignal, prefixOwner?: string):
     Promise<{ text: string; usage?: CanonicalUsage; truncated?: boolean }> {
     let text = "";
     let usage: CanonicalUsage | undefined;
@@ -658,7 +666,7 @@ export class CompactionEngine {
       finishReason = undefined;
       toolCalled = false;
       try {
-        for await (const event of this.options.model.stream(attemptRequest, signal)) {
+        for await (const event of this.options.model.stream(attemptRequest, signal, attempt === 0 ? prefixOwner : undefined)) {
           switch (event.type) {
             case "text_delta":
               text += event.text;

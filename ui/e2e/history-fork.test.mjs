@@ -8,6 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { getPilotProjectChatDir } from '../../src/pilot/paths.ts';
 import { sanitizeSessionIdForPath } from '../../src/session/storage/ProjectSessionStorage.ts';
+import { SessionCacheAffinity } from '../../src/session/storage/SessionCacheAffinity.ts';
 import { JsonlTranscriptWriter } from '../../src/session/transcript/JsonlTranscriptWriter.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -81,9 +82,11 @@ runtime: { python: { enabled: false } }
   const sessionId = 'web:s_fork_source';
   const chatDir = getPilotProjectChatDir(projectRoot, pilotHome);
   await mkdir(chatDir, { recursive: true });
-  const transcript = new JsonlTranscriptWriter({
-    path: join(chatDir, `${sanitizeSessionIdForPath(sessionId)}.jsonl`),
-  });
+  const transcriptPath = id => join(chatDir, `${sanitizeSessionIdForPath(id)}.jsonl`);
+  const transcript = new JsonlTranscriptWriter({ path: transcriptPath(sessionId) });
+  const sourceAffinity = new SessionCacheAffinity(transcriptPath(sessionId));
+  const sourceKey = await sourceAffinity.scope(sessionId, 'session').keyFor('fixture/chat');
+  assert.ok(sourceKey);
   const text = (role, value) => ({ role, content: [{ type: 'text', text: value }] });
   await transcript.recordAcceptedInput(sessionId, 'first', [text('user', 'Earlier request')]);
   await transcript.recordDurableMessage(sessionId, 'first', text('assistant', 'Earlier answer'));
@@ -130,10 +133,18 @@ runtime: { python: { enabled: false } }
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ projectPath: projectRoot, fromEntryId: branchPoint.entryId }),
   });
-  assert.match(branch.newSessionId, /^web:s_/);
+  assert.match(branch.newSessionId, process.platform === 'win32' ? /^web-s_/ : /^web:s_/);
   assert.notEqual(branch.newSessionId, sessionId);
   assert.equal(branch.prefillText, 'Continue here');
   assert.equal(branch.carriedMessageCount, 2);
+
+  // A fork copies conversational history without cloning the original routing state.
+  const branchAffinity = new SessionCacheAffinity(transcriptPath(branch.newSessionId));
+  assert.equal(await branchAffinity.scope(sessionId, 'inherit').keyFor('fixture/chat'), undefined);
+  const branchKey = await branchAffinity.scope(branch.newSessionId, 'session').keyFor('fixture/chat');
+  assert.ok(branchKey && branchKey !== sourceKey);
+  const reopened = new SessionCacheAffinity(transcriptPath(sessionId));
+  assert.equal(await reopened.scope(sessionId, 'inherit').keyFor('fixture/chat'), sourceKey);
 
   const inherited = await readHistory(branch.newSessionId);
   assert.deepEqual(inherited.messages.filter(message => message.kind === 'text').map(({ role, content }) => [role, content]), [

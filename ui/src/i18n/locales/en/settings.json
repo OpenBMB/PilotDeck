@@ -1271,6 +1271,8 @@
           "thinkingEfforts": "Supported reasoning efforts",
           "thinkingEffortsHelp": "Select only efforts supported by your endpoint. Leave all unchecked to show only Default and omit effort.",
           "thinkingAdvanced": "Advanced settings",
+          "cacheAffinity": "Session affinity",
+          "cacheAffinityHelp": "Send a stable random ID for this conversation so compatible gateways can reuse the same route and cached context.",
           "thinkingFormat": "Thinking parameter format",
           "thinkingFormatHelp": "Choose the format accepted by your endpoint. Custom OpenAI-compatible endpoints use OpenAI by default; Qwen can use cloud or self-hosted formats. Unsupported parameters may be rejected.",
           "thinkingHelp": {

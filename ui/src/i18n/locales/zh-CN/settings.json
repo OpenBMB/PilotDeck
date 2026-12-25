@@ -1271,6 +1271,8 @@
           "thinkingEfforts": "支持的推理强度",
           "thinkingEffortsHelp": "仅勾选接口支持的档位。不勾选任何档位时，聊天框只显示“默认”，不发送 effort。",
           "thinkingAdvanced": "高级设置",
+          "cacheAffinity": "会话亲和",
+          "cacheAffinityHelp": "为同一会话发送固定的随机标识，帮助支持此功能的网关优先使用同一渠道，复用上下文缓存。",
           "thinkingFormat": "思考参数格式",
           "thinkingFormatHelp": "按供应商接口选择格式。自定义 OpenAI 兼容接口默认使用 OpenAI 标准；Qwen 可选择云端或自部署格式。不支持的参数可能被接口拒绝。",
           "thinkingHelp": {

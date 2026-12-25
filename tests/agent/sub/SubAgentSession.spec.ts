@@ -39,6 +39,7 @@ import {
 import type { CanonicalMessage } from "../../../src/model/index.js";
 import { loadPilotConfig } from "../../../src/pilot/index.js";
 import { PilotConfigError } from "../../../src/pilot/config/types.js";
+import { SessionCacheAffinity } from "../../../src/session/storage/SessionCacheAffinity.js";
 
 const FINAL_REPORT = [
   "Scope: inspected inputs",
@@ -238,6 +239,30 @@ test("subagents use their own durable sidechain transcript path", () => {
     },
   }) as unknown as TestableSubAgentSession;
   assert.equal(child.buildConfig().transcriptPath, "/history/subagents/child.jsonl");
+});
+
+test("a child agent uses its own stable affinity scope alongside its parent", async () => {
+  const cacheAffinity = new SessionCacheAffinity();
+  const parent = await cacheAffinity.scope("parent", "session").keyFor("target");
+  const keys: (string | undefined)[] = [];
+  const router = createRouter();
+  const execute = router.execute;
+  router.execute = async function* (decision, request, context) {
+    keys.push(await context.cacheAffinity?.keyFor("target"));
+    yield* execute(decision, request, context);
+  };
+  for (const id of ["child", "sibling", "child"]) {
+    await new SubAgentSession({
+      definition: Object.values(SUBAGENT_DEFINITIONS)[0]!,
+      directive: "Read synthetic context", parentConfig: parentConfig(),
+      parentDependencies: { router, cacheAffinity, tools: { registry: new ToolRegistry(), scheduler: {} as never } },
+      parentSessionId: "parent", parentTurnId: "turn", subagentSessionId: id, subagentId: id,
+    }).run();
+  }
+  assert.ok(keys[0] && keys[1]);
+  assert.equal(new Set([parent, ...keys]).size, 3);
+  assert.equal(keys[0], keys[2]);
+  assert.equal(await cacheAffinity.scope("child", "inherit").keyFor("target"), keys[0]);
 });
 
 test("subagent catalog refresh uses its child registry and preserves its tool allowlist", async () => {

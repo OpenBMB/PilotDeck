@@ -9,6 +9,7 @@ import type { RouterConfig } from "../../src/router/config/schema.js";
 import type { RouterRetryProgressEvent } from "../../src/router/protocol/events.js";
 import type { RouterTurnRouting } from "../../src/router/protocol/decision.js";
 import type { RouterModelPricingMap } from "../../src/router/utils/modelPricing.js";
+import { SessionCacheAffinity } from "../../src/session/storage/SessionCacheAffinity.js";
 
 const SIMPLE = "shared/first";
 const MEDIUM = "shared/second";
@@ -232,10 +233,13 @@ for (const [recovers, alternateLimit, expectedRetries] of [
     const targets = ["first", "second"].map(provider => ref(`${provider}/${model}`));
     const config = parseModelConfig({ providers: Object.fromEntries(targets.map(({ provider }) => [provider, {
       protocol: "openai", url: `https://${provider}.example.test/v1`, apiKey: "synthetic",
+      cacheAffinity: { enabled: provider === "first" || recovers },
       retry: { baseDelayMs: 0, maxDelayMs: 0, streamMaxRetries: provider === "first" ? 5 : alternateLimit }, models: { [model]: {} },
     }])) });
     const hosts: string[] = [];
-    const modelRuntime = createModelRuntime(config, { fetch: async url => {
+    const keys: (string | null)[] = [];
+    const modelRuntime = createModelRuntime(config, { fetch: async (url, init) => {
+      keys.push(new Headers(init?.headers).get("x-pilotdeck-cache-key"));
       hosts.push(new URL(String(url)).hostname);
       if (hosts.length === 6 && recovers) {
         return new Response('data: {"choices":[{"delta":{"content":"recovered"},"finish_reason":"stop"}]}\n\n');
@@ -251,8 +255,13 @@ for (const [recovers, alternateLimit, expectedRetries] of [
     t.after(() => router.shutdown());
     const events = await collect(router.stream({
       provider: "first", model, messages: [{ role: "user", content: [{ type: "text", text: "hello" }] }],
-    }, { sessionId: "auto-retry", turnId: "turn", isMainAgent: true }));
+    }, { sessionId: "auto-retry", turnId: "turn", isMainAgent: true,
+      cacheAffinity: new SessionCacheAffinity().scope("auto-retry", "session") }));
     assert.deepEqual(hosts, ["first.example.test", ...Array(expectedRetries).fill("second.example.test")]);
+    assert.ok(keys[0]);
+    assert.notEqual(keys[0], keys[1]);
+    assert.equal(Boolean(keys[1]), recovers);
+    assert.deepEqual(keys.slice(1), Array(expectedRetries).fill(keys[1]));
     assert.deepEqual(progress.map(p => [p.attempt, p.maxAttempts, p.provider]),
       Array.from({ length: expectedRetries }, (_, index) => [index + 1, expectedRetries, "second"]));
     assert.equal(progress[0]?.reason, "fallback");

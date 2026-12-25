@@ -347,6 +347,7 @@ export type ProviderRetryConfig = {
 export type SpeedMapping = "openai_service_tier" | "anthropic_speed";
 
 export type ProviderConfig = {
+  cacheAffinity?: import("../cache/CacheAffinity.js").CacheAffinityConfig;
   id: string;
   protocol: ModelProtocol;
   url: string;

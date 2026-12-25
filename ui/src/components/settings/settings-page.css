@@ -550,8 +550,10 @@
 }
 :where(.pilotdeck-settings-app) .general-input[aria-invalid="true"] { border-color: var(--pd-danger-ink); }
 
-:where(.pilotdeck-settings-app) .route-switch {
+/* Settings dialogs render in a portal outside the settings page. */
+:where(.pilotdeck-settings-app, [data-dialog-surface]) .route-switch {
   position: relative;
+  cursor: pointer;
   width: 43px;
   height: 24px;
   flex: 0 0 auto;
@@ -563,7 +565,7 @@
   transition: background 0.18s, box-shadow 0.18s;
 }
 
-:where(.pilotdeck-settings-app) .route-switch span {
+:where(.pilotdeck-settings-app, [data-dialog-surface]) .route-switch span {
   position: absolute;
   top: 3px;
   left: 3px;
@@ -575,16 +577,16 @@
   transition: transform 0.18s;
 }
 
-:where(.pilotdeck-settings-app) .route-switch.on {
-  background: var(--brand);
+:where(.pilotdeck-settings-app, [data-dialog-surface]) .route-switch.on {
+  background: var(--pd-accent, #5b5ce2);
   box-shadow: rgba(var(--pd-accent-rgb, 91, 92, 226), 0.23) 0 5px 12px;
 }
 
-:where(.pilotdeck-settings-app) .route-switch.on span {
+:where(.pilotdeck-settings-app, [data-dialog-surface]) .route-switch.on span {
   transform: translate(19px);
 }
 
-:where(.pilotdeck-settings-app) .route-switch:disabled {
+:where(.pilotdeck-settings-app, [data-dialog-surface]) .route-switch:disabled {
   cursor: not-allowed;
   opacity: 0.58;
 }

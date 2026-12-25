@@ -87,6 +87,7 @@ export type AgentSubagentTranscriptHooks = {
 };
 
 export type AgentRuntimeDependencies = {
+  cacheAffinity?: import("../../session/storage/SessionCacheAffinity.js").SessionCacheAffinity;
   releaseSessionResources?: () => void;
   acquireTurnResources?: () => () => void;
   /** Refresh only the supplied registry at a request boundary; child scopes stay restricted. */

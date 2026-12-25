@@ -1,4 +1,5 @@
 import { sanitizeProviderBody } from "../request/sanitizeProviderBody.js";
+import { parseCacheAffinity } from "../cache/CacheAffinity.js";
 import { parseThinkingSettings } from "../thinking/settings.js";
 import { ANTHROPIC_DEFAULT_CAPABILITIES } from "../providers/anthropic/defaults.js";
 import { OPENAI_DEFAULT_CAPABILITIES } from "../providers/openai/defaults.js";
@@ -104,6 +105,8 @@ function parseProvider(providerId: string, rawProvider: unknown, env?: Credentia
     models[modelId] = parseModelDefinition(modelId, protocol, rawModel, providerId);
   }
 
+  const headers = readStringRecord(provider.headers, "headers");
+  const cacheAffinity = parseCacheAffinity(provider.cacheAffinity, providerId, protocol, headers);
   return {
     id: providerId,
     protocol,
@@ -115,7 +118,8 @@ function parseProvider(providerId: string, rawProvider: unknown, env?: Credentia
       resolveCatalogProviderApiKeyEnvVar(providerId, protocol, rawUrl),
     ),
     timeoutMs: readOptionalPositiveNumber(provider.timeoutMs, "timeoutMs"),
-    headers: readStringRecord(provider.headers, "headers"),
+    headers,
+    ...(cacheAffinity && { cacheAffinity }),
     extraBody: isRecord(provider.extraBody) ? sanitizeProviderBody(provider.extraBody as Record<string, unknown>) : undefined,
     speedMapping: parseSpeedMapping(provider.speedMapping, providerId, protocol, catalogProvider !== undefined),
     retry: parseRetryConfig(provider.retry),

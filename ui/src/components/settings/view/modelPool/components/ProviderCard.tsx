@@ -1,4 +1,5 @@
 import { parseThinkingSettings } from '../../../../../../../src/model/thinking/settings.js';
+import { forgetModelAffinity, modelAffinityEnabled, setModelAffinity } from '../../../../../../shared/modelCacheAffinity.js';
 import { useEffect, useRef, useState } from "react";
 import { useConnectionTestTasks, isTestTaskBusy } from "../hooks/useConnectionTestTasks";
 import { useTranslation } from "react-i18next";
@@ -216,6 +217,9 @@ export default function ProviderCard({
       return { ok: false, error: validationError };
     }
     const savedProvider = { ...next, protocol, url: effectiveUrl };
+    if (protocol !== 'openai' && savedProvider.cacheAffinity?.enabled) {
+      savedProvider.cacheAffinity = { ...savedProvider.cacheAffinity, enabled: false };
+    }
     savingRef.current = true;
     setSaving(true);
     setProviderIdError("");
@@ -269,7 +273,7 @@ export default function ProviderCard({
   const removeModel = (mid: string) => {
     const next = { ...(draftProvider.models ?? {}) };
     delete next[mid];
-    update({ models: next });
+    update({ models: next, cacheAffinity: forgetModelAffinity(draftProvider.cacheAffinity, mid) });
   };
 
   const modelSupportsImage = (modelId: string) => {
@@ -280,19 +284,24 @@ export default function ProviderCard({
 
   const withModelSettings = (source: V2Provider, modelId: string, values: ModelSettingsPatch): V2Provider | null => {
     if (!Object.prototype.hasOwnProperty.call(source.models || {}, modelId)) return null;
+    const next = { ...source };
+    if (protocol === 'openai' && values.cacheAffinity !== undefined) {
+      next.cacheAffinity = setModelAffinity(source.cacheAffinity, Object.keys(source.models ?? {}), modelId, values.cacheAffinity);
+    }
+    if (!('maxOutputTokens' in values)) return next;
     const current = asModelRecord(source.models?.[modelId]);
     const multimodal = asModelRecord(current.multimodal as Record<string, unknown>);
     const input = Array.isArray(multimodal.input) ? multimodal.input.filter(value => typeof value === 'string' && value !== 'image') : ['text'];
     if (values.supportsImage) input.push('image');
     const nextModel: Record<string, unknown> = { ...current, thinking: values.thinking, capabilities: { ...readCapabilities(current), maxOutputTokens: values.maxOutputTokens, maxContextTokens: values.maxContextTokens }, multimodal: { ...multimodal, input } };
     delete nextModel.connectionTest;
-    return { ...source, models: { ...source.models, [modelId]: nextModel } };
+    return { ...next, models: { ...source.models, [modelId]: nextModel } };
   };
 
   const saveModelSettings = async (modelId: string, values: ModelSettingsPatch) => {
     const next = withModelSettings(editing ? draftProvider : provider, modelId, values);
     if (!next) return { ok: false, error: t('pilotDeckConfig.panels.models.modelSettings.saveFailed') };
-    if (editing) { update({ models: next.models }); return { ok: true }; }
+    if (editing) { update(next); return { ok: true }; }
     const result = await onSave(providerId, next);
     if (result.ok) setDraftProvider(next);
     return result;
@@ -658,7 +667,13 @@ export default function ProviderCard({
       {modelSettingsId && <ModelSettingsModal
         key={modelSettingsId}
         modelId={modelSettingsId}
-        initial={{ maxOutputTokens: tokenValue(modelSettingsId, 'maxOutputTokens'), maxContextTokens: tokenValue(modelSettingsId, 'maxContextTokens'), supportsImage: modelSupportsImage(modelSettingsId), thinking: (() => { try { return parseThinkingSettings(asModelRecord(draftProvider.models?.[modelSettingsId]).thinking, protocol); } catch { return undefined; } })() }}
+        initial={{
+          maxOutputTokens: tokenValue(modelSettingsId, 'maxOutputTokens'),
+          maxContextTokens: tokenValue(modelSettingsId, 'maxContextTokens'),
+          supportsImage: modelSupportsImage(modelSettingsId),
+          cacheAffinity: modelAffinityEnabled(draftProvider.cacheAffinity, modelSettingsId),
+          thinking: (() => { try { return parseThinkingSettings(asModelRecord(draftProvider.models?.[modelSettingsId]).thinking, protocol); } catch { return undefined; } })(),
+        }}
         protocol={protocol}
         task={task}
         applyTestResult={!task || (!task.acknowledged && !handledTests.current.has(task.id))}

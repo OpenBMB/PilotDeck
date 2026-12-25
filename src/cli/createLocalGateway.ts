@@ -1656,7 +1656,7 @@ class ProjectRuntimeRegistry {
       const tokenBudget = new TokenBudgetManager();
       const compactionEngine = new CompactionEngine({
         model: {
-          stream: (request, signal) =>
+          stream: (request, signal, prefixOwner) =>
             runtime.router.execute({
               provider: request.provider,
               model: request.model,
@@ -1668,6 +1668,7 @@ class ProjectRuntimeRegistry {
             }, request, {
               sessionId: context.sessionKey,
               turnId: "compact",
+              cacheAffinity: prefixOwner ? storage.cacheAffinity.scope(prefixOwner, "inherit") : undefined,
               projectPath: context.projectKey,
               abortSignal: signal,
               isMainAgent: false,

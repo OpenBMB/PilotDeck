@@ -1,0 +1,86 @@
+import assert from "node:assert/strict";
+import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { resolveCacheHeader } from "../../src/model/cache/CacheAffinity.js";
+import { parseModelConfig } from "../../src/model/config/parseModelConfig.js";
+import { normalizeOpenAIUsage } from "../../src/model/response/normalizeUsage.js";
+import { SessionCacheAffinity } from "../../src/session/storage/SessionCacheAffinity.js";
+
+const config = (cacheAffinity: unknown, extra = {}) => parseModelConfig({ providers: {
+  primary: { protocol: "openai", url: "https://example.test/v1", apiKey: "test-key",
+    models: { small: {}, large: {} }, cacheAffinity, ...extra },
+} }).providers.primary;
+
+test("affinity requires explicit opt-in and a compatible, unambiguous routing header", async () => {
+  for (const raw of [null, true, {}, { enabled: "true" }, { enabled: true, model: "small" },
+    ...["Host", "Cookie", "X-Api-Key", "Authorization", "user-agent", "Content-Length", "X-session\nkey", "X-Forwarded-For"]
+      .map(header => ({ enabled: true, header })),
+    ...[[], [""], [1], "small"].map(models => ({ enabled: true, models }))]) {
+    assert.throws(() => config(raw), /cacheAffinity/);
+  }
+  assert.throws(() => config({ enabled: true }, { headers: { "x-pilotdeck-cache-KEY": "fixed" } }), /conflicts/);
+  for (const protocol of ["google", "openai-responses", "anthropic"]) {
+    assert.throws(() => config({ enabled: true }, { protocol }), /Chat Completions/);
+  }
+  const scope = { mode: "session" as const, keyFor: async () => assert.fail("unexpected identity lookup") };
+  for (const provider of [config(undefined), config({ enabled: false }), config({ enabled: true, models: ["large"] })]) {
+    assert.equal(await resolveCacheHeader(provider, "small", scope), undefined);
+  }
+  assert.equal(await resolveCacheHeader(config({ enabled: true }), "small"), undefined);
+});
+
+test("race-safe keys survive reopening and isolate sessions, models, projects and actual providers", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "pd-cache-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "a.jsonl");
+  const provider = config({ enabled: true, header: "X-Session-Affinity" });
+  const a = new SessionCacheAffinity(path);
+  const own = a.scope("owner", "session");
+  const inherit = a.scope("owner", "inherit");
+  assert.equal(await resolveCacheHeader(provider, "small", inherit), undefined);
+  assert.deepEqual(await readdir(dir), []);
+  const attempts = await Promise.all(Array.from({ length: 100 }, (_, i) =>
+    resolveCacheHeader(provider, "small", i % 2 ? own : new SessionCacheAffinity(path).scope("owner", "session"))));
+  const [header, key] = attempts[0]!;
+  assert.equal(header, "x-session-affinity");
+  assert.match(key, /^[a-f0-9-]{36}$/);
+  assert.ok(attempts.every(result => result?.[1] === key));
+  assert.deepEqual(await resolveCacheHeader(provider, "small", inherit), [header, key]);
+  assert.equal((await readdir(path + ".affinity")).length, 1);
+  const different = await Promise.all([
+    resolveCacheHeader(provider, "large", own),
+    resolveCacheHeader({ ...provider, url: provider.url + "/other" }, "small", own),
+    resolveCacheHeader({ ...provider, id: "secondary" }, "small", own),
+    resolveCacheHeader(provider, "small", a.scope("child", "session")),
+    resolveCacheHeader(provider, "small", new SessionCacheAffinity(join(dir, "b.jsonl")).scope("owner", "session")),
+  ]);
+  assert.equal(new Set([key, ...different.map(item => item![1])]).size, 6);
+  assert.deepEqual(await resolveCacheHeader(provider, "small", new SessionCacheAffinity(path).scope("owner", "session")), [header, key]);
+  await rm(path + ".affinity", { recursive: true });
+  assert.notEqual((await resolveCacheHeader(provider, "small", new SessionCacheAffinity(path).scope("owner", "session")))![1], key);
+});
+
+test("unwritable storage falls back to a stable in-memory key", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "pd-cache-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const path = join(dir, "blocked");
+  await writeFile(path + ".affinity", "unavailable");
+  const cache = new SessionCacheAffinity(path);
+  const first = await cache.scope("owner", "session").keyFor("target");
+  assert.ok(first);
+  assert.equal(await cache.scope("owner", "session").keyFor("target"), first);
+  assert.equal(await cache.scope("owner", "inherit").keyFor("target"), first);
+});
+
+test("usage accepts cache hit/miss counts without double-counting or inventing hits", () => {
+  const raw = { prompt_cache_hit_tokens: 80, prompt_cache_miss_tokens: 20, completion_tokens: 5 };
+  const expected = { inputTokens: 20, cacheReadTokens: 80, outputTokens: 5, totalTokens: 105,
+    cacheWriteTokens: undefined, nativeCost: undefined };
+  assert.deepEqual(normalizeOpenAIUsage(raw), expected);
+  assert.deepEqual(normalizeOpenAIUsage({ ...raw, prompt_tokens: 100, prompt_tokens_details: { cached_tokens: 80 } }), expected);
+  assert.deepEqual(normalizeOpenAIUsage({ ...raw, prompt_tokens: 100, prompt_tokens_details: { cached_tokens: 0 } }),
+    { ...expected, cacheReadTokens: 0, inputTokens: 100 });
+  assert.equal(normalizeOpenAIUsage({ prompt_tokens: 100 })?.cacheReadTokens, undefined);
+});

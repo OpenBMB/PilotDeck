@@ -25,6 +25,7 @@ import { buildLiteLLMContinuationRequest } from "./continuationRequest.js";
 import { requestFingerprint } from "./requestFingerprint.js";
 import { NetworkFetchError, networkFetch } from "../../network/fetch.js";
 import { providerHeaders } from "../../network/httpHeaders.js";
+import { resolveCacheHeader, type CacheAffinityContext } from "../cache/CacheAffinity.js";
 
 export type ModelTransport = typeof fetch;
 
@@ -35,6 +36,7 @@ type StreamEndpointSelection = {
 };
 
 export type ModelRuntimeOptions = {
+  cacheAffinity?: CacheAffinityContext;
   fetch?: ModelTransport;
   googleClientFactory?: GoogleClientFactory;
   signal?: AbortSignal;
@@ -782,9 +784,14 @@ async function sendProviderRequest(
     } : undefined;
 
   try {
+    const headers = buildProviderHeaders(provider, finalBody);
+    const affinity = options.cacheAffinity && typeof finalBody.model === "string"
+      ? await resolveCacheHeader(provider, finalBody.model, options.cacheAffinity) : undefined;
+    if (affinity) headers[affinity[0]] = affinity[1];
     const fetchOptions: RequestInit = {
       method: "POST",
-      headers: buildProviderHeaders(provider, finalBody),
+      headers,
+      ...(affinity && { redirect: "error" }),
       body: JSON.stringify(finalBody),
       signal: requestSignal,
     };
@@ -909,7 +916,7 @@ async function shouldUseEndpointResponse(
   }
 }
 
-export function buildProviderHeaders(provider: ProviderConfig, body?: unknown): HeadersInit {
+export function buildProviderHeaders(provider: ProviderConfig, body?: unknown): Record<string, string> {
   const headers = providerHeaders(provider.headers, { "content-type": "application/json" });
 
   // Defensive trim: parseModelConfig already strips whitespace from
