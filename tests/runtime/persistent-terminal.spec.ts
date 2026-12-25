@@ -169,8 +169,12 @@ test("closing immediately after spawn releases every owned process", async t => 
   let settled = 0;
   for (let index = 0; index < 6; index++) {
     const started = await f.start(`
-      if (process.platform === 'win32') require('node:fs').writeFileSync('child-' + process.pid, '');
-      setInterval(() => {}, 1000);
+      if (process.platform === 'win32') {
+        process.on('SIGHUP', () => {});
+        require('node:fs').writeFileSync('child-' + process.pid, '');
+      }
+      // Bound the lifetime of a leaked fixture well beyond the exit assertion.
+      setTimeout(() => {}, 30000);
     `, 0, { onSettled: async () => { settled++; } });
     await f.runtime.execute({ terminal_id: started.terminal_id, command: "", close: true }, f.context);
   }
