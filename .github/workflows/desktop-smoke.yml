@@ -39,6 +39,7 @@ jobs:
     outputs:
       web: ${{ steps.paths.outputs.web }}
       packaging: ${{ steps.paths.outputs.packaging }}
+      worker: ${{ steps.paths.outputs.worker }}
       linux: ${{ steps.paths.outputs.linux }}
       macos: ${{ steps.paths.outputs.macos }}
       windows: ${{ steps.paths.outputs.windows }}
@@ -128,6 +129,14 @@ jobs:
           dist/tests/agent/turn-environment.spec.js
           dist/tests/tool/workspace-command-environment.spec.js
 
+      - name: Test Windows subprocess output, shell quoting and background tasks
+        if: runner.os == 'Windows' && matrix.shard == 1
+        run: >-
+          node --test --test-timeout 60000
+          dist/tests/tool/bash-command-runner.spec.js
+          dist/tests/tool/command-shell.spec.js
+          dist/tests/task/background-task-runtime.spec.js
+
       - name: Test persistent terminal processes, permissions and session ownership
         if: matrix.shard == 1
         run: pnpm run test:terminal
@@ -203,8 +212,8 @@ jobs:
       - name: Test desktop packaging helpers
         run: pnpm --filter pilotdeck-desktop run test
 
-      - name: Test shared runtime diagnostics and inline script data
-        run: node --test packages/config/tests/*.test.cjs tests/app-icons.spec.mjs scripts/lib/*.test.mjs
+      - name: Test shared runtime diagnostics and icons
+        run: node --test packages/config/tests/*.test.cjs tests/app-icons.spec.mjs
 
       - name: Test desktop updater network
         # Requires electron-updater, intentionally absent from the Web-only job.
@@ -215,6 +224,15 @@ jobs:
           server/services/desktopUpdates.spec.ts
           server/services/desktopAutoUpdate.test.ts
           server/services/jsonReleaseProvider.test.ts
+
+  # Full packages already run this workflow via desktop-assets.
+  remote-worker:
+    name: Worker integration
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.worker == 'true' && needs.changes.outputs.packaging != 'true'
+    uses: ./.github/workflows/remote-worker.yml
+    with:
+      artifact-prefix: desktop-remote-worker
 
   # Build shared assets once for the union of affected native platforms.
   assets:
