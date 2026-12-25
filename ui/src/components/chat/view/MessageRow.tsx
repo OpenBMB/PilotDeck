@@ -86,8 +86,7 @@ function attachmentToDocumentReference(attachment: ChatAttachment): ContentRefer
 
 type MessageRowProps = {
   message: ChatMessage;
-  prevMessage: ChatMessage | null;
-  nextMessage?: ChatMessage | null;
+  prevMessageType: ChatMessage['type'] | null;
   beforeProcessAttachments?: ProcessAttachment[];
   afterProcessAttachments?: ProcessAttachment[];
   provider: SessionProvider;
@@ -137,7 +136,7 @@ const shouldDelegate = (message: ChatMessage): boolean => {
 
 function MessageRow({
   message,
-  prevMessage,
+  prevMessageType,
   beforeProcessAttachments = [],
   afterProcessAttachments = [],
   provider,
@@ -295,7 +294,7 @@ function MessageRow({
         <MessageRow
           key={detailMessage.id || detailMessage.toolId || `${attachment.id || 'process-detail'}-${index}`}
           message={detailMessage}
-          prevMessage={index > 0 ? attachment.processDetailMessages[index - 1] : null}
+          prevMessageType={index > 0 ? attachment.processDetailMessages[index - 1].type : null}
           provider={provider}
           selectedProject={selectedProject}
           createDiff={createDiff}
@@ -352,7 +351,7 @@ function MessageRow({
       <div className="chat-message-row w-full min-w-0">
         <MessageComponent
           message={message}
-          prevMessage={prevMessage}
+          prevMessageType={prevMessageType}
           createDiff={createDiff}
           onFileOpen={onFileOpen}
           onShowSettings={onShowSettings}
