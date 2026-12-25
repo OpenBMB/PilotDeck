@@ -4,9 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { runChatSearchCli } from "../../src/cli/commands/chatSearch.js";
-import { getPilotProjectChatDir } from "../../src/pilot/paths.js";
+import { createCollisionResistantProjectId, createProjectId, getPilotProjectChatDir } from "../../src/pilot/paths.js";
 import { searchChatHistory } from "../../src/session/search/searchChatHistory.js";
-import { sanitizeSessionIdForPath } from "../../src/session/storage/ProjectSessionStorage.js";
+import { createAgentProjectSessionStorage, sanitizeSessionIdForPath } from "../../src/session/storage/ProjectSessionStorage.js";
 
 async function fixture(t: TestContext) {
   const root = await mkdtemp(join(tmpdir(), "pilotdeck-chat-search-"));
@@ -102,5 +102,30 @@ test("history search normalizes non-finite, fractional and out-of-range API limi
     const result = await searchChatHistory({ pilotHome, projectRoot, query: "meeting", limit });
     assert.equal(result.matches.length, expected);
     assert.equal(result.truncated, true);
+  }
+});
+
+test("global search returns workspace keys that reopen sessions in colliding registered projects", async (t) => {
+  const { pilotHome, projectRoot } = await fixture(t);
+  const workspaces = [join(projectRoot, "lab-notes"), join(projectRoot, "lab", "notes")];
+  assert.equal(createProjectId(workspaces[0]!), createProjectId(workspaces[1]!));
+  for (const [index, workspace] of workspaces.entries()) {
+    await mkdir(workspace, { recursive: true });
+    const storageId = index === 0 ? createProjectId(workspace) : createCollisionResistantProjectId(workspace);
+    const registration = join(pilotHome, "projects", storageId);
+    await mkdir(registration, { recursive: true });
+    await writeFile(join(registration, ".cwd"), workspace);
+    const { transcript } = createAgentProjectSessionStorage({ pilotHome, projectRoot: workspace, sessionId: "notes" });
+    await transcript.recordAcceptedInput("notes", "turn-1", [{
+      role: "user", content: [{ type: "text", text: `meeting in workspace ${index}` }],
+    }]);
+    await transcript.close();
+  }
+
+  const global = await searchChatHistory({ pilotHome, query: "meeting" });
+  assert.deepEqual(global.matches.map(m => m.projectKey).sort(), [...workspaces].sort());
+  for (const match of global.matches) {
+    const scoped = await searchChatHistory({ pilotHome, query: "meeting", projectRoot: match.projectKey, sessionId: match.sessionId });
+    assert.deepEqual(scoped.matches, [match]);
   }
 });
