@@ -2,6 +2,7 @@ import { remoteGitRoutes } from '../services/remoteGitRoutes.js';
 import { repositoryFileFingerprint } from "../../../src/session/checkpoints/repositoryOperation.js";
 import express from 'express';
 import { spawn } from 'child_process';
+import { StringDecoder } from 'string_decoder';
 import path from 'path';
 import { promises as fs } from 'fs';
 import { extractProjectDirectory } from '../projects.js';
@@ -26,13 +27,15 @@ function spawnAsync(command, args, options = {}) {
 
     let stdout = '';
     let stderr = '';
+    const stdoutDecoder = new StringDecoder('utf8');
+    const stderrDecoder = new StringDecoder('utf8');
 
     child.stdout.on('data', (data) => {
-      stdout += data.toString();
+      stdout += stdoutDecoder.write(data);
     });
 
     child.stderr.on('data', (data) => {
-      stderr += data.toString();
+      stderr += stderrDecoder.write(data);
     });
 
     child.on('error', (error) => {
@@ -40,6 +43,8 @@ function spawnAsync(command, args, options = {}) {
     });
 
     child.on('close', (code) => {
+      stdout += stdoutDecoder.end();
+      stderr += stderrDecoder.end();
       if (code === 0) {
         resolve({ stdout, stderr });
         return;
