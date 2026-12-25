@@ -38,7 +38,7 @@ type DiffLine = {
 
 type MessageComponentProps = {
   message: ChatMessage;
-  prevMessage: ChatMessage | null;
+  prevMessageType: ChatMessage['type'] | null;
   createDiff: (oldStr: string, newStr: string) => DiffLine[];
   onFileOpen?: (filePath: string, diffInfo?: unknown) => void;
   onShowSettings?: () => void;
@@ -151,13 +151,13 @@ function attachmentToDocumentReference(attachment: ChatAttachment): ContentRefer
   } satisfies DocumentSelectionReference);
 }
 
-const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, onShowSettings, onGrantSessionToolPermission, autoExpandTools, showThinking, isToolSectionExpanded, onToolSectionExpandedChange, selectedProject, provider, hideHeader = false, isSessionRunning = false }: MessageComponentProps) => {
+const MessageComponent = memo(({ message, prevMessageType, createDiff, onFileOpen, onShowSettings, onGrantSessionToolPermission, autoExpandTools, showThinking, isToolSectionExpanded, onToolSectionExpandedChange, selectedProject, provider, hideHeader = false, isSessionRunning = false }: MessageComponentProps) => {
   const { t } = useTranslation('chat');
-  const isGrouped = prevMessage && prevMessage.type === message.type &&
-    ((prevMessage.type === 'assistant') ||
-      (prevMessage.type === 'user') ||
-      (prevMessage.type === 'tool') ||
-      (prevMessage.type === 'error'));
+  const isGrouped = prevMessageType === message.type &&
+    ((prevMessageType === 'assistant') ||
+      (prevMessageType === 'user') ||
+      (prevMessageType === 'tool') ||
+      (prevMessageType === 'error'));
   const permissionSuggestion = getPilotDeckPermissionSuggestion(message, provider);
   const unifiedTool = usesUnifiedToolCall(message);
   const externalToolError = Boolean(permissionSuggestion || message.toolResult?.errorCode === 'setup_required');

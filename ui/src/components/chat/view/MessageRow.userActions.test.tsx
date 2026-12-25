@@ -23,7 +23,7 @@ function renderUserMessage(
   return render(
     <MessageRow
       message={message}
-      prevMessage={null}
+      prevMessageType={null}
       provider="pilotdeck"
       selectedProject={null}
       createDiff={() => []}
@@ -71,7 +71,7 @@ describe('MessageRow user actions', () => {
     rerender(
       <MessageRow
         message={message}
-        prevMessage={null}
+        prevMessageType={null}
         provider="pilotdeck"
         selectedProject={null}
         createDiff={() => []}
@@ -145,7 +145,7 @@ describe('MessageRow assistant actions', () => {
     render(
       <MessageRow
         message={message}
-        prevMessage={null}
+        prevMessageType={null}
         provider="pilotdeck"
         selectedProject={null}
         createDiff={() => []}
@@ -173,7 +173,7 @@ describe('MessageRow assistant actions', () => {
 
 
 it('shows only the response model before time inside the existing hover actions', () => {
-  render(<MessageRow message={{ id: 'model-response', type: 'assistant', content: 'Answer', model: 'qwen3.8-27b', timestamp: '2026-09-05T12:58:00Z' }} prevMessage={null} provider="pilotdeck" selectedProject={null} createDiff={() => []} />);
+  render(<MessageRow message={{ id: 'model-response', type: 'assistant', content: 'Answer', model: 'qwen3.8-27b', timestamp: '2026-09-05T12:58:00Z' }} prevMessageType={null} provider="pilotdeck" selectedProject={null} createDiff={() => []} />);
   const row = screen.getByTestId('assistant-message-actions');
   expect(row.className).toContain('opacity-0');
   expect(row.className).toContain('group-hover/assistant-msg:opacity-100');

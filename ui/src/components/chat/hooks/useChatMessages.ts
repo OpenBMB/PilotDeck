@@ -15,8 +15,17 @@ import { mergeUserAttachments, parseUserAttachmentNote } from '../utils/attachme
 // memo(MessageRow) for every message in the session.
 const msgConversionCache = new WeakMap<NormalizedMessage, ChatMessage | null>();
 
+// The store replaces changed frames. A call can outlive its result (e.g. a
+// late resultPath), so both identities must match before reusing the view.
+const toolConversionCache = new WeakMap<NormalizedMessage, {
+  result: NormalizedMessage | NonNullable<NormalizedMessage['toolResult']>;
+  message: ChatMessage;
+}>();
+
 type ConvertSingleMessageOptions = {
   preserveEmptyAssistantShell?: boolean;
+  pairedResult?: NormalizedMessage;
+  subagentLinks?: Map<string, { subagentId: string; subagentType: string }>;
 };
 
 function normalizeAssistantText(content: string): string {
@@ -74,9 +83,7 @@ function shouldPreserveEmptyAssistantShell(
 
 function convertSingleMessage(
   msg: NormalizedMessage,
-  toolResultMap: Map<string, NormalizedMessage>,
-  subagentLinks?: Map<string, { subagentId: string; subagentType: string }>,
-  options: ConvertSingleMessageOptions = {},
+  options: ConvertSingleMessageOptions,
 ): ChatMessage | null {
   const turnIdentity = {
     ...(msg.turnTiming ? { turnTiming: msg.turnTiming } : {}),
@@ -150,9 +157,14 @@ function convertSingleMessage(
       return null;
 
     case 'tool_use': {
-      const tr = msg.toolResult || (msg.toolId ? toolResultMap.get(msg.toolId) : null);
+      const tr = msg.toolResult || options.pairedResult;
       const normalizedToolName = String(msg.toolName || '').toLowerCase();
       const isSubagentContainer = normalizedToolName === 'task' || normalizedToolName === 'agent';
+      // Child links and progress can change independently of both frames.
+      if (tr && !isSubagentContainer) {
+        const cached = toolConversionCache.get(msg);
+        if (cached?.result === tr) return cached.message;
+      }
 
       const childTools: SubagentChildTool[] = [];
       if (isSubagentContainer && msg.subagentTools && Array.isArray(msg.subagentTools)) {
@@ -194,11 +206,11 @@ function convertSingleMessage(
         : null;
 
       const subagentLink = isSubagentContainer && msg.toolId
-        ? subagentLinks?.get(msg.toolId)
+        ? options.subagentLinks?.get(msg.toolId)
         : undefined;
       const msgSubagentId = msg.subagentId;
 
-      return {
+      const message: ChatMessage = {
         id: msg.id,
         type: 'assistant',
         content: '',
@@ -222,6 +234,8 @@ function convertSingleMessage(
             }
           : undefined,
       };
+      if (tr && !isSubagentContainer) toolConversionCache.set(msg, { result: tr, message });
+      return message;
     }
 
     case 'thinking': {
@@ -434,19 +448,12 @@ function convertNormalizedMessages(
       else toolResultQueues.set(msg.toolId, [msg]);
     }
   }
-  const toolResultMap = new Map<string, NormalizedMessage>();
-
   for (let index = 0; index < messages.length; index += 1) {
     const msg = messages[index];
-    // tool_use messages depend on toolResultMap + subagentLinks (external state) so skip cache
     if (msg.kind === 'tool_use') {
-      if (msg.toolId && !msg.toolResult) {
-        const queue = toolResultQueues.get(msg.toolId);
-        const next = queue?.shift();
-        if (next) toolResultMap.set(msg.toolId, next);
-        else toolResultMap.delete(msg.toolId);
-      }
-      const result = convertSingleMessage(msg, toolResultMap, subagentLinks);
+      // Consume the correct occurrence even if the conversion is cached.
+      const pairedResult = msg.toolId && !msg.toolResult ? toolResultQueues.get(msg.toolId)?.shift() : undefined;
+      const result = convertSingleMessage(msg, { pairedResult, subagentLinks });
       if (result) converted.push(result);
       continue;
     }
@@ -461,7 +468,7 @@ function convertNormalizedMessages(
       continue;
     }
 
-    const result = convertSingleMessage(msg, toolResultMap, undefined, { preserveEmptyAssistantShell });
+    const result = convertSingleMessage(msg, { preserveEmptyAssistantShell });
     if (!skipCache) {
       msgConversionCache.set(msg, result);
     }
