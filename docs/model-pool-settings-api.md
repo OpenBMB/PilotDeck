@@ -27,6 +27,7 @@ Provider IDs and model IDs are exact, case-sensitive map keys. Display-name chan
 Metadata must match both maps. Missing sources, occupied targets, repeated or cross-provider model renames return 400 RENAME_INVALID. Under the configuration write lock, rename and reference updates succeed atomically for:
 
 - agent.model, agent.subagents.default and memory.model;
+- explicit `cacheAffinity.models` entries on the renamed model's provider;
 - router.scenarios.*, router.tokenSaver.judge and router.tokenSaver.tiers.*.model;
 - router.stats.modelPricing keys and router.stats.baselineModel (object or supported legacy string).
 
@@ -39,7 +40,8 @@ Auto routing consults the available models in this pool after trying the eligibl
 In Model settings, expand Advanced settings and turn on Session affinity for
 one model at a time. The switch defaults to off and appears only for OpenAI
 Chat Completions. Saving updates the provider's `cacheAffinity.models` list
-and preserves its custom header. If all models were enabled through YAML,
+and preserves its custom header. A routing-only save leaves the existing
+context limit intact. If all models were enabled through YAML,
 turning one off selects only the other currently configured models. Turning
 off the last selected model disables affinity. Saving a change to another
 protocol also disables affinity. Connection tests do not use a conversation key.

@@ -271,6 +271,14 @@ function renameRef(value, providerRenames, modelRenames) {
 }
 
 export function rewriteModelReferences(config, { providerRenames = new Map(), modelRenames = new Map() } = {}) {
+  // The provider map already uses the destination ID, but the allowlist
+  // still contains bare source model IDs (which may themselves contain '/').
+  for (const [source, target] of modelRenames) {
+    const affinity = config?.model?.providers?.[target.providerId]?.cacheAffinity;
+    const oldId = parseModelRef(source)?.modelId;
+    if (!oldId || !Array.isArray(affinity?.models) || !affinity.models.includes(oldId)) continue;
+    affinity.models = [...new Set(affinity.models.map(id => id === oldId ? target.modelId : id))];
+  }
   const agent = config?.agent;
   if (agent) {
     agent.model = renameRef(agent.model, providerRenames, modelRenames);

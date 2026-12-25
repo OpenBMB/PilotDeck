@@ -1540,7 +1540,11 @@ describe('config model reference and rename routes', () => {
     const { requestStatus, writePilotDeckConfig } = await createConfigApp({ config: baseConfig });
     const nextConfig = structuredClone(baseConfig);
     nextConfig.model.providers = {
-      'new-provider': { ...nextConfig.model.providers['old-provider'], models: { 'new-model': {} } },
+      'new-provider': {
+        ...nextConfig.model.providers['old-provider'],
+        models: { 'new-model': {} },
+        cacheAffinity: { enabled: true, header: 'X-Route', models: ['old-model'] },
+      },
     };
     const response = await requestStatus('/api/config', {
       method: 'PUT',
@@ -1553,6 +1557,9 @@ describe('config model reference and rename routes', () => {
     expect(response.status).toBe(200);
     const saved = writePilotDeckConfig.mock.calls[0][0];
     expect(saved.agent.model).toBe('new-provider/new-model');
+    expect(saved.model.providers['new-provider'].cacheAffinity).toEqual({
+      enabled: true, header: 'X-Route', models: ['new-model'],
+    });
     expect(saved.router.tokenSaver.tiers.fast.model).toBe('new-provider/new-model');
     expect(saved.router.stats.modelPricing).toEqual({ 'new-provider/new-model': { input: 1, output: 2 } });
     expect(saved.router.stats.baselineModel).toEqual({ provider: 'new-provider', model: 'new-model' });
