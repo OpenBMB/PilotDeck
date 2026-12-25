@@ -14,6 +14,8 @@ Windows encoding detection buffers non-ASCII output until a line break, 4096 byt
 
 `read_file` validates image files and returns image content within the tool's byte budget. The agent can store large results as media references. Routing uses the actual target's capabilities to decide what image content to send.
 
+Large text results expose workspace-relative aliases with forward slashes on every platform. The `grep` and `read_file` examples also escape paths from older Windows sessions. For local writes through dangling symlinks, permission checks and file creation use the host's rules for resolving `..` in the link target.
+
 `tools.writeSnapshotPolicy` in `pilotdeck.yaml` controls existing-file read/freshness enforcement for `write_file`, `edit_file` and `edit_notebook`, locally and over SSH. It defaults to `off`: no prior read is required and shell changes do not block subsequent file tools. `warn` proceeds using current content and returns a warning for missing/stale snapshots; `strict` requires a current `read_file` snapshot. Snapshots continue to be recorded in every mode. Full-file writes can overwrite changes in `off`/`warn`; targeted edits still require matching content. Permissions, mutation leases and checkpoint history remain independent. Remote writes always retain the version check between the operation's read and publication. Policy changes apply when the session runtime is refreshed.
 
 ToolRuntime validates mode restrictions, input schema and prompt capability after hooks and again before dispatch. Permission-rewritten inputs also pass the tool's semantic validator and todo gate. Cancellation after permission handling prevents a new tool body from starting; every early rejection retains its structured result and audit record.
