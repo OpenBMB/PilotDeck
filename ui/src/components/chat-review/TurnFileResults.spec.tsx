@@ -1,8 +1,8 @@
-import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Project, ProjectSession } from '../../types/app';
 import type { ChatFileArtifact } from '../chat/types/types';
-import { renderReview as render } from './reviewTestUtils';
+import { renderReview as render, reviewI18n } from './reviewTestUtils';
 import { ChatReviewProvider, type CheckpointSummary } from './ChatReviewContext';
 import TurnFileResults from './TurnChangesCard';
 import { mergeTurnFiles } from './turnFiles';
@@ -61,6 +61,18 @@ it('renders one expandable card and keeps preview and reference actions on the s
   window.removeEventListener('pilotdeck:add-workspace-file-mention', reference);
 });
 
+it('labels checkpoint changes and their file actions in English', async () => {
+  await reviewI18n.changeLanguage('en');
+  setup();
+  const card = within(screen.getByRole('region', { name: 'Files this turn' }));
+  await card.findByText('4 files changed');
+  expect(card.getAllByText('Modified')).toHaveLength(3);
+  fireEvent.click(card.getByRole('button', { name: 'Show 1 more file' }));
+  expect(card.getByText('Deleted')).toBeTruthy();
+  fireEvent.click(card.getByRole('button', { name: 'File actions for config.json' }));
+  expect(screen.getByRole('menuitem', { name: 'View past changes' })).toBeTruthy();
+});
+
 it('offers undoing the restoration instead of repeating the completed restore', async () => {
   setup(true);
   const button = await screen.findByText('撤销此次恢复');
@@ -71,9 +83,21 @@ it('offers undoing the restoration instead of repeating the completed restore', 
   expect(JSON.parse(request.body).operationId).toBe('restoration');
 });
 
-it('keeps legacy artifacts actionable without inventing a restore or a change count', () => {
+it('updates legacy file labels in place without inventing a restore or a change count', async () => {
+  await reviewI18n.changeLanguage('en');
   const onBrowse = vi.fn();
   render(<TurnFileResults artifacts={[artifact('report.pdf')]} project={project} onBrowse={onBrowse} />);
+  const card = screen.getByRole('region', { name: 'Files this turn' });
+  expect(within(card).getByText('Files this turn · 1')).toBeTruthy();
+  expect(within(card).getByText('Added')).toBeTruthy();
+  expect(within(card).getByRole('button', { name: 'File actions for report.pdf' })).toBeTruthy();
+  expect(within(card).queryByRole('button', { name: 'Undo' })).toBeNull();
+  expect(within(card).queryByRole('button', { name: 'View changes' })).toBeNull();
+
+  await act(async () => { await reviewI18n.changeLanguage('zh-CN'); });
+  expect(screen.getByRole('region', { name: '本轮文件' })).toBe(card);
+  expect(within(card).getByText('新增')).toBeTruthy();
+  expect(within(card).getByRole('button', { name: 'report.pdf 的文件操作' })).toBeTruthy();
   expect(screen.getByText('本轮文件 · 1')).toBeTruthy();
   expect(screen.queryByText('撤销')).toBeNull();
   expect(screen.queryByText('查看变更')).toBeNull();
