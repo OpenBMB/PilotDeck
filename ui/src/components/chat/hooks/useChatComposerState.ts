@@ -1,7 +1,4 @@
-import { useSkillConversation } from '../../../contexts/SkillConversationContext';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { getSubmittedCommand, isModelIndependentCommand } from '../utils/composerCommand';
-import { attachmentDisplayMetadata, rememberUploadedPreview } from '../utils/uploadedAttachmentPreview';
 import type {
   ChangeEvent,
   ClipboardEvent,
@@ -14,9 +11,11 @@ import type {
 } from 'react';
 import { useDropzone } from 'react-dropzone';
 import { useTranslation } from 'react-i18next';
+import { attachmentDisplayMetadata, rememberUploadedPreview } from '../utils/uploadedAttachmentPreview';
+import { getSubmittedCommand, isModelIndependentCommand } from '../utils/composerCommand';
+import { useSkillConversation } from '../../../contexts/SkillConversationContext';
 import { authenticatedFetch } from '../../../utils/api';
 import { isThinkingModeId, thinkingModeToConfig, type ThinkingModeId } from '../constants/thinkingModes';
-import { grantPilotDeckToolPermission } from '../utils/chatPermissions';
 import { getDraftInputStorageKey, getPilotDeckSettings, safeLocalStorage } from '../utils/chatStorage';
 import {
   createTemporarySessionId,
@@ -76,6 +75,7 @@ interface UseChatComposerStateArgs {
   cycleRunMode: () => void;
   isLoading: boolean;
   canAbortSession: boolean;
+  activeRunId?: string | null;
   inputQueuePaused?: boolean;
   enqueuePreparedInput?: (item: PreparedQueuedInput) => Promise<{ ok: boolean; error?: string }>;
   tokenBudget: Record<string, unknown> | null;
@@ -283,6 +283,7 @@ export function useChatComposerState({
   cycleRunMode,
   isLoading,
   canAbortSession,
+  activeRunId,
   inputQueuePaused = false,
   enqueuePreparedInput,
   tokenBudget,
@@ -611,9 +612,10 @@ export function useChatComposerState({
   }, [subscribe]);
 
   useEffect(() => {
+    const pendingGrants = pendingSessionGrantResolversRef.current;
     return () => {
-      pendingSessionGrantResolversRef.current.forEach((resolve) => resolve({ success: false }));
-      pendingSessionGrantResolversRef.current.clear();
+      pendingGrants.forEach((resolve) => resolve({ success: false }));
+      pendingGrants.clear();
     };
   }, []);
 
@@ -1196,7 +1198,18 @@ export function useChatComposerState({
       // input box — we already executed it once and want this submit to flow
       // through as a normal user message.
       const trimmedInput = currentInput.trim();
-      if (skipSlashDetectionOnceRef.current) {
+      // Manual compaction goes through the serialized session queue, including
+      // when selected from the menu before any text has been typed.
+      const manualCompact = submitCommands.some(command => command.name === '/compact') || /^\/compact(?:\s|$)/.test(trimmedInput);
+      if (manualCompact) {
+        if (hasAttachments || hasProjectMentions || hasSelectedSkills || submitCommands.length > 1
+          || (hasSelectedCommands && submitCommands[0]?.name !== '/compact')
+          || (trimmedInput && trimmedInput !== '/compact') || !(selectedSession?.id || currentSessionId)) {
+          addMessage({ type: 'assistant', content: t('working.compactUsage'), timestamp: Date.now() });
+          return;
+        }
+        skipSlashDetectionOnceRef.current = false;
+      } else if (skipSlashDetectionOnceRef.current) {
         skipSlashDetectionOnceRef.current = false;
       } else if (submitCommands.length === 1) {
         const selectedCommand = submitCommands[0];
@@ -1258,7 +1271,7 @@ export function useChatComposerState({
       // Custom commands can expand and re-enter this handler. They still need
       // a usable model before entering the normal/queued submission path.
       if (!isModelSelectionReady || !isPermissionModeReady) return;
-      const userVisibleInput = currentInput.trim()
+      const userVisibleInput = manualCompact ? '/compact' : currentInput.trim()
         || (hasDocumentReferences
           ? referenceOnlyPrompt
           : hasProjectMentions
@@ -1937,14 +1950,15 @@ export function useChatComposerState({
 
     if (!targetSessionId) {
       console.warn('Abort requested but no concrete session ID is available yet.');
-      return;
+      return false;
     }
 
-    sendMessage({
+    if (!sendMessage({
       type: 'abort-session',
       sessionId: targetSessionId,
+      ...(activeRunId ? { runId: activeRunId } : {}),
       provider: 'pilotdeck',
-    });
+    })) return false;
 
     setCanAbortSession(false);
     setIsAborting(true);
@@ -1953,22 +1967,8 @@ export function useChatComposerState({
       tokens: 0,
       can_interrupt: false,
     });
-  }, [canAbortSession, currentSessionId, pendingViewSessionRef, selectedSession?.id, sendMessage, setCanAbortSession, setIsAborting, setPilotDeckStatus]);
-
-  const handleGrantToolPermission = useCallback(
-    (suggestion: { entry: string; toolName: string }) => {
-      if (!suggestion) {
-        return { success: false };
-      }
-      // adapter. After the PolitDeck-only migration every provider
-      // routes through the same gateway PermissionContext, so we let
-      // every provider persist its grants to localStorage and have the
-      // pilotdeck server pick them up via the gateway PermissionRuntime
-      // on the next turn.
-      return grantPilotDeckToolPermission(suggestion.entry);
-    },
-    [],
-  );
+    return true;
+  }, [activeRunId, canAbortSession, currentSessionId, pendingViewSessionRef, selectedSession?.id, sendMessage, setCanAbortSession, setIsAborting, setPilotDeckStatus]);
 
   const handleGrantSessionToolPermission = useCallback(
     (suggestion: { entry: string; toolName: string }) => {
@@ -2018,7 +2018,7 @@ export function useChatComposerState({
   const handlePermissionDecision = useCallback(
     (
       requestIds: string | string[],
-      decision: { allow?: boolean; message?: string; rememberEntry?: string | null; updatedInput?: unknown },
+      decision: { allow?: boolean; message?: string; saveRules?: boolean; updatedInput?: unknown },
     ) => {
       const ids = Array.isArray(requestIds) ? requestIds : [requestIds];
       const validIds = ids.filter(Boolean);
@@ -2065,7 +2065,7 @@ export function useChatComposerState({
           allow: Boolean(decision?.allow),
           updatedInput: decision?.updatedInput,
           message: decision?.message,
-          rememberEntry: decision?.rememberEntry,
+          saveRules: decision?.saveRules,
         });
       });
 
@@ -2158,7 +2158,6 @@ export function useChatComposerState({
     handleClearInput,
     handleAbortSession,
     handlePermissionDecision,
-    handleGrantToolPermission,
     handleGrantSessionToolPermission,
     handleInputFocusChange,
     isInputFocused,

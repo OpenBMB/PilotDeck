@@ -18,14 +18,17 @@ const { installUpdateDownloadControl } = require('../dist/updateDownload.js');
 const builderRequire = createRequire(require.resolve('electron-builder'));
 const libRequire = createRequire(builderRequire.resolve('app-builder-lib'));
 const { createBlockmap } = libRequire('./targets/differentialUpdateInfoBuilder');
+// Leave time for the loopback redirect itself on a busy runner.
+const redirectedMapDeadline = 500;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const digest = (bytes, algorithm, encoding) => createHash(algorithm).update(bytes).digest(encoding);
 const until = async predicate => {
   const deadline = Date.now() + 10000;
   while (!await predicate()) { assert.ok(Date.now() < deadline, 'Timed out waiting for fixture'); await sleep(10); }
 };
+let diagnostics;
 let root, server, records = [], open = 0, scenario, newBytes, oldBytes, newMap, oldMap;
-const timeout = setTimeout(() => { console.error('Differential qualification timed out'); app.exit(1); }, 180000);
+const timeout = setTimeout(() => { diagnostics?.(); console.error('Differential qualification timed out'); app.exit(1); }, 180000);
 
 (async () => {
   root = await fs.mkdtemp(path.join(os.tmpdir(), 'pilotdeck-differential-'));
@@ -47,8 +50,14 @@ const timeout = setTimeout(() => { console.error('Differential qualification tim
   server = http.createServer((req, res) => {
     const record = { path: req.url, range: req.headers.range, bytes: 0 };
     records.push(record); open++;
+    res.once('finish', () => { record.finished = true; });
     let timer;
-    res.once('close', () => { open--; clearInterval(timer); });
+    res.once('close', () => {
+      record.status = res.headersSent ? res.statusCode : undefined;
+      record.aborted = !res.writableFinished;
+      open--;
+      clearInterval(timer);
+    });
     const old = req.url.includes('2026.1105.0');
     if (req.url.endsWith('.blockmap') && nameIsRedirectedMap()) {
       res.writeHead(302, { Location: `http://127.0.0.1:${server.address().port}/map-content/${old ? '2026.1105.0' : '2026.1106.1'}` });
@@ -68,6 +77,11 @@ const timeout = setTimeout(() => { console.error('Differential qualification tim
         : scenario === 'corrupt-map' ? Buffer.from('bad map')
         : scenario === 'invalid-map' ? gzipSync(JSON.stringify({ version: '2', files: [{ offset: 0, sizes: [-1], checksums: ['x'] }] }))
           : scenario === 'oversized-map' ? gzipSync(Buffer.alloc(33 * 1024 * 1024)) : old ? oldMap : newMap;
+      if (scenario === 'stalled-range') {
+        // Longer than the injected Range timeout, but a valid blockmap.
+        timer = setTimeout(() => { record.bytes = bytes.length; res.end(bytes); }, 250);
+        return;
+      }
       res.end(bytes); record.bytes = bytes.length; return;
     }
     if (req.url.startsWith('/bad/')) { res.writeHead(503); res.end(); return; }
@@ -85,6 +99,11 @@ const timeout = setTimeout(() => { console.error('Differential qualification tim
         ...(scenario === 'chunked-range' ? {} : { 'Content-Length': body.length }) });
     } else res.writeHead(200, { 'Content-Length': body.length });
     if (scenario === 'corrupt-all' || (range && scenario === 'corrupt-range')) { body = Buffer.from(body); body[0] ^= 1; }
+    // A healthy full fallback can take longer than the injected blockmap deadline.
+    if (!record.range && scenario === 'redirect-trickle-map') {
+      timer = setTimeout(() => { record.bytes = body.length; res.end(body); }, 2 * redirectedMapDeadline);
+      return;
+    }
     if (range && scenario === 'truncated-range') { res.write(body.subarray(0, 100)); res.destroy(); return; }
     if (range && ['pause', 'pause-deadline', 'cancel-paused', 'cancel-retry', 'cancel-before-headers', 'chunked-range'].includes(scenario)) {
       let offset = 0;
@@ -111,10 +130,15 @@ const timeout = setTimeout(() => { console.error('Differential qualification tim
     const updater = platform === 'darwin' ? new MacUpdater(null, adapter) : new NsisUpdater(null, adapter);
     if (platform === 'darwin') updater.updateDownloaded = async (_file, event) => updater.emit('update-downloaded', event);
     const logs = [];
+    diagnostics = () => console.error({ scenario: name, platform, records, logs });
     updater.logger = { info: x => logs.push(String(x)), warn: x => logs.push(String(x)), error: x => logs.push(String(x)), debug() {} };
-    const control = installUpdateDownloadControl(updater);
-    // Short, real inactivity deadlines only for fault scenarios.
-    if (name.startsWith('stalled') || ['pause-deadline', 'trickle-map', 'redirect-trickle-map', 'redirect-loop-map'].includes(name)) control.metadataTimeoutMs = 150;
+    // Keep healthy prerequisites on their normal deadline. A slow blockmap
+    // must not cause a full download before a Range fault is exercised.
+    const control = installUpdateDownloadControl(updater, {
+      blockmapMs: name === 'redirect-trickle-map' ? redirectedMapDeadline
+        : ['stalled-map', 'trickle-map', 'redirect-loop-map'].includes(name) ? 150 : undefined,
+      rangeMs: ['stalled-range', 'pause-deadline'].includes(name) ? 150 : undefined,
+    });
     const cache = path.join(directory, 'cache', 'fixture');
     await fs.mkdir(cache, { recursive: true });
     const oldFile = path.join(cache, platform === 'darwin' ? 'update.zip' : 'installer.exe');
@@ -190,43 +214,59 @@ const timeout = setTimeout(() => { console.error('Differential qualification tim
       assert.equal(installed, 1); assert.equal(stopped, 1);
       assert.deepEqual(await fs.readFile(path.join(cache, 'pending', filename)), newBytes);
       const payload = records.filter(r => !r.path.endsWith('.blockmap') && !r.path.startsWith('/map-content/'));
-      const full = payload.filter(r => !r.range && r.bytes === newBytes.length);
+      // Count every attempt at the good endpoint, including aborted requests.
+      const full = payload.filter(r => !r.range && !r.path.startsWith('/bad/'));
       const expectFull = settings.full || ['missing-cache', 'corrupt-cache', 'missing-map', 'corrupt-map', 'invalid-map', 'oversized-map', 'trickle-map', 'ignore-range', 'wrong-range',
         'reject-range', 'stalled-range', 'stalled-map', 'truncated-range', 'corrupt-range', 'route-fallback',
         'redirect-trickle-map', 'redirect-oversized-map', 'redirect-loop-map'].includes(name);
       assert.equal(full.length, expectFull ? 1 : 0, `${name}: unexpected full transfer`);
-      if (!expectFull) {
+      if (expectFull) {
+        assert.equal(full[0].finished, true);
+        assert.equal(full[0].bytes, newBytes.length);
+      } else {
         assert.ok(payload.some(r => r.range));
         const transferred = payload.reduce((sum, r) => sum + r.bytes, 0);
         assert.ok(transferred < newBytes.length / 2, 'Differential path did not reduce transfer');
         assert.ok(!logs.some(line => line.includes('fallback to full download')), logs.join('\n'));
       }
+      if (name === 'stalled-range') {
+        assert.ok(payload.some(r => r.range && r.aborted), 'Expected the stalled Range request to be aborted');
+      }
       if (name === 'cached-map') assert.ok(!records.some(r => r.path.includes('2026.1105.0')));
+      if (name === 'redirect-trickle-map') assert.ok(records.some(r => r.path.startsWith('/map-content/') && r.aborted));
       if (name === 'redirect-oversized-map') assert.ok(logs.some(line => line.includes('Update response exceeds expected size')), logs.join('\n'));
       if (name === 'route-fallback') assert.ok(!payload.filter(r => !r.path.startsWith('/bad/')).some(r => r.range));
       if (platform === 'darwin' && !updater.disableDifferentialDownload) assert.deepEqual(await fs.readFile(oldFile), newBytes);
     }
     console.log(`PASS ${platform} ${name}`);
   }
-  for (const name of ['differential', 'cached-map', 'corrupt-cached-map', 'corrupt-pending-cache', 'missing-cache', 'corrupt-cache', 'missing-map', 'corrupt-map',
-    'ignore-range', 'wrong-range', 'reject-range', 'truncated-range', 'corrupt-range', 'stalled-map', 'stalled-range', 'redirect',
-    'chunked-range', 'pause', 'pause-deadline', 'cancel-paused', 'cancel-retry', 'cancel-before-headers', 'cancel-map', 'corrupt-all', 'publisher-rejected',
-    'invalid-map', 'oversized-map', 'trickle-map', 'disk-full', 'route-fallback',
-    'redirect-map', 'redirect-trickle-map', 'redirect-oversized-map', 'redirect-loop-map']) await run(name);
-  await run('legacy-manifest', 'win32', { release: { differentialUpdates: undefined }, full: true });
-  await run('release-disabled', 'win32', { release: { differentialUpdates: false }, full: true });
-  await run('local-disabled', 'win32', { controller: { disableDifferentialUpdates: true }, full: true });
-  const previousDisable = process.env.PILOTDECK_DISABLE_DIFFERENTIAL_UPDATES;
-  try { process.env.PILOTDECK_DISABLE_DIFFERENTIAL_UPDATES = '1'; await run('environment-disabled', 'win32', { full: true }); }
-  finally {
-    if (previousDisable === undefined) delete process.env.PILOTDECK_DISABLE_DIFFERENTIAL_UPDATES;
-    else process.env.PILOTDECK_DISABLE_DIFFERENTIAL_UPDATES = previousDisable;
+  // Keep the complete local run as the default. The Windows x64 job owns
+  // shared fault injection, while every native target exercises its updater.
+  const suite = process.argv.find(arg => arg.startsWith('--suite='))?.slice(8) ?? 'all';
+  assert.ok(['all', 'windows', 'windows-native', 'macos'].includes(suite), `Unknown suite: ${suite}`);
+  if (suite === 'all' || suite === 'windows') {
+    for (const name of ['differential', 'cached-map', 'corrupt-cached-map', 'corrupt-pending-cache', 'missing-cache', 'corrupt-cache', 'missing-map', 'corrupt-map',
+      'ignore-range', 'wrong-range', 'reject-range', 'truncated-range', 'corrupt-range', 'stalled-map', 'stalled-range', 'redirect',
+      'chunked-range', 'pause', 'pause-deadline', 'cancel-paused', 'cancel-retry', 'cancel-before-headers', 'cancel-map', 'corrupt-all', 'publisher-rejected',
+      'invalid-map', 'oversized-map', 'trickle-map', 'disk-full', 'route-fallback',
+      'redirect-map', 'redirect-trickle-map', 'redirect-oversized-map', 'redirect-loop-map']) await run(name);
+    await run('legacy-manifest', 'win32', { release: { differentialUpdates: undefined }, full: true });
+    await run('release-disabled', 'win32', { release: { differentialUpdates: false }, full: true });
+    await run('local-disabled', 'win32', { controller: { disableDifferentialUpdates: true }, full: true });
+    const previousDisable = process.env.PILOTDECK_DISABLE_DIFFERENTIAL_UPDATES;
+    try { process.env.PILOTDECK_DISABLE_DIFFERENTIAL_UPDATES = '1'; await run('environment-disabled', 'win32', { full: true }); }
+    finally {
+      if (previousDisable === undefined) delete process.env.PILOTDECK_DISABLE_DIFFERENTIAL_UPDATES;
+      else process.env.PILOTDECK_DISABLE_DIFFERENTIAL_UPDATES = previousDisable;
+    }
+  } else if (suite === 'windows-native') {
+    for (const name of ['differential', 'missing-cache', 'corrupt-cache', 'publisher-rejected']) await run(name);
   }
-  await run('differential', 'darwin');
-  await run('missing-cache', 'darwin');
-  await run('corrupt-cache', 'darwin');
+  if (suite === 'all' || suite === 'macos') {
+    for (const name of ['differential', 'missing-cache', 'corrupt-cache', 'redirect-trickle-map']) await run(name, 'darwin');
+  }
   console.log(`Passed ${count} real updater scenarios; native install/signature acceptance is a separate platform gate.`);
-})().then(() => finish(0), error => { console.error(error); return finish(1); });
+})().then(() => finish(0), error => { diagnostics?.(); console.error(error); return finish(1); });
 async function finish(code) {
   clearTimeout(timeout);
   server?.closeAllConnections();

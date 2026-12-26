@@ -125,3 +125,10 @@ it('updates an open panel on completion and retains newer usage over stale histo
   view.unmount();
   complete('other', '/p', turn({ inputTokens: 0, cacheReadTokens: 10000 }));
 });
+
+it('shows the effective input budget, full window, output reservation and overflow separately', () => {
+  render(<ContextPanel used={234632} total={229376} windowTokens={262144} percent={102} percentLabel="100%+" />);
+  for (const value of ['~235K / 229K', '262K', '32.8K', (5256).toLocaleString()]) {
+    expect(screen.getByText(value)).toBeTruthy();
+  }
+});

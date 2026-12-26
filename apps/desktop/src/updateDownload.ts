@@ -34,6 +34,11 @@ class DownloadGate extends Transform {
   }
 }
 
+type DifferentialTimeouts = {
+  blockmapMs?: number;
+  rangeMs?: number;
+};
+
 export class PausableUpdateHttpExecutor extends ElectronHttpExecutor {
   private paused = false;
   private downloading = false;
@@ -42,11 +47,16 @@ export class PausableUpdateHttpExecutor extends ElectronHttpExecutor {
   private readonly requests = new Set<ClientRequest>();
   private readonly activeRequests = new Set<ClientRequest>();
   private readonly blockmapRequests = new WeakSet<ClientRequest>();
+  private readonly rangeRequests = new WeakSet<ClientRequest>();
   private blockmapDownloads = 0;
   private readonly gates = new Set<DownloadGate>();
   private readonly metadataTokens = new Set<CancellationToken>();
 
-  constructor(login: ConstructorParameters<typeof ElectronHttpExecutor>[0], private readonly metadataTimeoutMs = 15_000) {
+  constructor(
+    login: ConstructorParameters<typeof ElectronHttpExecutor>[0],
+    private readonly metadataTimeoutMs = 15_000,
+    private readonly timeouts: DifferentialTimeouts = {},
+  ) {
     super(login);
   }
 
@@ -84,13 +94,14 @@ export class PausableUpdateHttpExecutor extends ElectronHttpExecutor {
     // size/deadline policy attached to the operation, not the redirected URL.
     const token = new CancellationToken(args[1].cancellationToken);
     let previousTick = Date.now(), elapsed = 0;
+    const timeoutMs = this.timeouts.blockmapMs ?? this.metadataTimeoutMs;
     this.blockmapDownloads++;
     const timer = setInterval(() => {
       const now = Date.now();
       if (!this.paused) elapsed += now - previousTick;
       previousTick = now;
-      if (elapsed >= this.metadataTimeoutMs) token.cancel();
-    }, Math.min(250, this.metadataTimeoutMs));
+      if (elapsed >= timeoutMs) token.cancel();
+    }, Math.min(250, timeoutMs));
     try {
       const bytes = await super.downloadToBuffer(args[0], { ...args[1], cancellationToken: token });
       // Bound expansion before upstream's synchronous, unbounded gunzip/parse.
@@ -178,6 +189,7 @@ export class PausableUpdateHttpExecutor extends ElectronHttpExecutor {
     });
     if (this.downloading) {
       if (this.blockmapDownloads > 0 || options.path?.split('?')[0].endsWith('.blockmap')) this.blockmapRequests.add(request);
+      if (range) this.rangeRequests.add(request);
       this.requests.add(request);
       this.activeRequests.add(request);
       request.once('abort', () => { this.activeRequests.delete(request); this.requests.delete(request); });
@@ -193,6 +205,10 @@ export class PausableUpdateHttpExecutor extends ElectronHttpExecutor {
     super.addErrorAndTimeoutHandlers(request, reject);
     const token = this.downloadToken;
     if (!token) return;
+    const blockmap = this.blockmapRequests.has(request);
+    const override = blockmap ? this.timeouts.blockmapMs
+      : this.rangeRequests.has(request) ? this.timeouts.rangeMs : undefined;
+    const timeoutMs = override ?? this.metadataTimeoutMs;
     let lastActivity = Date.now();
     let previousTick = lastActivity, elapsed = 0;
     let response: IncomingMessage | undefined;
@@ -221,9 +237,9 @@ export class PausableUpdateHttpExecutor extends ElectronHttpExecutor {
       if (!this.paused) elapsed += now - previousTick;
       previousTick = now;
       if (this.paused) refresh();
-      else if (now - lastActivity >= this.metadataTimeoutMs
-        || (this.blockmapRequests.has(request) && elapsed >= this.metadataTimeoutMs)) fail(new Error('Update connection timed out'));
-    }, Math.min(250, this.metadataTimeoutMs));
+      else if (now - lastActivity >= timeoutMs
+        || (blockmap && elapsed >= timeoutMs)) fail(new Error('Update connection timed out'));
+    }, Math.min(250, timeoutMs));
     token.once('cancel', cancel);
     request.once('response', onResponse);
     request.once('abort', stop);
@@ -232,8 +248,8 @@ export class PausableUpdateHttpExecutor extends ElectronHttpExecutor {
   }
 }
 
-export function installUpdateDownloadControl(updater: AppUpdater) {
-  const executor = new PausableUpdateHttpExecutor((auth, callback) => updater.emit("login", auth, callback));
+export function installUpdateDownloadControl(updater: AppUpdater, timeouts?: DifferentialTimeouts) {
+  const executor = new PausableUpdateHttpExecutor((auth, callback) => updater.emit("login", auth, callback), undefined, timeouts);
   // electron-updater 6 uses this executor for both feed and payload requests.
   // Its declaration omits the field; keep this version-specific hook here and
   // exercise it with the real updater in the transport integration test.

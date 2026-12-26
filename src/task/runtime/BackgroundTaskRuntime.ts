@@ -23,6 +23,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { TaskOutputStore } from "../storage/TaskOutputStore.js";
+import { createShellOutputDecoder } from "../../runtime/shellOutputDecoder.js";
 import { resolveDefaultCommandShell } from "../../runtime/commandShell.js";
 import type {
   PilotDeckBackgroundBashTask,
@@ -266,13 +267,20 @@ export class BackgroundTaskRuntime {
     task.status = "running";
     task.pid = typeof child.pid === "number" ? child.pid : undefined;
 
-    child.stdout?.on("data", (chunk: Buffer | string) => {
-      output.append(chunk);
+    // Decode each pipe separately before interleaving it into the UTF-8 output log.
+    // A stderr write can arrive in the middle of a multibyte stdout character.
+    const appendOutput = (text: string) => {
+      if (!text) return;
+      output.append(text);
       task.outputBytes = output.totalBytes();
-    });
-    child.stderr?.on("data", (chunk: Buffer | string) => {
-      output.append(chunk);
-      task.outputBytes = output.totalBytes();
+    };
+    const decoders = [child.stdout, child.stderr].map(pipe => {
+      const decoder = createShellOutputDecoder();
+      pipe?.on("data", (chunk: Buffer | string) => {
+        appendOutput(decoder.decode(typeof chunk === "string" ? Buffer.from(chunk) : chunk));
+      });
+      pipe?.once("end", () => appendOutput(decoder.flush()));
+      return decoder;
     });
     child.on("error", (err: Error) => {
       output.append(Buffer.from(`error: ${err.message}\n`));
@@ -286,6 +294,8 @@ export class BackgroundTaskRuntime {
     child.on("exit", (code, signal) => {
       if (settled) return;
       task.endedAt = this.options.now();
+      // A descendant can keep a pipe open after the task has exited.
+      for (const decoder of decoders) appendOutput(decoder.flush());
       task.exitCode = code ?? null;
       task.outputBytes = output.totalBytes();
       if (task.interrupted || signal === "SIGTERM" || signal === "SIGKILL") {
@@ -369,7 +379,7 @@ export class BackgroundTaskRuntime {
   getOutput(taskId: string, offset: number, maxBytes?: number): PilotDeckTaskOutputSlice {
     const entry = this.entries.get(taskId);
     if (!entry) throw new Error(`Unknown taskId: ${taskId}`);
-    return entry.output.readSlice(offset, maxBytes);
+    return entry.output.readSlice(offset, maxBytes, entry.task.status !== "running" && entry.task.status !== "pending");
   }
 
   /** Convenience used in tests: `await runtime.waitFor(taskId)`. */

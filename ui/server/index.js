@@ -54,12 +54,10 @@ assertRequiredPilotDeckEnv();
 console.log('SERVER_PORT from runtime config:', process.env.SERVER_PORT);
 
 import express from 'express';
-import { authenticatedRequestContext, createRequestContextMiddleware } from './middleware/requestContext.js';
 import { requestLimiters } from './middleware/rateLimits.js';
 import searchRoutes from './routes/search.js';
 import { rateLimit } from 'express-rate-limit';
 import { WebSocketServer, WebSocket } from 'ws';
-import bcrypt from 'bcrypt';
 import os from 'os';
 import http from 'http';
 import cors from 'cors';
@@ -103,7 +101,6 @@ import {
     enqueueInputViaGateway,
     deleteQueuedInputViaGateway,
     moveQueuedInputToFrontViaGateway,
-    pauseInputQueueViaGateway,
     resumeInputQueueViaGateway,
     steerQueuedInputViaGateway,
 } from './pilotdeck-bridge.js';
@@ -168,7 +165,7 @@ import { initializeDatabase, sessionNamesDb, applyCustomSessionNames, userDb } f
 import { configureWebPush } from './services/vapid-keys.js';
 import { runtimeCoordination } from './services/runtimeCoordination.js';
 
-import { runServerStartupBeforeListen, startServerAfterStartup } from './services/server-startup.js';
+import { createLocalUserIfNeeded, runServerStartupBeforeListen, startServerAfterStartup } from './services/server-startup.js';
 import { validateApiKey, authenticateToken, authenticateWebSocket } from './middleware/auth.js';
 import { DISABLE_LOCAL_AUTH, IS_PLATFORM } from './constants/config.js';
 import { getConnectableHost } from '../shared/networkHosts.js';
@@ -556,7 +553,7 @@ const wss = new WebSocketServer({
 // Make WebSocket server available to routes
 app.locals.wss = wss;
 
-app.use(cors({ exposedHeaders: ['X-Refreshed-Token', 'x-pilotdeck-request-id', 'x-pilotdeck-version', 'x-pilotdeck-user-id', 'x-pilotdeck-project-id', 'x-pilotdeck-session-id', 'x-pilotdeck-request-headers-mode', 'Retry-After', 'RateLimit', 'RateLimit-Policy'] }));
+app.use(cors({ exposedHeaders: ['X-Refreshed-Token', 'Retry-After', 'RateLimit', 'RateLimit-Policy'] }));
 app.use('/api', createErrorDiagnostics(webRuntimeLogging.logPath));
 app.use('/api', requestLimiters.ingress);
 // Keep the dashboard's guard and protected routes in one mounted chain.
@@ -574,7 +571,6 @@ app.use(express.json({
     }
 }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
-app.use('/api', createRequestContextMiddleware(extractProjectDirectory));
 
 // Public health check endpoint (no authentication required)
 app.get('/health', (req, res) => {
@@ -728,7 +724,7 @@ app.get('/api/agents/runtime-config', authenticateToken, (_req, res) => {
         pilotdeck: { provider: 'pilotdeck' },
         permissions: {
             skipPermissions: permSettings.skipPermissions,
-            effectiveMode: permSettings.skipPermissions ? 'bypassPermissions' : 'default',
+            effectiveMode: permSettings.mode,
         },
     });
 });
@@ -1514,7 +1510,7 @@ app.get('/api/browse-filesystem', authenticateToken, async (req, res) => {
             return res.status(404).json({ error: 'Directory not accessible' });
         }
 
-        const directories = await browseDirectories(resolvedPath, req.query.showHidden === 'true');
+        const directories = await browseDirectories(resolvedPath, req.query.showHidden === 'true', req.query.includeFiles === 'true');
 
         // Add common directories if browsing home directory
         const suggestions = [];
@@ -2479,15 +2475,6 @@ function handleChatConnection(ws, request) {
         try {
             const data = JSON.parse(message);
 
-            // Browser WebSockets cannot set custom HTTP headers. Carry the same
-            // diagnostic context per frame; derive user identity from authenticated ws.
-            const requestContext = authenticatedRequestContext(userId, data.requestContext);
-            if (data.type?.endsWith('-command')) {
-                data.options = { ...data.options, requestContext };
-            } else if (data.type === 'queue-input') {
-                data.item = { ...data.item, options: { ...data.item?.options, requestContext } };
-            }
-
             if (data.type === 'ping') return;
             if (data.type === 'get-session-activity') {
                 ws.__picoProgress = data.companion === true;
@@ -2652,16 +2639,21 @@ function handleChatConnection(ws, request) {
             } else if (data.type === 'abort-session') {
                 console.log('[DEBUG] Abort session request:', data.sessionId);
                 const provider = data.provider || 'pilotdeck';
-                pauseInputQueueViaGateway(data.sessionId, streamWriter, 'user_stopped');
-                const success = await abortViaGateway(data.sessionId, provider);
-                writer.send(createNormalizedMessage({ kind: 'complete', exitCode: success ? 0 : 1, aborted: true, success, sessionId: data.sessionId, provider }));
+                const requestedRunId = typeof data.runId === 'string' ? data.runId : undefined;
+                const { status, runId } = await abortViaGateway(data.sessionId, requestedRunId, streamWriter);
+                // A pending stop owns the turn until the stream delivers completion.
+                if (status === 'completed') {
+                    writer.send(createNormalizedMessage({ kind: 'complete', exitCode: 0, aborted: true, success: true, sessionId: data.sessionId, provider, runId }));
+                } else if (status === 'failed') {
+                    writer.send({ type: 'abort-session-failed', sessionId: data.sessionId, runId });
+                }
             } else if (data.type === 'permission-response') {
                 if (data.requestId) {
                     await decidePermissionViaGateway(
                         data.requestId,
                         data.allow ? 'allow' : 'deny',
                         {
-                            remember: Boolean(data.rememberEntry),
+                            saveRules: data.saveRules === true,
                             reason: data.message,
                         },
                     );
@@ -3262,9 +3254,12 @@ app.post('/api/projects/:projectName/upload-attachments', authenticateToken, asy
         }
 
         let attachmentDir = null;
+        let releaseRemote;
         try {
             const projectRoot = await extractProjectDirectory(req.params.projectName);
             const remote = remoteWorkspaceFor(projectRoot, resolvePilotHome(process.env));
+            // Retain one stream across local staging and every file in this batch.
+            releaseRemote = remote?.connection.retain();
             const targetDir = path.join(projectRoot, '.tmp', 'chat-attachments', `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`);
             const validation = validatePathInProject(projectRoot, targetDir);
             if (!validation.valid) {
@@ -3314,6 +3309,8 @@ app.post('/api/projects/:projectName/upload-attachments', authenticateToken, asy
                 await fsPromises.rm(attachmentDir, { recursive: true, force: true }).catch(() => { });
             }
             res.status(500).json({ error: 'Failed to process attachments' });
+        } finally {
+            releaseRemote?.();
         }
     });
 });
@@ -3771,11 +3768,8 @@ function listenWithPortFallback(srv, preferredPort, host) {
 }
 
 async function ensureLocalUserWhenAuthDisabled() {
-    if ((!IS_PLATFORM && !DISABLE_LOCAL_AUTH) || userDb.hasUsers()) {
-        return;
-    }
-    const passwordHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12);
-    userDb.createUser('local', passwordHash);
+    const created = await createLocalUserIfNeeded({ isPlatform: IS_PLATFORM, disableLocalAuth: DISABLE_LOCAL_AUTH, userDb });
+    if (!created) return;
     console.log(`${c.info('[INFO]')} Web UI login is disabled. Using built-in user. Set PILOTDECK_DISABLE_LOCAL_AUTH=0 to require username/password.`);
 }
 

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { SlidersHorizontal } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import { changeInterfaceLanguage } from "../../../../i18n/changeInterfaceLanguage";
 import { languages } from "../../../../i18n/languages";
 import { useProjectSortOrder, saveProjectSortOrder } from "../../../../hooks/useProjectSortOrder";
 import { showSettingsSuccess } from "../../shared/SettingsSuccessToast";
@@ -39,13 +40,13 @@ export default function GeneralSettingsSection() {
           <SelectControl
             ariaLabel={t("account.languageLabel")}
             value={currentLanguage}
-            onChange={(value) => {
-              void i18n.changeLanguage(value).then(() => {
+            onChange={async (value) => {
+              if (await changeInterfaceLanguage(i18n, value)) {
                 const label =
                   languages.find((language) => language.value === value)
                     ?.nativeName ?? value;
                 showSettingsSuccess(`语言已切换为${label}`);
-              });
+              }
             }}
             options={languages.map((language) => ({
               value: language.value,
@@ -67,8 +68,8 @@ export default function GeneralSettingsSection() {
           <SelectControl
             ariaLabel={t("appearanceSettings.projectSorting.label")}
             value={projectSortOrder}
-            onChange={(value) => {
-              const saved = saveProjectSortOrder(value === "name" ? "name" : "date");
+            onChange={async (value) => {
+              const saved = await saveProjectSortOrder(value === "name" ? "name" : "date");
               setSortError(!saved);
               if (saved) showSettingsSuccess();
             }}

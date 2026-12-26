@@ -64,6 +64,34 @@ describe('findModelReferences', () => {
 });
 
 describe('planModelRemoval', () => {
+  it('drops only the removed model from explicit affinity lists and turns off the last opt-in', () => {
+    const config = { model: { providers: { gateway: provider(['small', 'large']) } } };
+    const header = 'X-Route';
+    const target = { providerId: 'gateway', modelId: 'small' };
+    for (const [before, expected] of [
+      [{ enabled: true }, { enabled: true }],
+      [{ enabled: true, models: ['small', 'large'] }, { enabled: true, models: ['large'] }],
+      [{ enabled: true, models: ['small'] }, { enabled: false }],
+    ]) {
+      config.model.providers.gateway.cacheAffinity = { ...before, header };
+      const result = planModelRemoval(config, target);
+      expect(result.config.model.providers.gateway.cacheAffinity).toEqual({ ...expected, header });
+      expect(config.model.providers.gateway.cacheAffinity).toEqual({ ...before, header });
+    }
+  });
+
+  it('requires an explicit replacement for a fixed reviewer and never silently inherits', () => {
+    const input = reportedConfig();
+    input.approval = { model: 'HX API/other' };
+    const target = { providerId: 'HX API', modelId: 'other' };
+    expect(planModelRemoval(input, target).blocked).toBeTruthy();
+    const plan = planModelRemoval(input, target, { replacement: 'deepseek/deepseek-chat' });
+    expect(plan.config.approval.model).toBe('deepseek/deepseek-chat');
+    const last = planModelRemoval({ model: { providers: { local: provider(['only']) } },
+      approval: { model: 'local/only' } }, { providerId: 'local' });
+    expect(last.config.approval.model).toBe('');
+  });
+
   it('classifies references and requires a replacement before applying', () => {
     const plan = planModelRemoval(reportedConfig(), { providerId: 'HX API' });
     expect(plan.blocked?.code).toBe('REPLACEMENT_REQUIRED');

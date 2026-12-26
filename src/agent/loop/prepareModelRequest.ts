@@ -1,3 +1,5 @@
+import { projectComputerUse } from "../../mcp/runtime/computerUseDirectory.js";
+import { projectCompletedWrites } from "../../context/projection/projectCompletedWrites.js";
 import {
   cloneMessages,
   materializeMediaReferences,
@@ -21,7 +23,7 @@ import { writeRecoveryTranscript } from "../../session/transcript/RecoveryTransc
 
 export type ModelRequestConfig = Pick<AgentRuntimeConfig,
   "provider" | "model" | "cwd" | "transcriptPath" | "permissionMode" | "permissionContext" | "runMode" | "maxContextMessages" |
-  "systemPrompt" | "pythonRuntime" | "toolChoice" | "maxOutputTokens" | "thinking" | "metadata">;
+  "systemPrompt" | "pythonLease" | "pythonRuntime" | "toolChoice" | "maxOutputTokens" | "thinking" | "metadata">;
 
 export type ModelRequestPreparationInput = {
   sessionId: string;
@@ -143,7 +145,9 @@ function createContextInput(config: ModelRequestConfig, dependencies: ModelReque
     );
   }
   const requestMessages = normalizeMessagesForModelRequest(input.messages);
-  const tools = config.runMode === "ask" ? filterAskModeTools(toolDefinitions) : toolDefinitions.map(toolToCanonicalSchema);
+  const ask = config.runMode === "ask";
+  if (ask) toolDefinitions = toolDefinitions.filter(isAskModeAllowedTool);
+  const tools = projectComputerUse(toolDefinitions, requestMessages, ask ? askModeSchema : toolToCanonicalSchema);
   const requestProvider = input.modelOverride?.provider ?? config.provider;
   const requestModel = input.modelOverride?.model ?? config.model;
   return {
@@ -164,7 +168,7 @@ function createContextInput(config: ModelRequestConfig, dependencies: ModelReque
     maxMessages: config.maxContextMessages,
     customSystemPrompt: config.systemPrompt,
     appendSystemPrompt: dependencies.getPromptAddendum?.(),
-    pythonRuntime: config.pythonRuntime,
+    pythonRuntime: config.pythonLease?.current().status ?? config.pythonRuntime,
     abortSignal: input.abortSignal,
   };
 }
@@ -235,18 +239,14 @@ function planModeReminderMessage(planDirectory?: string): string {
   ].join("\n");
 }
 
-function filterAskModeTools(tools: PilotDeckToolDefinition[]): CanonicalToolSchema[] {
-  const agentOverride = buildAskModeAgentToolSchema();
-  return tools
-    .filter(isAskModeAllowedTool)
-    .map((tool) => {
-      if (tool.name === "agent") {
-        return { ...toolToCanonicalSchema(tool), description: agentOverride.description, inputSchema: agentOverride.inputSchema };
-      }
-      const suffix = ASK_MODE_DESCRIPTION_SUFFIX[tool.name];
-      const schema = toolToCanonicalSchema(tool);
-      return suffix ? { ...schema, description: schema.description + suffix } : schema;
-    });
+function askModeSchema(tool: PilotDeckToolDefinition): CanonicalToolSchema {
+  const schema = toolToCanonicalSchema(tool);
+  if (tool.name === "agent") {
+    const agentOverride = buildAskModeAgentToolSchema();
+    return { ...schema, description: agentOverride.description, inputSchema: agentOverride.inputSchema };
+  }
+  const suffix = ASK_MODE_DESCRIPTION_SUFFIX[tool.name];
+  return suffix ? { ...schema, description: schema.description + suffix } : schema;
 }
 
 function toolToCanonicalSchema(tool: PilotDeckToolDefinition): CanonicalToolSchema {
@@ -293,7 +293,7 @@ function normalizeMessagesForModelRequest(messages: CanonicalMessage[]): Canonic
     }
     out.push(message);
   }
-  return out;
+  return projectCompletedWrites(out);
 }
 
 function canMergeAssistantMessages(first: CanonicalMessage, second: CanonicalMessage): boolean {

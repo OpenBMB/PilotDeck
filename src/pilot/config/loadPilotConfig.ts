@@ -24,7 +24,6 @@ import {
   type PilotConfigSnapshot,
   type PilotConfigSource,
   type PilotRawConfig,
-  type PilotTelemetryConfig,
 } from "./types.js";
 
 const SUPPORTED_SCHEMA_VERSION = 1;
@@ -131,23 +130,27 @@ export function loadPilotConfig(options: PilotConfigLoadOptions = {}): PilotConf
   const cron = parseCronConfig(rawConfig.cron, diagnostics);
   const tools = parseToolsConfig(rawConfig.tools, diagnostics);
   const runtime = parseRuntimeConfig(rawConfig.runtime, diagnostics);
-  const telemetry = parseTelemetryConfig(rawConfig.telemetry);
   const proxy = parseProxyConfig(rawConfig, diagnostics);
   throwConfigErrorIfFatal(diagnostics);
 
+  // An invalid explicit reference must never silently switch to a different provider.
+  const approval = rawConfig.approval === undefined ? undefined : {
+    model: isRecord(rawConfig.approval) && typeof rawConfig.approval.model === "string"
+      ? rawConfig.approval.model.trim() : "",
+  };
   const redactedSnapshotConfig = redactConfig({
     runtime,
     agent,
     model,
     extension,
     memory,
+    ...(approval ? { approval } : {}),
     gateway,
     adapters,
     router,
     alwaysOn,
     cron,
     tools,
-    telemetry,
     proxy,
   });
   return deepFreeze({
@@ -163,13 +166,13 @@ export function loadPilotConfig(options: PilotConfigLoadOptions = {}): PilotConf
       model,
       extension,
       ...(memory ? { memory } : {}),
+      ...(approval ? { approval } : {}),
       ...(gateway ? { gateway } : {}),
       ...(adapters ? { adapters } : {}),
       ...(router ? { router } : {}),
       ...(alwaysOn ? { alwaysOn } : {}),
       ...(cron ? { cron } : {}),
       ...(tools ? { tools } : {}),
-      telemetry,
       ...(proxy ? { proxy } : {}),
     },
   });
@@ -311,6 +314,7 @@ function validateTopLevel(rawConfig: PilotRawConfig, diagnostics: PilotConfigDia
     "model",
     "extension",
     "memory",
+    "approval",
     "gateway",
     "adapters",
     "router",
@@ -323,7 +327,7 @@ function validateTopLevel(rawConfig: PilotRawConfig, diagnostics: PilotConfigDia
     // ~/.pilotdeck/pilotdeck.yaml can carry both gateway-side and ui-side
     // config without producing diagnostic noise.
     "webui",
-    "telemetry",
+    "telemetry", // Ignored legacy key. Older profiles should load without warnings.
   ]);
   for (const key of Object.keys(rawConfig)) {
     if (!allowedKeys.has(key)) {
@@ -752,12 +756,6 @@ function parseRouterSection(
     });
   }
   return result.config;
-}
-
-function parseTelemetryConfig(raw: unknown): PilotTelemetryConfig {
-  return {
-    enabled: isRecord(raw) && (raw as Record<string, unknown>).enabled === true,
-  };
 }
 
 function parseProxyConfig(

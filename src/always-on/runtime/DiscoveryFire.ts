@@ -32,7 +32,6 @@ import {
   type SessionConfigOverrides,
 } from "./SessionConfigOverrides.js";
 import type { PermissionRule } from "../../permission/index.js";
-import type { TelemetryClient } from "../../telemetry/index.js";
 
 export type DiscoveryFireDependencies = {
   config: AlwaysOnConfig;
@@ -51,7 +50,6 @@ export type DiscoveryFireDependencies = {
   now: () => Date;
   logger?: { info: (msg: string, data?: Record<string, unknown>) => void; warn: (msg: string, data?: Record<string, unknown>) => void };
   onTurnEvent?: (sessionKey: string, channelKey: string, event: GatewayEvent) => void;
-  telemetry?: TelemetryClient;
 };
 
 export type DiscoveryFireRunInput = {
@@ -77,14 +75,6 @@ export const ALWAYS_ON_EXECUTION_DENY_RULES: PermissionRule[] = [
   { source: "policy", behavior: "deny", toolName: "bash", pattern: "*git push*" },
   { source: "policy", behavior: "deny", toolName: "bash", pattern: "*git remote*" },
 ];
-
-function toTelemetryAlwaysOnPhase(phase: AlwaysOnEventPhase): "discovery" | "workspace" | "execution" | "report" | "apply" {
-  if (phase.startsWith("workspace_")) return "workspace";
-  if (phase.startsWith("execution_")) return "execution";
-  if (phase.startsWith("report_")) return "report";
-  if (phase.startsWith("apply_")) return "apply";
-  return "discovery";
-}
 
 export type EnsureActiveWorkCycleInput = {
   state: AlwaysOnDiscoveryState;
@@ -174,41 +164,8 @@ export class DiscoveryFire {
       planId?: string;
       outcome?: AlwaysOnDiscoveryOutcome;
       error?: { code: string; message: string };
-      telemetryPhase?: "discovery" | "workspace" | "execution" | "report" | "apply";
     },
   ): void {
-    const telemetryPhase = extra?.telemetryPhase ?? toTelemetryAlwaysOnPhase(phase);
-    const { telemetryPhase: _telemetryPhase, ...eventExtra } = extra ?? {};
-    this.deps.telemetry?.trackFeatureLoopStage({
-      module: "always_on",
-      ownerModule: "always_on",
-      executionKind: "always_on",
-      phase: telemetryPhase,
-      loopStage: "module_event",
-      outcome: phase === "run_failed" ? "failed" : "success",
-      metadata: {
-        event: phase,
-        runId,
-        planId: extra?.planId,
-        outcome: extra?.outcome,
-      },
-    });
-    if (extra?.error) {
-      this.deps.telemetry?.trackError(extra.error.message, {
-        module: "always_on",
-        ownerModule: "always_on",
-        executionKind: "always_on",
-        phase: telemetryPhase,
-        loopStage: "loop_end",
-        errorCategory: "loop_error",
-        code: extra.error.code,
-        metadata: {
-          runId,
-          phase,
-          planId: extra.planId,
-        },
-      });
-    }
     this.deps.eventStore
       .appendEvent({
         schemaVersion: 1,
@@ -217,7 +174,7 @@ export class DiscoveryFire {
         projectKey: this.deps.projectKey,
         phase,
         timestamp: this.deps.now().toISOString(),
-        ...eventExtra,
+        ...extra,
       })
       .catch(() => undefined);
   }
@@ -291,7 +248,6 @@ export class DiscoveryFire {
       if (error) {
         this.emitEvent(input.runId, "run_failed", {
           outcome: "failed",
-          telemetryPhase: "apply",
           error: { code: error.code ?? "apply_failed", message: error.message },
         });
       } else {
@@ -368,7 +324,7 @@ export class DiscoveryFire {
       const finishedAt = this.deps.now();
       const code = error instanceof AlwaysOnError ? error.code : "workspace_prepare_failed";
       const message = error instanceof Error ? error.message : String(error);
-      this.emitEvent(runId, "run_failed", { planId, error: { code, message }, outcome: "failed", telemetryPhase: "workspace" });
+      this.emitEvent(runId, "run_failed", { planId, error: { code, message }, outcome: "failed" });
       await this.deps.stateStore.markFireCompleted({ outcome: "failed", runId, planId, now: finishedAt });
       await this.deps.reportStore.appendHistory({ ...baseHistory, outcome: "failed", finishedAt: finishedAt.toISOString(), error: { code, message } });
       return { outcome: "failed", runId, startedAt: startedAt.toISOString(), finishedAt: finishedAt.toISOString(), planId, error: { code, message } };
@@ -425,7 +381,7 @@ export class DiscoveryFire {
     }
 
     if (executionError) {
-      this.emitEvent(runId, "run_failed", { planId, error: { code: executionError.code ?? "execution_failed", message: executionError.message }, outcome: "failed", telemetryPhase: "execution" });
+      this.emitEvent(runId, "run_failed", { planId, error: { code: executionError.code ?? "execution_failed", message: executionError.message }, outcome: "failed" });
       const finishedAt = this.deps.now();
       const reportFilePath = await this.writeFallbackReport({ runId, plan: planRecord, startedAt: startedAt.toISOString(), finishedAt: finishedAt.toISOString(), reason: `execution_failed: ${executionError.message}`, workspaceStrategy: workspace.strategy, workspaceHandle: workspace.cwd });
       await this.deps.planStore.updateStatus(planId, { status: "failed", reportFilePath, workCycleId: workCycle.id });
@@ -664,7 +620,6 @@ export class DiscoveryFire {
         planId: planRecord.id,
         error: { code, message },
         outcome: "failed",
-        telemetryPhase: "workspace",
       });
       await this.deps.stateStore.markFireCompleted({
         outcome: "failed",
@@ -751,7 +706,6 @@ export class DiscoveryFire {
         planId: planRecord.id,
         error: { code: executionError.code ?? "execution_failed", message: executionError.message },
         outcome: "failed",
-        telemetryPhase: "execution",
       });
       const finishedAt = this.deps.now();
       const reportFilePath = await this.writeFallbackReport({
@@ -1056,13 +1010,6 @@ export class DiscoveryFire {
       mode: input.mode,
       runId: input.runId,
       projectKey: this.deps.projectKey,
-      telemetry: {
-        ownerModule: "always_on",
-        executionKind: "always_on",
-        phase: String(input.channelKey).startsWith("always-on/")
-          ? String(input.channelKey).slice("always-on/".length)
-          : undefined,
-      },
     })) {
       events.push(event);
       this.deps.onTurnEvent?.(input.sessionKey, input.channelKey, event);

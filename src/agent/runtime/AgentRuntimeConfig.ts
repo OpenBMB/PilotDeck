@@ -8,6 +8,8 @@ export type AgentRuntimeConfig = {
   /** Multimodal constraints of the selected model (absent = text-only). */
   modelMultimodal?: MultimodalConstraints;
   cwd: string;
+  /** Remote workspace tools retain their server-owned execution directory. */
+  remoteWorkspace?: boolean;
   /** Durable JSONL transcript available for original-history lookup. */
   readonly transcriptPath?: string;
   projectKey?: string;
@@ -21,6 +23,8 @@ export type AgentRuntimeConfig = {
   stopOnStructuredOutput?: boolean;
   runMode?: AgentRunMode;
   permissionMode: PermissionMode;
+  /** Subagents review against the original user request and parent model. */
+  parentApproval?: import("../../permission/review/ApprovalPolicy.js").ApprovalContext;
   /** Who last set the current mode: "user" (UI/CLI) or "tool" (enter_plan_mode). */
   permissionModeOrigin?: "user" | "tool";
   /** Saved mode before entering plan mode, restored on exit. */
@@ -28,7 +32,12 @@ export type AgentRuntimeConfig = {
   permissionContext: PermissionContext;
   env?: NodeJS.ProcessEnv;
   pythonRuntime?: import('../../runtime/pythonRuntime.js').PythonRuntimeStatus;
+  pythonLease?: {
+    current(): import('../../runtime/pythonRuntime.js').PythonRuntimeSnapshot;
+    ready: Promise<import('../../runtime/pythonRuntime.js').PythonRuntimeSnapshot>;
+  };
   maxResultBytes?: number;
+  writeSnapshotPolicy?: import("../../pilot/config/types.js").PilotToolsConfig["writeSnapshotPolicy"];
   metadata?: Record<string, unknown>;
   /** Marks the agent as a subagent. RouterRuntime uses this for sticky/scenario decisions. */
   isSubagent?: boolean;

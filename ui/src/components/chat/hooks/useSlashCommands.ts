@@ -155,6 +155,7 @@ export function useSlashCommands({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               projectKey: selectedProject.fullPath || selectedProject.path,
+              ...(selectedProject.location?.kind === 'ssh' && !cursor && !commandQuery ? { preconnect: true } : {}),
               ...(commandQuery ? { query: commandQuery } : {}),
               ...(cursor ? { cursor } : {}),
               limit: 100,

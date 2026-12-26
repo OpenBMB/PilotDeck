@@ -45,6 +45,8 @@ declare global {
       getAboutInfo?: () => Promise<DesktopAboutInfo>;
       setMenuState?: (state: DesktopMenuState) => Promise<void>;
       onCommand?: (callback: (command: DesktopCommand) => void) => () => void;
+      getLayout?: () => Promise<Record<string, string>>;
+      setLayout?: (patch: Record<string, string>) => Promise<void>;
       getAppearance?: () => { language: "en" | "zh-CN"; themeMode: "light" | "dark" | "system"; lightAppearance?: LightAppearance; interfacePreferences?: InterfacePreferences } | null;
       setAppearance?: (value: { language?: "en" | "zh-CN"; themeMode?: "light" | "dark" | "system"; lightAppearance?: LightAppearance; interfacePreferences?: InterfacePreferences }) => Promise<void>;
       getAppearanceCapabilities?: () => Promise<{ hardwareAcceleration: boolean }>;
@@ -77,7 +79,7 @@ declare global {
       }) => void) => () => void;
       retryRuntime: () => Promise<void>;
       openRuntimeLog: () => Promise<void>;
-      pickFolder: () => Promise<string | null>;
+      pickFolder?: (initialPath?: string) => Promise<string | null>;
       pickSshIdentity?: () => Promise<string | null>;
       openDirectory?: (directory: string) => Promise<boolean>;
       pickFiles?: (request: { inputId: string; accept: string; multiple: boolean; directory: boolean }) => Promise<'selected' | 'canceled' | 'busy'>;

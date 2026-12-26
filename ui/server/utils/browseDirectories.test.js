@@ -11,6 +11,9 @@ it('lists immediate folders including build directories without descending into 
   await Promise.all(['dist','nested/child','.hidden'].map(name => mkdir(path.join(root,name),{recursive:true})));
   await writeFile(path.join(root,'file.txt'),'file');
   expect((await browseDirectories(root)).map(f=>f.name)).toEqual(['dist','nested']);
+  expect((await browseDirectories(root, false, true)).filter(f => f.type === 'file')).toEqual([
+    { name: 'file.txt', type: 'file', path: path.join(root, 'file.txt') },
+  ]);
   expect((await browseDirectories(root,true)).map(f=>f.name)).toEqual(['.hidden','dist','nested']);
 });
 it.skipIf(process.platform === 'win32')('includes directory symlinks and ignores broken links', async () => {

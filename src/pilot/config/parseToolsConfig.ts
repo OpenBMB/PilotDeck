@@ -28,7 +28,7 @@ import type {
  * Legacy apiKey/endpoint fields at the webSearch level remain supported.
  *
  * Unknown fields produce non-fatal warnings so future additions don't break
- * older deployments. Returns `undefined` when no webSearch block exists.
+ * older deployments. Returns `undefined` when no supported tool settings exist.
  * Preserve a present but empty block: legacy configs use it to opt into
  * search with credentials supplied by the environment.
  */
@@ -53,9 +53,13 @@ export function parseToolsConfig(
   const webSearch = parseWebSearch(rawTools.webSearch, diagnostics);
   const videoGeneration = parseVideoGenerationConfig(rawTools.videoGeneration, diagnostics);
   const imageGeneration = parseImageGenerationConfig(rawTools.imageGeneration, diagnostics);
+  const writeSnapshotPolicy = parseEnumField<NonNullable<PilotToolsConfig["writeSnapshotPolicy"]>>(
+    rawTools.writeSnapshotPolicy, ["off", "warn", "strict"], "tools.writeSnapshotPolicy",
+    "TOOLS_WRITE_SNAPSHOT_POLICY_INVALID", diagnostics,
+  );
 
   for (const key of Object.keys(rawTools)) {
-    if (key !== "webSearch" && key !== "imageGeneration" && key !== "videoGeneration") {
+    if (key !== "webSearch" && key !== "imageGeneration" && key !== "videoGeneration" && key !== "writeSnapshotPolicy") {
       diagnostics.push({
         code: "TOOLS_UNKNOWN_FIELD",
         severity: "warning",
@@ -66,8 +70,8 @@ export function parseToolsConfig(
     }
   }
 
-  if (!webSearch && !imageGeneration && !videoGeneration) return undefined;
-  return { ...(videoGeneration ? { videoGeneration } : {}), ...(webSearch ? { webSearch } : {}), ...(imageGeneration ? { imageGeneration } : {}) };
+  if (!webSearch && !imageGeneration && !videoGeneration && !writeSnapshotPolicy) return undefined;
+  return { ...(writeSnapshotPolicy ? { writeSnapshotPolicy } : {}), ...(videoGeneration ? { videoGeneration } : {}), ...(webSearch ? { webSearch } : {}), ...(imageGeneration ? { imageGeneration } : {}) };
 }
 
 function parseWebSearch(

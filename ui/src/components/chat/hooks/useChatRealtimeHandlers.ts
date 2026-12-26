@@ -380,6 +380,7 @@ interface UseChatRealtimeHandlersArgs {
   onReplaceTemporarySession?: (sessionId?: string | null) => void;
   onNavigateToSession?: (sessionId: string) => void;
   onWebSocketReconnect?: () => void;
+  onAbortFailed?: () => void;
   sessionStore: SessionStore;
 }
 
@@ -411,6 +412,7 @@ export function useChatRealtimeHandlers({
   onReplaceTemporarySession,
   onNavigateToSession,
   onWebSocketReconnect,
+  onAbortFailed,
   sessionStore,
 }: UseChatRealtimeHandlersArgs) {
   const { sendMessage, subscribe } = useWebSocket();
@@ -480,6 +482,12 @@ export function useChatRealtimeHandlers({
       const messageType = String(msg.type || '');
 
       switch (messageType) {
+        case 'abort-session-failed':
+          if (!incomingSessionId || incomingSessionId !== activeViewSessionId) return;
+          if (msg.runId && activeRunIdRef.current && msg.runId !== activeRunIdRef.current) return;
+          onAbortFailed?.();
+          return;
+
         case 'websocket-reconnected':
           thinkingBySessionRef.current.clear();
           for (const timer of sessionStatusRetryTimersRef.current.values()) {
@@ -1126,7 +1134,7 @@ export function useChatRealtimeHandlers({
         });
         setIsLoading(true);
         setCanAbortSession(true);
-        const waitingText = /^(ask_?user_?question)$/i.test(msg.toolName || '') ? 'Waiting for answer' : 'Waiting for approval';
+        const waitingText = (msg as { isElicitation?: boolean }).isElicitation && /^(ask_?user_?question)$/i.test(msg.toolName || '') ? 'Waiting for answer' : 'Waiting for approval';
         setClaudeStatus({ text: waitingText, tokens: 0, can_interrupt: true });
         setPilotDeckStatus({ text: waitingText, tokens: 0, can_interrupt: true });
         break;
@@ -1220,6 +1228,7 @@ export function useChatRealtimeHandlers({
     onReplaceTemporarySession,
     onNavigateToSession,
     onWebSocketReconnect,
+    onAbortFailed,
     selectedProject,
     sessionStore,
   ]);

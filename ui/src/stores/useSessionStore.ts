@@ -115,6 +115,7 @@ export interface NormalizedMessage {
    * `pilotdeck-bridge.js#tool_call_finished` and `chatPermissions.ts`.
    */
   errorCode?: string;
+  autoApproved?: boolean;
   resultPath?: string;
   text?: string;
   tokens?: number;
@@ -1427,15 +1428,18 @@ function findLatestToolResultIndex(messages: NormalizedMessage[], toolId: string
 
 /** Carry UI identity through the server's confirmation of a displayed stream. */
 export function inheritMessageRenderKeys(previous: NormalizedMessage[], next: NormalizedMessage[]): NormalizedMessage[] {
-  const candidates = previous.filter((message) => message.renderKey);
+  // Streaming updates normally retain every existing key. Exclude those
+  // before matching unkeyed history rows against pending confirmations.
+  if (!previous.length || !next.length) return next;
+  const used = new Set<string>();
+  for (const message of next) {
+    if (message.renderKey) used.add(message.renderKey);
+  }
+  const candidates = previous.filter((message) => message.renderKey && !used.has(message.renderKey));
   if (candidates.length === 0) return next;
-  const used = new Set(next.flatMap((message) => message.renderKey ? [message.renderKey] : []));
   let changed = false;
   const result = next.map((message) => {
-    if (message.renderKey) {
-      used.add(message.renderKey);
-      return message;
-    }
+    if (message.renderKey) return message;
     const match = candidates.find((candidate) => {
       if (!candidate.renderKey || used.has(candidate.renderKey)) return false;
       if (candidate.id === message.id) return true;

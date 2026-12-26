@@ -1,6 +1,16 @@
 const { readFileSync, existsSync } = require('node:fs');
 const { resolve, relative, isAbsolute, join } = require('node:path');
 const { execFileSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+
+// A system-wide VC++ installation on a build host can mask an incomplete app.
+function verifyWindowsPythonRuntime(root, arch) {
+  const expected = require('../../../scripts/python/runtime.json').targets[`win32-${arch}`].msvcp140Sha256;
+  const file = join(root, 'python', 'msvcp140.dll');
+  if (!existsSync(file) || createHash('sha256').update(readFileSync(file)).digest('hex') !== expected) {
+    throw new Error(`Missing or incorrect bundled msvcp140.dll for Windows ${arch}`);
+  }
+}
 
 /** Runs against the copied payload as well as the build tree. No network or host Python. */
 function verifyPythonRuntime(root, platform = process.platform, arch = process.arch) {
@@ -9,6 +19,7 @@ function verifyPythonRuntime(root, platform = process.platform, arch = process.a
       || !/^3\.12\.\d+$/.test(manifest.version) || !Array.isArray(manifest.modules) || !manifest.modules.length) {
     throw new Error('Invalid bundled Python manifest');
   }
+  if (platform === 'win32') verifyWindowsPythonRuntime(root, arch);
   const child = (name) => {
     if (typeof name !== 'string') throw new Error('Missing Python runtime executable');
     const path = resolve(root, name), rel = relative(resolve(root), path);
@@ -28,7 +39,7 @@ function verifyPythonRuntime(root, platform = process.platform, arch = process.a
   if (!uv.startsWith(`uv ${manifest.uvVersion} `) && uv.trim() !== `uv ${manifest.uvVersion}`) throw new Error('Bundled uv version mismatch');
   return manifest;
 }
-module.exports = { verifyPythonRuntime };
+module.exports = { verifyPythonRuntime, verifyWindowsPythonRuntime };
 if (require.main === module) {
   const result = verifyPythonRuntime(resolve(process.argv[2]));
   console.log(`Verified Python ${result.version} and ${Object.keys(result.packages).length} bundled libraries`);

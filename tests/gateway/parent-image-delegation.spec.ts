@@ -46,7 +46,6 @@ agent: { model: test/model, maxContextTokens: 65536, maxOutputTokens: 8192 }
 extension:
   builtinPluginsEnabled: { windows-skills: false, browser-use: false, funasr: false }
 memory: { enabled: false }
-telemetry: { enabled: false }
 tools:
   imageGeneration: { enabled: true, apiKey: image-key, model: image-model, baseUrl: "http://127.0.0.1:${port}/v1" }
 model:

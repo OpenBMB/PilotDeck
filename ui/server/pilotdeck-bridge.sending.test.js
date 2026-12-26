@@ -9,18 +9,39 @@ const mock = await vi.hoisted(async () => {
     return { gateway: null, home, previousHome };
 });
 vi.mock('./services/gatewayConnectionCache.js', () => ({ createGatewayConnectionCache: () => ({ get: async () => mock.gateway, invalidate: () => {} }) }));
-import { enqueueInputViaGateway, gatewayEventToFrames, getInputQueueStateViaGateway, serializeQueuedInputForStorage, runChatViaGateway, createAlwaysOnTurnEventForwarder, grantSessionPermissionViaGateway, steerQueuedInputViaGateway } from './pilotdeck-bridge.js';
+import { abortViaGateway, enqueueInputViaGateway, gatewayEventToFrames, getInputQueueStateViaGateway, serializeQueuedInputForStorage, runChatViaGateway, createAlwaysOnTurnEventForwarder, grantSessionPermissionViaGateway, steerQueuedInputViaGateway } from './pilotdeck-bridge.js';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import express from 'express';
 import { randomUUID } from 'node:crypto';
-import { createRequestContextMiddleware, withAuthenticatedRequest } from './middleware/requestContext.js';
-import { anonymousRequestId, withRequestContext } from '../../src/network/requestContext.js';
-import { requestLimiters } from './middleware/rateLimits.js';
 import { backgroundChatWriter, createSessionActivityRegistry } from './session-activity.js';
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r; }); return { promise, resolve }; };
 const item = id => ({ id, runId: id, command: 'fixture', displayText: id, options: { projectPath: '/tmp/sending-project' } });
+
+it('does not acknowledge a stop deadline as a successful completion', async () => {
+    const abortTurn = vi.fn().mockRejectedValueOnce(Object.assign(new Error('Still stopping'), { code: 'STOP_PENDING' }));
+    mock.gateway = { abortTurn };
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+        expect(await abortViaGateway('web:s_stop', 'target')).toEqual({ status: 'pending', runId: 'target' });
+        abortTurn.mockRejectedValueOnce(new Error('Gateway disconnected'));
+        expect(await abortViaGateway('web:s_stop', 'target')).toEqual({ status: 'failed', runId: 'target' });
+        expect(abortTurn).toHaveBeenCalledWith({ sessionKey: 'web:s_stop', runId: 'target' });
+    } finally { warn.mockRestore(); }
+});
+
+it('does not submit a stopped turn when preflight finishes later', async () => {
+    const ready = deferred(), sid = 'web:s_preflight';
+    mock.gateway = { abortTurn: vi.fn(), submitTurn: vi.fn() };
+    const writer = { send() {} };
+    const submission = runChatViaGateway('send', { sessionId: sid, projectPath: '/tmp/fixture', runId: 'early' },
+        writer, 'pilotdeck', { getGateway: () => ready.promise });
+    const result = await abortViaGateway(sid, 'early', writer);
+    ready.resolve(mock.gateway);
+    await submission;
+    expect(result.status).toBe('completed');
+    expect(mock.gateway.submitTurn).not.toHaveBeenCalled();
+});
 
 it('preserves the Gateway grant acknowledgement for a scheduled task conversation', async () => {
     const entry = 'bash:printf:*';
@@ -34,49 +55,7 @@ it('preserves the Gateway grant acknowledgement for a scheduled task conversatio
     expect(await grantSessionPermissionViaGateway('cron:fixture', entry)).toEqual({ granted: false });
 });
 
-it('serializes authenticated HTTP attribution before crossing the gateway boundary', async () => {
-    const calls = [];
-    const gateway = {
-        async *submitTurn(input) {
-            // JSON serialization models the separate gateway process: only explicit
-            // wire fields survive, regardless of the caller's AsyncLocalStorage.
-            calls.push(JSON.parse(JSON.stringify(input)));
-            yield { type: 'input_accepted', runId: input.runId };
-            yield { type: 'turn_completed', runId: input.runId, finishReason: 'completed', usage: {} };
-        },
-    };
-    const app = express();
-    app.use(requestLimiters.ingress);
-    app.use(express.json());
-    app.use(createRequestContextMiddleware());
-    app.use((req, res, next) => {
-        req.user = { id: req.headers['test-auth-user'] };
-        return withAuthenticatedRequest(req, res, next);
-    });
-    app.post('/generate', async (req, res) => {
-        await runChatViaGateway('Generate a commit message', { projectPath: '/tmp/http-project', runId: req.body.runId },
-            { send() {} }, 'pilotdeck', { getGateway: async () => { await new Promise(r => setTimeout(r, 5)); return gateway; } });
-        res.end();
-    });
-    const server = await new Promise(resolve => { const server = app.listen(0, '127.0.0.1', () => resolve(server)); });
-    const requests = ['alice', 'bob'].map(user => ({ user, runId: randomUUID(), requestId: randomUUID(), deviceId: randomUUID() }));
-    try {
-        await Promise.all(requests.map(async request => {
-            const response = await fetch(`http://127.0.0.1:${server.address().port}/generate`, { method: 'POST', headers: {
-                'content-type': 'application/json', 'test-auth-user': request.user,
-                'x-pilotdeck-user-id': 'f'.repeat(32), 'x-pilotdeck-request-id': request.requestId,
-                'x-pilotdeck-device-id': request.deviceId, 'x-pilotdeck-version': '2026.10.29',
-            }, body: JSON.stringify({ runId: request.runId, requestContext: { userId: 'attacker' } }) });
-            expect(response.status).toBe(200);
-        }));
-        for (const request of requests) expect(calls.find(call => call.runId === request.runId)?.requestContext).toEqual({
-            userId: anonymousRequestId('user', request.user), deviceId: request.deviceId,
-            clientVersion: '2026.10.29', parentRequestId: request.requestId,
-        });
-    } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
-});
-
-it('preserves per-message attribution through delayed queue dispatch', async () => {
+it('drops legacy attribution during delayed queue dispatch', async () => {
     const calls = [];
     mock.gateway = {
         getActiveTurnSnapshot: async () => ({ active: false, events: [] }),
@@ -89,9 +68,8 @@ it('preserves per-message attribution through delayed queue dispatch', async () 
     const requestContext = { userId: 'a'.repeat(32), deviceId: 'device-a', parentRequestId: 'request-a' };
     const queued = item('context');
     queued.options.requestContext = requestContext;
-    await withRequestContext({ userId: 'b'.repeat(32), parentRequestId: 'unrelated-request', clientVersion: 'unrelated-version' },
-        () => enqueueInputViaGateway('web:context-queue', queued, { send() {} }));
-    await vi.waitFor(() => expect(calls).toEqual([requestContext]));
+    await enqueueInputViaGateway('web:context-queue', queued, { send() {} });
+    await vi.waitFor(() => expect(calls).toEqual([undefined]));
 });
 afterAll(async () => {
     if (mock.previousHome === undefined) delete process.env.PILOT_HOME;
@@ -117,6 +95,10 @@ it('shows idle input as sending, preserves concurrent input order, and removes e
     expect((await getInputQueueStateViaGateway(sid)).items[0].status).toBe('dispatching');
     const second = await enqueueInputViaGateway(sid, item('second'), writer);
     expect(second.state.items[1].status).toBe('queued');
+    mock.gateway.abortTurn = vi.fn();
+    expect((await abortViaGateway(sid, 'previous', writer)).status).toBe('stale');
+    expect(mock.gateway.abortTurn).not.toHaveBeenCalled();
+    expect((await getInputQueueStateViaGateway(sid)).paused).toBe(false);
     acceptance.resolve();
     await vi.waitFor(async () => expect((await getInputQueueStateViaGateway(sid)).items.map(x => x.id)).toEqual(['second']));
     expect(calls).toEqual(['first']);

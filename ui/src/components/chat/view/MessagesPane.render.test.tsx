@@ -2,12 +2,12 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { I18nextProvider } from 'react-i18next';
-import { createTestI18n } from '../../../i18n/testInstance';
+import { renderReview } from '../../chat-review/reviewTestUtils';
 import { FindShortcutProvider } from '../../../contexts/FindShortcutContext';
 import type { ChatMessage, ChatRunMode, PendingPermissionRequest, SessionRuntimeState } from '../types/types';
 import type { QueuedInputSummary } from '../types/queuedInput';
 import { normalizedToChatMessages } from '../hooks/useChatMessages';
+import * as toolSummary from '../tools/toolCallSummary';
 import * as api from '../../../utils/api';
 import { attachmentDisplayMetadata, rememberUploadedPreview } from '../utils/uploadedAttachmentPreview';
 import { ChatReviewProvider } from '../../chat-review/ChatReviewContext';
@@ -50,6 +50,12 @@ afterEach(() => {
 });
 
 describe('getContextStatus', () => {
+  it('flags overflow even when the percentage rounds to 100', () => {
+    const budget = { total: 262_144, effectiveTotal: 229_376 };
+    expect(getContextStatus({ ...budget, used: 229_376 }).percentLabel).toBe('100%');
+    expect(getContextStatus({ ...budget, used: 229_600 }).percentLabel).toBe('100%+');
+  });
+
   it('keeps the visible count and percentage on the same display-token basis', () => {
     const status = getContextStatus({
       displayUsed: 11_928,
@@ -79,7 +85,7 @@ describe('getContextStatus', () => {
     expect(status.percentLabel).toBe('100%+');
   });
 
-  it('shows the full context window while calculating percent against the effective budget', () => {
+  it('uses the effective budget for both the denominator and percent and retains the full window', () => {
     const status = getContextStatus({
       used: 38_161,
       total: 131_072,
@@ -88,8 +94,9 @@ describe('getContextStatus', () => {
       state: 'ok',
     });
 
-    expect(status.displayTotal).toBe(131_072);
-    expect(status.totalLabel).toBe('131k');
+    expect(status.total).toBe(131_072);
+    expect(status.displayTotal).toBe(98_304);
+    expect(status.totalLabel).toBe('98.3k');
     expect(status.percentLabel).toBe('39%');
     expect(status.tone).toBe('normal');
   });
@@ -120,6 +127,7 @@ function makeMessage(index: number): ChatMessage {
 
 function createPaneElement({
   messages,
+  createDiff = () => [],
   activityMessages = [],
   sendingInputs = [],
   isAssistantWorking = false,
@@ -137,6 +145,7 @@ function createPaneElement({
   selectedProject = null,
 }: {
   selectedProject?: React.ComponentProps<typeof MessagesPane>['selectedProject'];
+  createDiff?: React.ComponentProps<typeof MessagesPane>['createDiff'];
   messages: ChatMessage[];
   activityMessages?: ChatMessage[];
   sendingInputs?: QueuedInputSummary[];
@@ -176,7 +185,7 @@ function createPaneElement({
         selectedProject={selectedProject}
         selectedSession={sessionStore ? { id: 'session' } : null}
         sessionStore={sessionStore}
-        createDiff={() => []}
+        createDiff={createDiff}
         setInput={() => {}}
         isAssistantWorking={isAssistantWorking}
         pendingPermissionRequests={pendingPermissionRequests}
@@ -2185,8 +2194,7 @@ it('places checkpoint-only changes at the tail and preserves incomplete-turn rev
   const element = (running: boolean) => <ChatReviewProvider project={{ name: 'workspace', displayName: 'Workspace', fullPath: '/workspace' }}
     session={{ id: 'files-session' }} onOpen={() => {}}>{createPaneElement({ messages, isAssistantWorking: running })}</ChatReviewProvider>;
   try {
-    const i18n = await createTestI18n('zh-CN');
-    const view = render(element(true), { wrapper: ({ children }) => <I18nextProvider i18n={i18n}>{children}</I18nextProvider> });
+    const view = renderReview(element(true));
     await waitFor(() => expect(fetch).toHaveBeenCalled());
     expect(screen.queryByTestId('turn-changes-card')).toBeNull();
     view.rerender(element(false));
@@ -2228,6 +2236,41 @@ it.each(['generate_image', 'edit_image'])('does not restart historical unfinishe
   ];
   const view = renderPane({ messages, isAssistantWorking: true });
   expect(view.container.querySelector('.generated-image-surface')).toBeNull();
+});
+
+it('keeps folded tool rows mounted without recomputing their labels for unrelated text', () => {
+  const summary = vi.spyOn(toolSummary, 'toolCallSummary');
+  try {
+    const createDiff = () => [];
+    const user = makeMessage(0);
+    const tools: ChatMessage[] = Array.from({ length: 24 }, (_, index) => ({
+      id: `read-${index}`, toolId: `read-${index}`, timestamp: user.timestamp, type: 'assistant',
+      isToolUse: true, toolName: 'Read', toolInput: { file_path: `file-${index}.ts` },
+      toolResult: { content: 'Original output', isError: false },
+    }));
+    const pane = (rows: ChatMessage[]) => createPaneElement({ messages: [user, ...rows], createDiff, isAssistantWorking: true });
+    // Mount part of the second batch before it folds. Its preceding batch is
+    // itself a synthetic row whose object is rebuilt on every stream update.
+    const view = render(pane(tools.slice(0, 14)));
+    const row = view.container.querySelector('[data-tool-id="read-12"]')!;
+    expect(row).toBeTruthy();
+    const reply = { ...makeMessage(1), isStreaming: true };
+    view.rerender(pane([...tools, reply]));
+    expect(row.closest('[inert]')).toBeTruthy();
+    summary.mockClear();
+    view.rerender(pane([...tools, { ...reply, content: 'More text' }]));
+    expect(view.container.querySelector('[data-tool-id="read-12"]')).toBe(row);
+    expect(summary.mock.calls.some(([message]) => message.toolId === 'read-12')).toBe(false);
+
+    const revised = tools.map(tool => tool.toolId === 'read-12'
+      ? { ...tool, toolResult: { content: 'Updated output', isError: false } } : tool);
+    view.rerender(pane([...revised, reply]));
+    fireEvent.click(processToggle(1));
+    fireEvent.click(row.querySelector('button')!);
+    expect(row.textContent).toContain('Updated output');
+  } finally {
+    summary.mockRestore();
+  }
 });
 
 it('shows a model-call spinner between completed tools and the next model output', () => {

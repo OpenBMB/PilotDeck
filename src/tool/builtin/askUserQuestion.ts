@@ -329,6 +329,7 @@ export function createAskUserQuestionTool(): PilotDeckToolDefinition<
         );
       }
 
+      context.reviewHistory?.confirm("user_answer", JSON.stringify(answer.answers));
       const data: AskUserQuestionOutput = {
         questions: input.questions,
         answers: answer.answers,

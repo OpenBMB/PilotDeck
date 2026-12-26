@@ -16,8 +16,9 @@ Run from the repository root unless noted.
 | Model protocol/streaming | `node --import tsx --test "tests/model/**/*.spec.ts"` |
 | Persistent terminal / permissions / session ownership | `node --import tsx --test tests/runtime/persistent-terminal.spec.ts tests/tool/builtin/terminal.spec.ts tests/gateway/persistent-terminal.spec.ts` |
 | Built native terminal and checkpoint suite (three-platform CI) | `pnpm run test:terminal` (build Core first) |
+| Bundled Python | `pnpm run test:python` or select `test:python:contracts`, `test:python:runtime`, or `test:python:native` |
 | Desktop helpers | `pnpm --filter pilotdeck-desktop test` |
-| Complete built backend suite | `pnpm test` |
+| Complete built backend suite | `pnpm test` or `pnpm run test:backend` after a fresh `pnpm run build` or `pnpm run build:web` |
 | UI type check / build | `pnpm --dir ui typecheck` / `pnpm --dir ui build` |
 | Desktop TypeScript | `pnpm --filter pilotdeck-desktop compile` |
 
@@ -25,7 +26,9 @@ Changed/related selection follows import edges, not every dynamically read templ
 
 Terminal tests require Node 22 with the installed `node-pty` native module. For an explicitly authorized SSH host, run `PILOTDECK_TEST_SSH_HOST=user@example.com node --import tsx --test tests/runtime/terminal-ssh.spec.ts`. This opt-in test uses the caller's SSH authentication, verifies remote shell PID/environment/directory persistence and delayed output, then exits and rejects further input. It changes only that shell's environment, working directory and terminal echo setting, creates no remote files, and skips without the environment variable. Keep host-specific output in ignored artifacts. Windows/Linux native PTY behavior must also be checked on their corresponding runners.
 
-Run chat browser regressions with `pnpm --dir ui exec playwright test -c e2e/streaming-scroll.config.mjs`. With desktop Electron installed, set `PILOTDECK_SCROLL_ELECTRON=1` and select `streaming-scroll.spec.mjs chat-media-scroll.spec.mjs chat-navigation.spec.mjs` to repeat scroll gestures, keyboard navigation, live generation/disclosure interactions and media reflow in isolated native renderer profiles. These fixtures start no application services or model providers.
+Run chat, editor tab, model selection and settings browser regressions with `pnpm --dir ui exec playwright test -c e2e/streaming-scroll.config.mjs`. With desktop Electron installed, set `PILOTDECK_SCROLL_ELECTRON=1` and select `streaming-scroll.spec.mjs chat-media-scroll.spec.mjs chat-navigation.spec.mjs` to repeat scroll gestures, keyboard navigation, live generation/disclosure interactions and media reflow in isolated native renderer profiles. These fixtures start no application services or model providers.
+
+For a single editor or model suite, append `editor-tabs.spec.mjs` or `model-selection.spec.mjs` to the streaming command. The other browser configurations cover Chinese subprocess output (`e2e/bash-encoding.config.mjs`), production editor loading (`e2e/editor-loading.config.mjs`) and diagrams (`e2e/mermaid.config.mjs`). Use the same Playwright command with the corresponding `-c` value. Standalone `*.smoke.mjs` scripts under `ui/e2e/` may need a running app or a native renderer. Check their fixture and environment requirements before running them.
 
 For VM renderer tests, `PILOTDECK_SCROLL_ELECTRON_PATH` selects a guest-native Electron executable and `PILOTDECK_SCROLL_BASE_URL` selects an already-running synthetic fixture server instead of starting Vite in the guest. Serve it on a host-only interface. Linux requires a display or `xvfb-run`; media cases also require a Playwright Chromium installation. The scroll suite includes delayed native input under a busy renderer, so timer-based gesture expiry cannot silently restore an obsolete reading position.
 
@@ -40,10 +43,34 @@ job-level conditions retain existing check names for unrelated changes.
 | --- | --- |
 | Chat/UI components and styles | Full Web/client suite and browser acceptance; no unrelated checkpoint matrix, desktop helpers or Docker rebuild |
 | Backend, workspace or checkpoint paths | Web regression and the existing three-platform checkpoint suite; Docker for runtime/image inputs |
-| Desktop, installer or release inputs | Desktop helper checks and the complete relevant native packaging matrix |
+| Remote workspace, tool, permission or checkpoint implementation | Linux x64 and ARM64 Worker integration, through shared desktop assets when packaging is already selected |
+| Shared desktop, runtime, or release inputs | Desktop helper checks and all eight native package targets |
+| Platform-specific installer, signature or build files | Desktop checks and both architectures for every affected OS, including both Linux formats |
+| Selected helper tests and diagnostic scripts | Desktop checks without native packaging. Web and Docker selection is independent. |
 | Dependency locks, shared package inputs or routing policy | All affected execution boundaries |
 | Maintained documentation | Routing checks; runtime skills/resources Markdown still selects builds |
 | OBS scripts/workflows | Credential-free OBS tests; no live OBS access from PRs |
+
+Changes to the Python runtime manager, native Python test or its workload
+fixtures select all native packages. Changes to the simulated runtime test
+alone use the three checkpoint hosts without building installers. If a package
+job already covers a host, that host skips the extra runtime step.
+
+The classifier combines targets across all changed files. For example, changes
+to NSIS and macOS entitlements select both Windows and macOS. Unknown desktop
+inputs keep the full matrix. Changes to the classifier itself exercise every
+boundary. Run `node --test apps/desktop/scripts/{classify-ci-changes,desktop-smoke-workflow,workflow-boundaries}.test.mjs`
+to verify selection and workflow dependencies.
+
+When Web Regression runs, its full Ubuntu Vitest suite covers the focused
+checkpoint files. Desktop runs those files on Ubuntu for standalone checks.
+The macOS checkpoint job leaves overlapping Computer Use service tests to
+macOS packaging when selected. Windows retains the two full Vitest shards.
+Native Computer Use lifecycle tests run in Desktop Checks on Ubuntu and
+in the selected macOS and Windows packages, with checkpoint jobs covering
+any missing hosts. The macOS checkpoint job also tests node-pty helper
+permissions. The first Windows shard covers native shell quoting, subprocess
+output decoding and background tasks. Desktop Checks verifies the application icons.
 
 The Web browser job installs the pinned Playwright Chromium and headless shell
 on the hosted Ubuntu 24.04 image. The standalone PWA test needs the full browser.
@@ -54,7 +81,9 @@ still run full Web/browser and Docker checks; manual Desktop runs and formal
 releases retain all native targets. Production signing and publication gates
 are independent of PR selection and remain mandatory.
 
-Web Regression also exercises tool input/registry/scheduling contracts, prompt
+Web Regression runs `pnpm run test:backend` after building, discovering both
+`dist/tests/**/*.spec.js` and `dist/tests/**/*.test.js`. This includes Python
+contracts, scheduled tasks, tool input/registry/scheduling contracts, prompt
 capability and cache stability, live plugin preferences, and scoped runtime reload.
 These use synthetic tools/providers and isolated profiles; no real provider calls
 are required. UI tests cover lossless event delivery, render isolation and shared
@@ -123,4 +152,4 @@ Chromium browser for its ordinary file-input fallback. Set
 
 Record commands, outcomes and limits in the PR/CI artifacts. Put temporary screenshots, logs, request dumps and benchmark data in ignored artifacts/<topic>/ or outputs/<topic>/, never in a new tracked delivery report. The [session timeline](architecture/session-timeline.md) and [reasoning reference](reasoning-settings.md) are durable contracts, not test-run logs.
 
-Linux remote workspace tests and opt-in SSH validation are documented in [Remote workspaces](remote-workspaces.md#validation). `pnpm test:remote-worker` requires a native Worker build and never contacts a server by default.
+Linux remote workspace tests and opt-in SSH validation are documented in [Remote workspaces](remote-workspaces.md#validation). `pnpm test:remote-worker` fails if the local Worker binary is missing or not executable. The general backend suite skips these native cases when the binary is absent.

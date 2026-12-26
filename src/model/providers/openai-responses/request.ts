@@ -1,3 +1,4 @@
+import { toolLoadingPlan } from "../../protocol/toolLoading.js";
 import type {
   CanonicalContentBlock,
   CanonicalMessage,
@@ -22,7 +23,9 @@ export type OpenAIResponsesRequestBody = {
   stream?: boolean;
   service_tier?: "priority";
   metadata?: Record<string, unknown>;
-  tools?: OpenAIResponsesTool[];
+  tools?: (OpenAIResponsesTool | {
+    type: "tool_search"; execution: "client"; description?: string; parameters: Record<string, unknown>;
+  })[];
   tool_choice?: unknown;
   text?: {
     format: {
@@ -40,6 +43,9 @@ export type OpenAIResponsesRequestBody = {
 };
 
 type OpenAIResponsesInputItem =
+  | { type: "additional_tools"; role: "developer"; tools: OpenAIResponsesTool[] }
+  | { type: "tool_search_call"; call_id: string; execution: "client"; arguments: unknown }
+  | { type: "tool_search_output"; call_id: string; execution: "client"; tools: OpenAIResponsesTool[] }
   | {
       role: "user" | "assistant";
       content: Array<Record<string, unknown>>;
@@ -67,27 +73,33 @@ type OpenAIResponsesTool = {
 export function buildOpenAIResponsesRequest(
   request: CanonicalModelRequest,
   model: ModelDefinition,
-  _provider?: ProviderConfig,
+  provider?: ProviderConfig,
 ): OpenAIResponsesRequestBody {
-  const thinkingPlan = resolveThinkingPlan(request.thinking, _provider ?? { id: "openai", protocol: "openai-responses", url: "", apiKey: "", headers: {}, models: {} }, model);
+  const thinkingPlan = resolveThinkingPlan(request.thinking, provider ?? { id: "openai", protocol: "openai-responses", url: "", apiKey: "", headers: {}, models: {} }, model);
   throwIfUnsupportedThinkingPlan(thinkingPlan, request);
+  const plan = toolLoadingPlan(request, model, provider);
   const body: OpenAIResponsesRequestBody = {
     model: request.model,
-    input: request.messages.flatMap(toResponsesInputItems),
+    input: request.messages.flatMap((message, index) => {
+      const items = toResponsesInputItems(message, plan.mode === "tool_search" ? plan : undefined);
+      const additions = plan.afterMessage.get(index);
+      if (additions && plan.mode === "additional_tools") {
+        items.push({ type: "additional_tools", role: "developer", tools: additions.map(toResponsesTool) });
+      }
+      return items;
+    }),
     instructions: request.systemPrompt,
     max_output_tokens: request.maxOutputTokens ?? model.capabilities.maxOutputTokens,
-    tools: request.tools?.map(toResponsesTool),
+    tools: request.tools?.filter(tool => !plan.deferred(tool)).map(tool =>
+      plan.mode === "tool_search" && tool.isToolDirectory
+        ? { type: "tool_search", execution: "client", description: tool.description, parameters: normalizeOpenAISchema(tool.inputSchema) }
+        : toResponsesTool(tool)),
     tool_choice: toResponsesToolChoice(request.toolChoice),
     service_tier: request.speed !== undefined && model.capabilities.supportsSpeed === true
-      && hasSpeedMapping(_provider?.speedMapping, "openai_service_tier")
+      && hasSpeedMapping(provider?.speedMapping, "openai_service_tier")
       ? mapSpeedToOpenAIServiceTier(request.speed)
       : undefined,
     stream: request.stream,
-    metadata: request.metadata
-      ? Object.fromEntries(
-          Object.entries(request.metadata).map(([key, value]) => [key, String(value)]),
-        )
-      : undefined,
     store: false,
   };
 
@@ -112,7 +124,7 @@ export function buildOpenAIResponsesRequest(
   return body;
 }
 
-function toResponsesInputItems(message: CanonicalMessage): OpenAIResponsesInputItem[] {
+function toResponsesInputItems(message: CanonicalMessage, search?: ReturnType<typeof toolLoadingPlan>): OpenAIResponsesInputItem[] {
   const items: OpenAIResponsesInputItem[] = [];
   const normalContent: CanonicalContentBlock[] = [];
   const content = messageContent(message);
@@ -127,6 +139,18 @@ function toResponsesInputItems(message: CanonicalMessage): OpenAIResponsesInputI
   };
 
   for (const block of content) {
+    if (block.type === "tool_call" && search?.searches.has(block)) {
+      flushContent();
+      items.push({ type: "tool_search_call", call_id: block.id, execution: "client", arguments: block.input });
+      continue;
+    }
+    const loaded = search?.byResult.get(block);
+    if (loaded && (block.type === "tool_result" || block.type === "tool_result_reference")) {
+      flushContent();
+      items.push({ type: "tool_search_output", call_id: block.toolCallId, execution: "client",
+        tools: loaded.map(toResponsesTool) });
+      continue;
+    }
     if (block.type === "tool_call") {
       flushContent();
       items.push({

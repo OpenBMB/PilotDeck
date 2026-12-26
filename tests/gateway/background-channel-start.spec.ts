@@ -90,3 +90,36 @@ test("overlapping hot starts and a stop of one channel never run two instances a
   assert.equal(running, 0);
   assert.equal(server.channelState("telegram"), "stopped");
 });
+
+test("Feishu webhooks follow the active adapter across hot starts and stops", async (t) => {
+  const pilotHome = await mkdtemp(join(tmpdir(), "pilotdeck-feishu-webhook-"));
+  const previousPilotHome = process.env.PILOT_HOME;
+  process.env.PILOT_HOME = pilotHome;
+  t.after(async () => {
+    if (previousPilotHome === undefined) delete process.env.PILOT_HOME;
+    else process.env.PILOT_HOME = previousPilotHome;
+    await rm(pilotHome, { recursive: true, force: true });
+  });
+
+  const server = await startPilotDeckServer({ gateway: {} as Gateway, port: 0 });
+  const verify = (token: string) => fetch(`${server.url}/feishu/webhook`, {
+    method: "POST",
+    body: JSON.stringify({ type: "url_verification", challenge: "test-challenge", token }),
+  });
+  try {
+    assert.equal((await verify("first")).status, 503);
+    const { FeishuChannel } = await import("../../src/adapters/channel/feishu/FeishuChannel.js");
+    const channel = (verifyToken: string) => new FeishuChannel({
+      connectionMode: "webhook", verifyToken, send: async () => {},
+    });
+    await server.hotStartChannel(channel("first"));
+    assert.deepEqual(await (await verify("first")).json(), { challenge: "test-challenge" });
+    await server.hotStartChannel(channel("second"));
+    assert.equal((await verify("first")).status, 401);
+    assert.deepEqual(await (await verify("second")).json(), { challenge: "test-challenge" });
+    await server.stopChannel("feishu");
+    assert.equal((await verify("second")).status, 503);
+  } finally {
+    await server.close();
+  }
+});

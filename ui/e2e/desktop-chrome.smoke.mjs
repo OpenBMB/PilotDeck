@@ -419,6 +419,10 @@ try {
       await page.goto('http://127.0.0.1:5187/settings/general');
       await page.getByRole('combobox', { name: label, exact: true }).selectOption(value);
       await expect(page.locator('html')).toHaveAttribute('lang', value);
+      expect(await page.evaluate(() => window.pilotdeckDesktop.getAppearance())).toMatchObject({
+        language: value, themeMode: 'light',
+      });
+      expect(await app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)).toBe('light');
       await command('chat');
       await expect(page.locator('.app-shell')).toBeVisible();
     };

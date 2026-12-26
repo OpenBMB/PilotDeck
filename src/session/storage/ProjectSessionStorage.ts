@@ -1,6 +1,7 @@
 import { resolve } from "node:path";
 import { ensurePilotProjectGitIgnore, getPilotProjectChatDir } from "../../pilot/index.js";
 import { JsonlTranscriptWriter } from "../transcript/JsonlTranscriptWriter.js";
+import { SessionCacheAffinity } from "./SessionCacheAffinity.js";
 
 export type AgentProjectSessionStorageOptions = {
   projectRoot: string;
@@ -10,6 +11,7 @@ export type AgentProjectSessionStorageOptions = {
 };
 
 export type AgentProjectSessionStorage = {
+  cacheAffinity: SessionCacheAffinity;
   chatDir: string;
   transcriptPath: string;
   toolResultsDir: string;
@@ -69,6 +71,7 @@ export function createAgentProjectSessionStorage(
   const subagentTranscriptPath = (subagentId: string): string =>
     resolve(subagentsDir, `${sanitizeSessionIdForPath(subagentId)}.jsonl`);
   return {
+    cacheAffinity: new SessionCacheAffinity(transcriptPath),
     chatDir,
     transcriptPath,
     toolResultsDir,

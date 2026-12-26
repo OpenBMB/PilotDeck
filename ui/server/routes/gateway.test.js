@@ -1,6 +1,6 @@
 import express from 'express';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
@@ -18,6 +18,49 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+describe('gateway Weixin login', () => {
+  it('enables the existing adapter and delegates a single login to the gateway', async () => {
+    const requestedAt = '2026-07-23T05:00:00.000Z';
+    const prepare = vi.fn(async () => ({ requested: true, requestedAt }));
+    const previous = { enabled: false, extra: { dm_policy: 'open' } };
+    const { request, configPath } = await createGatewayApp({ adapters: { weixin: previous } }, prepare);
+    vi.stubGlobal('fetch', vi.fn());
+    expect(await request('/api/gateway/weixin/qr-begin', { method: 'POST' })).toEqual({ ok: true, requestedAt });
+    expect(parseYaml(readFileSync(configPath, 'utf8')).adapters.weixin).toEqual({ ...previous, enabled: true });
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('reports unsupported gateways without starting a login from the UI server', async () => {
+    const { request } = await createGatewayApp({});
+    vi.stubGlobal('fetch', vi.fn());
+    expect(await request('/api/gateway/weixin/qr-begin', { method: 'POST' }))
+      .toMatchObject({ ok: false, error: expect.any(String), requestedAt: expect.any(String) });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('only exposes a QR code while waiting and never starts login on GET', async () => {
+    const prepare = vi.fn();
+    const { request, pilotHome, configPath } = await createGatewayApp({}, prepare);
+    const before = readFileSync(configPath, 'utf8');
+    vi.stubGlobal('fetch', vi.fn());
+    mkdirSync(join(pilotHome, 'channels'), { recursive: true });
+    const runtime = { state: 'waiting_for_login', qrUrl: 'https://example.test/qr' };
+    const save = () => writeFileSync(join(pilotHome, 'channels', 'runtime-status.json'),
+      JSON.stringify({ channels: { weixin: runtime } }));
+    save();
+    expect(await request('/api/gateway/weixin/qr')).toEqual({ ok: true, qrUrl: runtime.qrUrl, runtime });
+    runtime.state = 'connected';
+    save();
+    const stale = await request('/api/gateway/weixin/qr');
+    expect(stale.ok).toBe(false);
+    expect(stale.qrUrl).toBeUndefined();
+    expect(readFileSync(configPath, 'utf8')).toBe(before);
+    expect(prepare).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
 });
 
 describe('gateway WeCom routes', () => {
@@ -268,7 +311,7 @@ describe('gateway WeCom routes', () => {
   });
 });
 
-async function createGatewayApp(initialConfig) {
+async function createGatewayApp(initialConfig, prepareWeixinLogin) {
   const pilotHome = mkdtempSync(join(tmpdir(), 'pilotdeck-wecom-gateway-'));
   tempDirs.push(pilotHome);
   const configPath = join(pilotHome, 'pilotdeck.yaml');
@@ -288,7 +331,7 @@ async function createGatewayApp(initialConfig) {
     reloadPilotDeckConfig: vi.fn(async () => undefined),
   }));
   vi.doMock('../pilotdeck-bridge.js', () => ({
-    getPilotDeckGateway: vi.fn(async () => ({ reloadConfig: vi.fn(async () => undefined) })),
+    getPilotDeckGateway: vi.fn(async () => ({ prepareWeixinLogin, reloadConfig: vi.fn(async () => undefined) })),
   }));
 
   const { default: gatewayRoutes } = await import('./gateway.js');
@@ -297,7 +340,7 @@ async function createGatewayApp(initialConfig) {
   app.use('/api/gateway', gatewayRoutes);
 
   return {
-    configPath,
+    configPath, pilotHome,
     request: (path, init) => requestJson(app, path, init),
   };
 }

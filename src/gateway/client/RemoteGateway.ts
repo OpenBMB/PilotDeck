@@ -258,6 +258,10 @@ export class RemoteGateway implements Gateway {
     return await this.client.request('python_runtime_status', input ?? {}) as import('../../runtime/pythonRuntime.js').PythonRuntimeStatus;
   }
 
+  async getPermissionCatalog(projectKey?: string) {
+    return await this.client.request("permission_catalog", { projectKey }) as import("../protocol/types.js").PermissionCatalog;
+  }
+
   async getGitRuntimeStatus(): Promise<import('../../runtime/gitRuntime.js').GitRuntimeStatus> {
     return await this.client.request('git_runtime_status', {}) as import('../../runtime/gitRuntime.js').GitRuntimeStatus;
   }

@@ -15,8 +15,13 @@ derive YML from `release.json`; old releases remain valid if their files and
 checksums agree. Every asset, including ZIP, YML, JSON and checksums, is mirrored.
 Missing YML aborts before credentials or upload; it is never silently omitted.
 The production entry reuses the tested AWS runner, virtual-host settings and seekable
-temporary-file readback. Operations remain serial, with a five-minute per-object
-limit and one shared min(50 minutes, credential expiry minus two minutes) budget.
+temporary-file readback. All operations run serially within the shorter of
+50 minutes and the remaining credential lifetime minus two minutes.
+Listing, backup and readback can run up to three CLI attempts on timeout or
+client/network failure. Each attempt has at most five minutes. The entire read
+operation, including five- and ten-second backoffs, has at most fifteen minutes.
+The runner never automatically repeats production writes. Each upload attempt
+has at most five minutes.
 Uploads copy missing assets individually and skip byte-verified objects regardless
 of local timestamps. After a timeout or transient upload failure, the job lists
 the version directory again and verifies newly visible objects before retrying

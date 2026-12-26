@@ -1,12 +1,12 @@
 import express from 'express';
 import { posix } from 'node:path';
 import { listConnections, saveConnection, readConnection, readRemoteProject, validateConnection, connectionTransportKey, connectionProjects, deleteConnection, ConnectionInUseError, withConnectionMutation, registerRemoteProject } from '../../../src/runtime/workspace/registry.js';
-import { connectionFor, disposeConnections, SshConnection, SshWorkspace } from '../../../src/runtime/workspace/SshWorkspace.js';
+import { connectionFor, disposeConnections, reconnectProject, SshConnection, SshWorkspace } from '../../../src/runtime/workspace/SshWorkspace.js';
 import { resolvePilotHome } from '../utils/pilotPaths.js';
 import { addProjectManually } from '../projects.js';
 import { PortForwards } from '../../../src/runtime/workspace/PortForwards.js';
 import { resolveRegisteredProject } from '../services/projectRegistration.js';
-import { observeRemoteProject } from '../services/remoteWorkspaceEvents.js';
+import { observeRemoteProject, restartRemoteWatches } from '../services/remoteWorkspaceEvents.js';
 
 const forwardManagers = new Map();
 function forwards() {
@@ -23,11 +23,16 @@ const resolvePath = (input, home) => {
   if (typeof input !== 'string' || /[\0\r\n]/.test(input)) throw new Error('Invalid remote path.');
   return !input || input === '~' ? home : input.startsWith('~/') ? posix.join(home, input.slice(2)) : posix.resolve(home, input);
 };
-async function filesystem(id) {
+async function withFilesystem(id, operation) {
   const connection = connectionFor(resolvePilotHome(process.env), id);
-  const hello = await connection.connect();
-  return { workspace: new SshWorkspace(connection, '/'), home: hello.home };
+  const release = connection.retain();
+  try {
+    const hello = await connection.connect();
+    return await operation(new SshWorkspace(connection, '/'), hello.home);
+  } finally { release(); }
 }
+const filesystemRoute = handler => route((req, res) =>
+  withFilesystem(req.params.id, (workspace, home) => handler(req, res, workspace, home)));
 router.get('/connections', route(async (_req, res) => res.json({ connections: await listConnections(resolvePilotHome(process.env)) })));
 router.post('/connections', route(async (req, res) => {
   if (req.body.id !== undefined) throw new Error('Use the connection edit endpoint to update an existing host.');
@@ -51,7 +56,7 @@ router.put('/connections/:id', route(async (req, res) => {
         }
       } finally { probe.dispose(); }
     }
-    return saveConnection(home, candidate);
+    return saveConnection(home, candidate, previous.sessionRevision);
   });
   connectionFor(home, id); // Retire idle old transports even if no new project operation follows.
   forwards().list(profile);
@@ -78,6 +83,34 @@ router.delete('/connections/:id/ports/:portId', route(async (req, res) => {
   readConnection(resolvePilotHome(process.env), req.params.id);
   forwards().remove(req.params.id, req.params.portId); res.json({ deleted: true });
 }));
+router.post('/projects/:project/:action(check|reconnect)', route(async (req, res) => {
+  const home = resolvePilotHome(process.env);
+  const root = await resolveRegisteredProject(req.params.project, home);
+  const project = readRemoteProject(root, home);
+  if (!project) throw new Error('This project is not on an SSH server.');
+  const { connectionId, rootPath } = project.location;
+  const started = performance.now();
+  if (req.params.action === 'reconnect') {
+    await reconnectProject(home, connectionId, rootPath);
+    restartRemoteWatches(home, connectionId);
+  } else {
+    const workspace = new SshWorkspace(connectionFor(home, connectionId), rootPath);
+    const info = await workspace.stat('.', AbortSignal.timeout(10_000));
+    if (info.type !== 'directory') throw new Error('Remote project is unavailable.');
+  }
+  res.json({ elapsedMs: Math.round(performance.now() - started) });
+}));
+
+router.get('/projects/:project/tasks', route(async (req, res) => {
+  const home = resolvePilotHome(process.env);
+  const root = await resolveRegisteredProject(req.params.project, home);
+  const project = readRemoteProject(root, home);
+  if (!project) throw new Error('This project is not on an SSH server.');
+  const workspace = new SshWorkspace(connectionFor(home, project.location.connectionId), project.location.rootPath);
+  const { tasks } = await workspace.call('process.tasks', { project: project.id });
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ tasks: tasks.sort((a, b) => b.startedAt - a.startedAt) });
+}));
 router.get('/projects/:project/events', async (req, res) => {
   let cleanup;
   try {
@@ -95,25 +128,26 @@ router.get('/projects/:project/events', async (req, res) => {
     else res.status(400).json({ error: String(error.message ?? error) });
   }
 });
-router.get('/connections/:id/browse', route(async (req, res) => {
-  const { workspace, home } = await filesystem(req.params.id);
+router.get('/connections/:id/browse', filesystemRoute(async (req, res, workspace, home) => {
   const path = (await workspace.call('fs.realpath', { path: resolvePath(req.query.path ?? '', home) })).path;
-  const entries = await workspace.list(path);
+  const offset = Number(req.query.offset ?? 0);
+  if (!Number.isSafeInteger(offset) || offset < 0) throw new Error('Invalid directory offset.');
+  const { entries, nextOffset } = await workspace.call('fs.list', { path, offset, limit: 500 });
   entries.sort((a, b) => Number(b.type === 'directory') - Number(a.type === 'directory') || a.name.localeCompare(b.name, undefined, { numeric: true }));
-  res.json({ path, entries: entries.map(e => ({ ...e, path: posix.join(path, e.name) })) });
+  res.json({ path, nextOffset, entries: entries.map(e => ({ ...e, path: posix.join(path, e.name) })) });
 }));
-router.post('/connections/:id/folders', route(async (req, res) => {
-  const { workspace, home } = await filesystem(req.params.id);
+router.post('/connections/:id/folders', filesystemRoute(async (req, res, workspace, home) => {
   const { name, parentPath } = req.body;
   if (typeof name !== 'string' || !name.trim() || name.length > 255 || /[/\\\0\r\n]/.test(name) || ['.', '..'].includes(name.trim())) throw new Error('Invalid folder name.');
   const parent = resolvePath(parentPath, home);
   if ((await workspace.stat(parent)).type !== 'directory') throw new Error('Choose a parent directory.');
   const path = posix.join(parent, name.trim());
-  await workspace.mkdir(path);
+  const { created } = await workspace.call('fs.mkdir', { path, exclusive: true });
+  if (created === false) return res.status(409).json({ error: 'Folder already exists' });
+  if (created !== true) throw new Error('Folder creation was not confirmed by the remote worker.');
   res.json({ path: (await workspace.call('fs.realpath', { path })).path });
 }));
-router.get('/connections/:id/preview', route(async (req, res) => {
-  const { workspace, home } = await filesystem(req.params.id);
+router.get('/connections/:id/preview', filesystemRoute(async (req, res, workspace, home) => {
   const path = resolvePath(req.query.path, home), info = await workspace.stat(path);
   const metadata = { name: posix.basename(path), path, size: info.size };
   if (info.type !== 'file' || info.size > 10 * 1024 * 1024) return res.json({ ...metadata, kind: 'unavailable' });
@@ -132,14 +166,15 @@ router.get('/connections/:id/preview', route(async (req, res) => {
 router.post('/projects', route(async (req, res) => {
   const home = resolvePilotHome(process.env), { connectionId, path: requested, name, createDirectory } = req.body;
   if (typeof requested !== 'string' || !requested.trim()) throw new Error('Choose a remote directory.');
-  const connection = connectionFor(home, connectionId), hello = await connection.connect();
-  const path = resolvePath(requested, hello.home);
-  const filesystem = new SshWorkspace(connection, '/');
-  if (createDirectory) await filesystem.mkdir(path);
-  if ((await filesystem.stat(path)).type !== 'directory') throw new Error('Choose a directory.');
-  const canonical = (await filesystem.call('fs.realpath', { path })).path;
+  const { canonical, profile } = await withFilesystem(connectionId, async (workspace, serverHome) => {
+    const path = resolvePath(requested, serverHome);
+    if (createDirectory) await workspace.mkdir(path);
+    if ((await workspace.stat(path)).type !== 'directory') throw new Error('Choose a directory.');
+    const { path: canonical } = await workspace.call('fs.realpath', { path });
+    return { canonical, profile: workspace.connection.profile };
+  });
   const { projectKey, project } = await registerRemoteProject(home, connectionId, canonical, name);
   const registered = await addProjectManually(projectKey);
-  res.json({ success: true, project: { ...registered, displayName: project.name, location: project.location, executionHost: connection.profile.name, remoteLabel: `${connection.profile.host}:${canonical}` } });
+  res.json({ success: true, project: { ...registered, displayName: project.name, location: project.location, executionHost: profile.name, remoteLabel: `${profile.host}:${canonical}` } });
 }));
 export default router;

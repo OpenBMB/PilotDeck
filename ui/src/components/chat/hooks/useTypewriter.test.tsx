@@ -25,6 +25,26 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 describe('stream text presentation', () => {
+  it('never reveals half of a supplementary Chinese character', () => {
+    const text = '\u{20000}'.repeat(20);
+    const view = renderHook(() => useTypewriter(text, true, 1));
+    for (let i = 0; i < 60; i++) {
+      advance(1000 / 60);
+      expect(view.result.current).not.toMatch(/[\uD800-\uDBFF]$/);
+    }
+    advance(1000);
+    expect(view.result.current).toBe(text);
+  });
+  it('holds a high surrogate until the next stream update completes it', () => {
+    const view = renderHook(({ text }) => useTypewriter(text, true), {
+      initialProps: { text: '\u4e2d\uD840' },
+    });
+    advance(1000);
+    expect(view.result.current).toBe('\u4e2d');
+    view.rerender({ text: '\u4e2d\u{20000}\u6587' });
+    advance(1000);
+    expect(view.result.current).toBe('\u4e2d\u{20000}\u6587');
+  });
   it.each([false, true])('restores a virtual reply immediately and animates only later output (streaming=%s)', streaming => {
     const previous = 'Already presented. '.repeat(80);
     const view = renderHook(({ text }) => useTypewriter(text, streaming, 6, { animateOnMount: true, restoreOnMount: true }), { initialProps: { text: previous } });

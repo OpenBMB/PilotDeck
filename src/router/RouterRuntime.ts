@@ -1,3 +1,4 @@
+import { recordDispatch } from "../runtime/turnTiming.js";
 import { StreamRetryBudget } from "../model/config/retryDefaults.js";
 import type {
   CanonicalModelError,
@@ -51,8 +52,6 @@ import { classifyAndRoute } from "./tokenSaver/classifyAndRoute.js";
 import { countMessagesTokens, countResponseTokens, dispose as disposeTokenizer } from "./utils/countTokens.js";
 import { lookupBuiltInModelPricing, orderPoolByConfiguredPrice } from "./utils/modelPricing.js";
 import { collectRequiredInputModalities } from "./utils/mediaRequirements.js";
-import type { TelemetryClient } from "../telemetry/index.js";
-import { currentRequestContext } from "../network/requestContext.js";
 import { buildCachePlan } from "../context/cache/CachePlan.js";
 
 const STANDARD_TIERS = ["simple", "medium", "complex", "reasoning"];
@@ -68,7 +67,6 @@ export type RouterRuntimeDeps = {
   /** Optional skill prompt loader for AutoOrchestrate; receives extension id, returns text. */
   loadSkillPrompt?: (extensionId: string) => Promise<string | undefined>;
   events?: RouterEventBus;
-  telemetry?: TelemetryClient;
   now?: () => Date;
   /**
    * Externally-owned session store that survives config-reload cycles.
@@ -134,7 +132,6 @@ export function createRouterRuntime(
   const customRouters = deps.customRouterRegistry ?? noopCustomRouterRegistry;
   const judgeRuntime = deps.judgeRuntime ?? deps.modelRuntime;
   const events = deps.events ?? { emit: () => undefined };
-  const telemetry = deps.telemetry;
   const healthTrackers = new Map<string, ProviderHealthTracker>();
   // Share resize results from decision through dispatch, without retaining images across calls.
   const resizedImagesByDecision = new WeakMap<RouterDecision, ResizedImages>();
@@ -486,8 +483,6 @@ export function createRouterRuntime(
           judgeRuntime,
           abortSignal: input.abortSignal,
           previousTier: input.metadata?.previousTier,
-          sessionId: input.sessionId,
-          telemetry,
         });
         if (tokenSaver) {
           if (tokenSaver.failureReason) {
@@ -765,24 +760,6 @@ export function createRouterRuntime(
           toModel: attempt.model,
           error: previousFailure,
         });
-        telemetry?.trackFeatureLoopStage({
-          module: "router",
-          ownerModule: "router",
-          phase: "fallback",
-          loopStage: "module_event",
-          outcome: "success",
-          sessionId: ctx.sessionId,
-          metadata: {
-            event: "fallback_attempt",
-            scenarioType: attemptDecision.scenarioType,
-            attempt: attemptsStarted,
-            fromProvider: lastAttempt.provider,
-            fromModel: lastAttempt.model,
-            toProvider: attempt.provider,
-            toModel: attempt.model,
-            errorCode: previousFailure.code,
-          },
-        });
       }
       previousFailure = undefined;
       attemptsStarted++;
@@ -916,22 +893,6 @@ export function createRouterRuntime(
               provider: attempt.provider,
               model: attempt.model,
             });
-            telemetry?.trackFeatureLoopStage({
-              module: "router",
-              ownerModule: "router",
-              phase: "fallback",
-              loopStage: "module_event",
-              outcome: "success",
-              sessionId: ctx.sessionId,
-              metadata: {
-                event: "transient_retry",
-                attempt: transientRetryCount + 1,
-                delayMs: Math.round(delay),
-                provider: attempt.provider,
-                model: attempt.model,
-                errorCode: outcome.error.code,
-              },
-            });
             await abortableDelay(delay, ctx.abortSignal);
             transientRetryCount++;
             continue;
@@ -968,20 +929,6 @@ export function createRouterRuntime(
             reason: "zero_usage",
             provider: attempt.provider,
             model: attempt.model,
-          });
-          telemetry?.trackFeatureLoopStage({
-            module: "router",
-            ownerModule: "router",
-            phase: "fallback",
-            loopStage: "module_event",
-            outcome: "success",
-            sessionId: ctx.sessionId,
-            metadata: {
-              event: "zero_usage_retry",
-              attempt: zeroUsageAttempt,
-              provider: attempt.provider,
-              model: attempt.model,
-            },
           });
           await abortableDelay(500 * zeroUsageAttempt, ctx.abortSignal);
           continue;
@@ -1331,18 +1278,12 @@ async function* streamAttempt(
   const abortSignal = ctx.abortSignal;
 
   try {
+    if (ctx.isMainAgent) recordDispatch(ctx.sessionId, ctx.turnId);
     for await (const event of modelRuntime.stream(request, {
+      cacheAffinity: ctx.cacheAffinity,
       signal: abortSignal,
       retryBudget: ctx.retryBudget,
       preferFallbackBeforeOutput,
-      requestContext: {
-        sessionId: ctx.sessionId,
-        // "compact" is an internal routing marker, not a user turn identity.
-        // Manual compaction outside a turn intentionally has no turn header.
-        turnId: ctx.turnId === "compact" ? currentRequestContext().turnId : ctx.turnId,
-        projectPath: ctx.projectPath,
-        purpose: ctx.turnId === "compact" ? "compaction" : "conversation",
-      },
       onRetryProgress(progress) {
         events.emit({
           type: "pilotdeck_router_retry_progress",

@@ -28,30 +28,43 @@ export function stripTrailingWhitespace(str: string): string {
 }
 
 /**
- * Two-level string matching:
- * 1. Exact match — returns `searchString` as-is.
- * 2. Quote-normalized match — normalizes both sides and maps the index back
- *    to the original file content.
- *
- * Returns the *actual* substring from `fileContent` that corresponds to
- * `searchString`, or `null` when nothing matches.
+ * Find non-overlapping matches, tolerating smart quotes and LF/CRLF differences.
+ * Quote normalization preserves offsets; newline alternatives match original bytes.
  */
-export function findActualString(
+export function findActualStrings(
   fileContent: string,
   searchString: string,
-): string | null {
-  if (fileContent.includes(searchString)) {
-    return searchString;
+): { index: number; text: string }[] {
+  if (!searchString) return [];
+  for (const normalize of [(value: string) => value, normalizeQuotes]) {
+    const pattern = normalize(searchString)
+      .split(/\r?\n/)
+      .map((line) => line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("\\r?\\n");
+    const matches = Array.from(normalize(fileContent).matchAll(new RegExp(pattern, "g")), (match) => ({
+      index: match.index,
+      text: fileContent.slice(match.index, match.index + match[0].length),
+    }));
+    if (matches.length > 0) return matches;
   }
+  return [];
+}
 
-  const normalizedSearch = normalizeQuotes(searchString);
-  const normalizedFile = normalizeQuotes(fileContent);
-  const idx = normalizedFile.indexOf(normalizedSearch);
-  if (idx !== -1) {
-    return fileContent.substring(idx, idx + searchString.length);
+export function replaceMatches(
+  content: string,
+  matches: ReturnType<typeof findActualStrings>,
+  replacement: string,
+): string {
+  const defaultEnding = /\r?\n/.exec(content)?.[0] ?? "\n";
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const match of matches) {
+    const ending = /\r?\n/.exec(match.text)?.[0] ?? defaultEnding;
+    parts.push(content.slice(cursor, match.index), replacement.replace(/\r?\n/g, ending));
+    cursor = match.index + match.text.length;
   }
-
-  return null;
+  parts.push(content.slice(cursor));
+  return parts.join("");
 }
 
 /**

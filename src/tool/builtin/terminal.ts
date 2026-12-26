@@ -55,13 +55,14 @@ export function createTerminalTool(runtime: PersistentTerminalRuntime): PilotDec
       const permission = classifyBashPermission(input.command);
       // Retain catastrophic-command rejection even for remembered allow rules.
       if (permission.type === "deny") throw new PilotDeckToolRuntimeError("permission_denied", "Dangerous terminal command denied.");
+      const env = !input.terminal_id && context.resolveCommandEnv ? await context.resolveCommandEnv() : context.env;
       let finish = !input.terminal_id && input.lifecycle === "finite"
         ? await context.fileHistory?.trackCommand?.({ background: true, signal: context.abortSignal }) : undefined;
       const onSettled = finish ? async () => { const release = finish; finish = undefined; await release?.(); } : undefined;
       let data: TerminalOutput;
       try {
         data = await runtime.execute(input, {
-          sessionId: context.sessionId, cwd: context.cwd, env: context.env, signal: context.abortSignal,
+          sessionId: context.sessionId, cwd: context.cwd, env, signal: context.abortSignal,
           onSettled,
           onOutput: chunk => context.progress?.({
             type: "tool_progress", sessionId: context.sessionId, turnId: context.turnId,

@@ -153,6 +153,8 @@ export type CanonicalMessageMetadata = {
   transientId?: string;
   /** Originating tool call for projected supplemental result messages. */
   toolCallId?: string;
+  /** Final directory selections after name repair and input hooks, scoped to this result batch. */
+  toolSelections?: { toolCallId: string; names: string[] }[];
   /** Message replaces compacted history and is omitted from the visible transcript. */
   compactReplacement?: boolean;
   /** Compaction id of the effective replacement snapshot persisted in the transcript. */
@@ -180,6 +182,9 @@ export type CanonicalMessage = {
 };
 
 export type CanonicalToolSchema = {
+  /** Request-only discovery metadata. Provider adapters lower it to native items when supported. */
+  isToolDirectory?: boolean;
+  loadedBy?: string;
   name: string;
   description?: string;
   inputSchema: Record<string, unknown>;
@@ -342,14 +347,13 @@ export type ProviderRetryConfig = {
 export type SpeedMapping = "openai_service_tier" | "anthropic_speed";
 
 export type ProviderConfig = {
+  cacheAffinity?: import("../cache/CacheAffinity.js").CacheAffinityConfig;
   id: string;
   protocol: ModelProtocol;
   url: string;
   apiKey: string;
   timeoutMs?: number;
   headers: Record<string, string>;
-  /** Automatic attribution headers. Global PILOTDECK_REQUEST_HEADERS=off always wins. */
-  requestHeadersMode?: import("../../network/requestContext.js").RequestHeadersMode;
   /** Arbitrary fields merged into every request body (e.g. OpenRouter provider preferences). */
   extraBody?: Record<string, unknown>;
   /** Explicit native mapping for the normalized model speed preference. */

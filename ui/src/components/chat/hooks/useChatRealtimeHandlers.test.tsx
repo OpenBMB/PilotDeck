@@ -92,6 +92,26 @@ describe('useChatRealtimeHandlers terminal errors', () => {
     expect(sessionStore.setActiveSession).not.toHaveBeenCalled();
   });
 
+  it('only retries a failed stop for the displayed session and run', () => {
+    const onAbortFailed = vi.fn();
+    renderHook(() => useChatRealtimeHandlers({
+      provider, selectedProject: null, selectedSession: { id: 'web:visible' }, currentSessionId: 'web:visible',
+      setCurrentSessionId: noop, setIsLoading: noop, activeRunId: 'current', setActiveRunId: noop,
+      setSessionRuntimeState: noop, setCanAbortSession: noop, setIsAborting: noop,
+      setClaudeStatus: noop, setPilotDeckStatus: noop, setTokenBudget: noop,
+      setPendingPermissionRequests: noop, pendingViewSessionRef: { current: null },
+      sessionStore: createSessionStore(), onAbortFailed,
+    }));
+    const error = { type: 'abort-session-failed', sessionId: 'web:visible', runId: 'current' };
+    act(() => {
+      mocks.listener?.({ ...error, sessionId: 'web:other' });
+      mocks.listener?.({ ...error, runId: 'old' });
+    });
+    expect(onAbortFailed).not.toHaveBeenCalled();
+    act(() => mocks.listener?.(error));
+    expect(onAbortFailed).toHaveBeenCalledOnce();
+  });
+
   it('lets chat consume its sequenced status response when the retained task listener receives it first', () => {
     const chatInactive = vi.fn();
     const base = {

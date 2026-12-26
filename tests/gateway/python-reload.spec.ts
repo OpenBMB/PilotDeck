@@ -75,3 +75,103 @@ test('resuming a dirty session never disposes a running turn; the next owning tu
   assert.equal(await router.getOrCreate(context, 'new-turn'), next);
   assert.equal(disposed, 1);
 });
+
+test('retrying an unavailable Python installation keeps sessions until the environment changes', async t => {
+  const { createLocalGateway } = await import('../../src/cli/createLocalGateway.js');
+  const { PythonRuntimeManager } = await import('../../src/runtime/pythonRuntime.js');
+  const home = await mkdtemp(join(tmpdir(), 'pilotdeck-python-retry-'));
+  const configPath = join(home, 'pilotdeck.yaml');
+  await writeFile(configPath, 'agent: { model: test/model }\nmodel: { providers: { test: { protocol: openai, url: "https://example.test/v1", apiKey: fixture, models: { model: {} } } } }\n');
+  const env = { PILOT_HOME: home, PILOTDECK_CONFIG_PATH: configPath, PILOTDECK_PYTHON_ROOT: home };
+  let repaired = false;
+  t.mock.method(PythonRuntimeManager.prototype as unknown as { prepare(): Promise<unknown> }, 'prepare', async () => {
+    if (!repaired) throw new Error('fixture installation unavailable');
+    return { env, status: { enabled: true, state: 'ready', executable: process.execPath } };
+  });
+  const local = createLocalGateway({ pilotHome: home, projectRoot: home, env });
+  t.after(async () => { local.dispose(); await rm(home, { recursive: true, force: true }); });
+  const runtime = local.registry.resolve(home);
+  runtime.python = (await local.registry.refreshPython(true)).snapshot;
+  assert.equal(runtime.python.status.state, 'unavailable');
+  assert.equal((await local.registry.refreshPython(true, false)).snapshot.status.state, 'unavailable');
+  const afterBackoff = Date.now() + 60_000;
+  t.mock.method(Date, 'now', () => afterBackoff);
+  assert.equal((await local.registry.refreshPython(true, false)).snapshot.status.state, 'initializing');
+  assert.equal(local.registry.resolve(home) === runtime, true, 'retry alone must not evict a project');
+  await local.registry.refreshPython(true);
+  repaired = true;
+  assert.equal((await local.registry.refreshPython(true)).changed, true);
+  assert.notEqual(local.registry.resolve(home), runtime);
+});
+
+test('cold Python verification never holds a chat turn and a command joins the same verification', { timeout: 20000 }, async t => {
+  const { PythonRuntimeManager } = await import('../../src/runtime/pythonRuntime.js');
+  const { NodeShellCommandRunner } = await import('../../src/tool/builtin/bash/commandRunner.js');
+  const { createLocalGateway } = await import('../../src/cli/createLocalGateway.js');
+  const { createModelRuntime } = await import('../../src/model/index.js');
+  const home = await mkdtemp(join(tmpdir(), 'pilotdeck-python-cold-'));
+  const configPath = join(home, 'pilotdeck.yaml');
+  await writeFile(configPath, `schemaVersion: 1
+agent: { model: test/model }
+model:
+  providers:
+    test:
+      protocol: openai
+      url: https://example.test/v1
+      apiKey: fixture
+      models: { model: {} }
+extension:
+  builtinPluginsEnabled: { windows-skills: false, browser-use: false, funasr: false }
+`);
+  const env = { PATH: process.env.PATH, PILOT_HOME: home, PILOTDECK_CONFIG_PATH: configPath, PILOTDECK_PYTHON_ROOT: home };
+  let release!: () => void, launched!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  const waiting = new Promise<void>(resolve => { launched = resolve; });
+  const verify = t.mock.method(PythonRuntimeManager.prototype as unknown as { prepare(): Promise<unknown> }, 'prepare', async () => {
+    await ready;
+    return { env: { ...env, UV_PYTHON: process.execPath }, status: { enabled: true, state: 'ready', version: '3.12.16', executable: process.execPath } };
+  });
+  const run = t.mock.method(NodeShellCommandRunner.prototype, 'run', async () => ({
+    stdout: 'verified', stderr: '', exitCode: 0, durationMs: 1, timedOut: false,
+  }));
+  const prompts: string[] = [];
+  const local = createLocalGateway({ pilotHome: home, projectRoot: home, builtinSkillsRoot: join(home, 'skills'),
+    permissionMode: 'bypassPermissions', env,
+    __testModelFactory(snapshot) {
+      return { ...createModelRuntime(snapshot.config.model),
+        async *stream(request): AsyncIterable<import('../../src/model/index.js').CanonicalModelEvent> {
+          prompts.push(request.systemPrompt!);
+          yield { type: 'message_start', role: 'assistant' };
+          if (prompts.length === 2) {
+            const call = { id: 'command', name: 'bash', input: { command: 'pwd' } };
+            yield { type: 'tool_call_start', id: call.id, name: call.name };
+            yield { type: 'tool_call_end', toolCall: call };
+            yield { type: 'message_end', finishReason: 'tool_call' };
+            launched();
+          } else {
+            yield { type: 'text_delta', text: 'Done' };
+            yield { type: 'message_end', finishReason: 'stop' };
+          }
+        },
+        async complete() { return { role: 'assistant' as const, content: [{ type: 'text' as const, text: '{"title":"Test"}' }], finishReason: 'stop' as const }; },
+      };
+    },
+  });
+  t.after(async () => { release(); local.dispose(); await rm(home, { recursive: true, force: true, maxRetries: 5 }); });
+  const submit = async (sessionKey: string) => {
+    const events = [];
+    for await (const event of local.gateway.submitTurn({ projectKey: home, sessionKey, channelKey: 'web', message: 'Hello' })) events.push(event);
+    assert.deepEqual(events.filter(event => event.type === 'error'), []);
+    assert.ok(events.some(event => event.type === 'turn_completed' && event.finishReason === 'completed'));
+  };
+  await submit('web:cold');
+  assert.match(prompts[0]!, /being verified/);
+  const command = submit('web:other');
+  await Promise.race([waiting, command]);
+  assert.equal(run.mock.callCount(), 0);
+  release();
+  await command;
+  assert.equal(verify.mock.callCount(), 1);
+  assert.equal(run.mock.calls[0]!.arguments[1]!.env?.UV_PYTHON, process.execPath);
+  assert.match(prompts.at(-1)!, /3\.12\.16 is ready/);
+});

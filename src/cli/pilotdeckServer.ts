@@ -1,9 +1,8 @@
-import type { ChannelAdapter, ChannelHandle } from "../adapters/index.js";
+import type { ChannelAdapter, ChannelHandle, QQChannel, WeixinChannel } from "../adapters/index.js";
+// Only the webhook needs a runtime class. The adapters barrel also loads the TUI and every channel.
+import { FeishuChannel } from "../adapters/channel/feishu/FeishuChannel.js";
 import type { CronResultDelivery } from "../cron/index.js";
-import { FeishuChannel } from "../adapters/index.js";
-import { WeixinChannel } from "../adapters/index.js";
-import { QQChannel } from "../adapters/index.js";
-import type { Gateway } from "../gateway/index.js";
+import type { Gateway, InProcessGateway } from "../gateway/index.js";
 import { startGatewayServer, type GatewayServer } from "../gateway/index.js";
 import { resolvePilotHome, type PilotConfig } from "../pilot/index.js";
 import {
@@ -43,6 +42,18 @@ export type PilotDeckServer = GatewayServer & {
   channelState(channelKey: string): string | undefined;
   deliverCronResult(delivery: CronResultDelivery): Promise<boolean>;
 };
+
+/** Register only after the server is ready to hot-start channels. */
+export function bindWeixinLogin(
+  gateway: Gateway & Partial<Pick<InProcessGateway, "setPrepareWeixinLogin">>,
+  hotStart: () => Promise<void>,
+): void {
+  gateway.setPrepareWeixinLogin?.(async () => {
+    const requestedAt = new Date().toISOString();
+    await hotStart();
+    return { requested: true, requestedAt };
+  });
+}
 
 export async function startPilotDeckServer(options: StartPilotDeckServerOptions): Promise<PilotDeckServer> {
   const consoleLogger = {

@@ -1,3 +1,5 @@
+import { forgetModelAffinity } from '../../shared/modelCacheAffinity.js';
+
 function isRecord(value) {
   return value && typeof value === 'object' && !Array.isArray(value);
 }
@@ -26,6 +28,7 @@ function parseModelRef(value) {
 
 function referenceKind(path) {
   if (path.startsWith('router.')) return 'router';
+  if (path.startsWith('approval.')) return 'approval';
   if (path.startsWith('memory.')) return 'memory';
   if (path.startsWith('agent.')) return 'agent';
   return 'model';
@@ -66,6 +69,12 @@ function collectReferenceSlots(config) {
   });
   add('agent.subagents.default', agent?.subagents?.default, 'inherit', {
     inherit: () => { agent.subagents.default = 'inherit'; },
+  });
+  const approval = config?.approval;
+  add('approval.model', approval?.model, 'replace', {
+    set: (next) => { approval.model = next; },
+    // Missing reviewer means manual confirmation until the user selects a replacement.
+    clear: () => { approval.model = ''; },
   });
   const memory = config?.memory;
   add('memory.model', memory?.model, 'inherit', {
@@ -206,7 +215,7 @@ export function planModelRemoval(config, { providerId = '', modelId = '' } = {},
     if (action === 'replace' && !chosen && options.length === 0) {
       // Nothing left to switch to. An empty agent model is allowed (onboarding
       // state); router slots that are not active can simply be dropped.
-      if (slot.path === 'agent.model') action = 'clear';
+      if (slot.path === 'agent.model' || slot.path === 'approval.model') action = 'clear';
       else if (!slotIsActive(slot)) action = 'remove';
     }
     slot.finalAction = action;
@@ -236,8 +245,11 @@ export function planModelRemoval(config, { providerId = '', modelId = '' } = {},
     else slot.remove();
   }
 
-  if (target.modelId) delete next.model.providers[target.providerId].models[target.modelId];
-  else delete next.model.providers[target.providerId];
+  if (target.modelId) {
+    const provider = next.model.providers[target.providerId];
+    delete provider.models[target.modelId];
+    if (provider.cacheAffinity) provider.cacheAffinity = forgetModelAffinity(provider.cacheAffinity, target.modelId);
+  } else delete next.model.providers[target.providerId];
 
   return { ...plan, blocked: null, config: next };
 }
@@ -259,11 +271,20 @@ function renameRef(value, providerRenames, modelRenames) {
 }
 
 export function rewriteModelReferences(config, { providerRenames = new Map(), modelRenames = new Map() } = {}) {
+  // The provider map already uses the destination ID, but the allowlist
+  // still contains bare source model IDs (which may themselves contain '/').
+  for (const [source, target] of modelRenames) {
+    const affinity = config?.model?.providers?.[target.providerId]?.cacheAffinity;
+    const oldId = parseModelRef(source)?.modelId;
+    if (!oldId || !Array.isArray(affinity?.models) || !affinity.models.includes(oldId)) continue;
+    affinity.models = [...new Set(affinity.models.map(id => id === oldId ? target.modelId : id))];
+  }
   const agent = config?.agent;
   if (agent) {
     agent.model = renameRef(agent.model, providerRenames, modelRenames);
     if (agent.subagents) agent.subagents.default = renameRef(agent.subagents.default, providerRenames, modelRenames);
   }
+  if (config?.approval) config.approval.model = renameRef(config.approval.model, providerRenames, modelRenames);
   if (config?.memory) config.memory.model = renameRef(config.memory.model, providerRenames, modelRenames);
 
   const router = config?.router;

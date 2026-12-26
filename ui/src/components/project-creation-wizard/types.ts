@@ -15,8 +15,9 @@ export type FolderPreview = { name: string; path: string; size: number; kind: 't
 export type FolderBrowserSource = {
   key: string;
   label: string;
-  browse(path: string): Promise<{ path: string; suggestions: FolderSuggestion[]; rootsPath?: string }>;
-  createFolder(path: string): Promise<string>;
+  browse(path: string, offset?: number): Promise<{ path: string; suggestions: FolderSuggestion[]; rootsPath?: string; nextOffset?: number }>;
+  /** Returns the created directory path, or null for a name conflict. */
+  createFolder(path: string): Promise<string | null>;
   preview(path: string): Promise<FolderPreview>;
 };
 

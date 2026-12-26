@@ -36,6 +36,7 @@ async function fixture(t: TestContext) {
   const dispose = bindRemoteTools(registry, workspace, projectKey);
   t.after(async () => { dispose(); connection.dispose(); await rm(home, { recursive: true, force: true }); });
   const context: PilotDeckToolRuntimeContext = {
+    writeSnapshotPolicy: 'strict',
     sessionId: 'synthetic', turnId: 'turn', cwd: workspace.location.rootPath, projectKey,
     permissionMode: 'default', permissionContext: { cwd: workspace.location.rootPath, mode: 'default',
       additionalWorkingDirectories: [], canPrompt: false, bypassAvailable: false, rules: { allow: [], deny: [], ask: [] } },
@@ -57,6 +58,30 @@ test('remote large-file and ranged reads authorize version-checked edits without
   assert.equal(f.files.get('large.txt')!.toString(), 'fresh change\n');
   assert.deepEqual(await readdir(join(f.projectKey, '.pilotdeck', 'remote-read')), [], 'temporary read payloads are removed');
 });
+
+for (const policy of [undefined, 'off', 'warn', 'strict'] as const) {
+  test(`remote snapshot policy ${policy ?? 'default off'} retains publication version checks`, async t => {
+    const f = await fixture(t);
+    f.context.writeSnapshotPolicy = policy;
+    f.files.set('target.txt', Buffer.from('initial'));
+    const write = () => f.invoke('write_file', { file_path: 'target.txt', content: 'written' });
+    if (policy === 'strict') await assert.rejects(write(), /Read the current file/);
+    else assert.equal(text(await write()).includes('Warning:'), policy === 'warn');
+    await f.invoke('read_file', { file_path: 'target.txt' });
+    f.files.set('target.txt', Buffer.from('external'));
+    const edit = () => f.invoke('edit_file', { file_path: 'target.txt', old_string: 'external', new_string: 'edited' });
+    if (policy === 'strict') await assert.rejects(edit(), /Read the current file/);
+    else {
+      assert.equal(text(await edit()).includes('Warning:'), policy === 'warn');
+      assert.equal(f.files.get('target.txt')!.toString(), 'edited');
+      assert.doesNotMatch(text(await write()), /Warning:/);
+      await assert.rejects(f.invoke('edit_file', { file_path: 'target.txt', old_string: 'absent', new_string: 'bad' }), /old_string must match/);
+    }
+    await f.invoke('read_file', { file_path: 'target.txt' });
+    f.workspace.write = async () => { throw new Error('VERSION_CONFLICT'); };
+    await assert.rejects(write(), /VERSION_CONFLICT/);
+  });
+}
 
 test('remote long-line pages advance with server paths and keep edits guarded by the read version', async t => {
   const f = await fixture(t);
@@ -191,4 +216,35 @@ test('remote glob character classes, escapes, braces and recursive patterns matc
   const filtered = await f.invoke('grep', { pattern: 'fixture', glob: 'src/[a-z].ts' });
   assert.match(text(filtered), /src\/a\.ts/); assert.match(text(filtered), /src\/b\.ts/);
   assert.doesNotMatch(text(filtered), /file0|nested|docs|src\/Z/);
+});
+
+test('literal diagnostics avoid scans while compound commands and writes retain checkpoint leases', async t => {
+  const f = await fixture(t);
+  let captured = 0, released = 0;
+  const commands: string[] = [];
+  f.workspace.run = async (_owner, command, options) => {
+    commands.push(command);
+    options?.onSpawn?.('fixture');
+    return { processId: 'fixture', stdout: '', stderr: '', exitCode: 0, truncated: false };
+  };
+  f.context.fileHistory = { trackCommand: async () => {
+    captured++;
+    return async () => { released++; };
+  } } as any;
+  for (const command of ['pwd', 'screen -ls', 'ls -la', 'tail -c 2048 download.log']) await f.invoke('bash', { command });
+  assert.equal(captured, 0);
+  for (const command of ['ls > out', 'pwd; touch x', 'cat $(touch x)', 'screen -S x -X quit', 'ls\ntouch x']) await f.invoke('bash', { command });
+  assert.equal(commands.length, 9);
+  assert.equal(captured, 5);
+  assert.equal(released, captured);
+});
+
+test('remote edit_file matches LF input against CRLF and preserves each original ending', async t => {
+  const f = await fixture(t);
+  f.files.set('mixed.txt', Buffer.from('one\r\ntwo\r\none\ntwo\n'));
+  await f.invoke('read_file', { file_path: 'mixed.txt' });
+  const input = { file_path: 'mixed.txt', old_string: 'one\ntwo', new_string: 'new\n$&' };
+  await assert.rejects(f.invoke('edit_file', input), /exactly once/);
+  await f.invoke('edit_file', { ...input, replace_all: true });
+  assert.equal(f.files.get('mixed.txt')?.toString(), 'new\r\n$&\r\nnew\n$&\n');
 });

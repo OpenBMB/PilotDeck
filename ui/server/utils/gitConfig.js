@@ -1,4 +1,5 @@
 import { spawn } from 'child_process';
+import { StringDecoder } from 'string_decoder';
 
 function spawnAsync(command, args) {
   return new Promise((resolve, reject) => {
@@ -7,9 +8,11 @@ function spawnAsync(command, args) {
       windowsHide: process.platform === 'win32',
     });
     let stdout = '';
-    child.stdout.on('data', (data) => { stdout += data.toString(); });
+    const decoder = new StringDecoder('utf8');
+    child.stdout.on('data', (data) => { stdout += decoder.write(data); });
     child.on('error', (error) => { reject(error); });
     child.on('close', (code) => {
+      stdout += decoder.end();
       if (code === 0) { resolve({ stdout }); return; }
       reject(new Error(`Command failed with code ${code}`));
     });

@@ -208,7 +208,7 @@ try {
   }
   const summaryIndex = requests.findIndex(request => request.phase === "summary");
   assert.ok(summaryIndex > 0, "No real summary request was sent");
-  const previous = requests[summaryIndex - 1]!.wire as { messages: unknown[]; tools?: unknown };
+  const previous = requests[summaryIndex - 1]!.wire as { messages: unknown[]; tools?: unknown; tool_choice?: unknown };
   const summary = requests[summaryIndex]!.wire as {
     messages: unknown[];
     tools?: unknown;
@@ -217,7 +217,7 @@ try {
   const summaryPrefixMatchesPreviousWireRequest = JSON.stringify(summary.messages.slice(0, previous.messages.length))
     === JSON.stringify(previous.messages);
   assert.deepEqual(summary.tools, previous.tools);
-  assert.equal(summary.tool_choice, "none");
+  assert.deepEqual(summary.tool_choice, previous.tool_choice);
   const transcript = await readTranscript(storage.transcriptPath);
   const replay = replayTranscriptEntries(transcript.entries);
   assert.ok(replay.lastCompactBoundary, "The compaction was not persisted");

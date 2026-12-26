@@ -24,7 +24,6 @@ extension:
   builtinPluginsEnabled: { windows-skills: false, browser-use: false, funasr: false }
 runtime: { python: { enabled: false } }
 memory: { enabled: false }
-telemetry: { enabled: false }
 `;
 
 async function syntheticProject(t: test.TestContext) {

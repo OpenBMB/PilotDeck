@@ -196,6 +196,7 @@ export function createTaskCreateTool(
     isDestructive: () => true,
     execute: async (input, context): Promise<PilotDeckToolExecutionOutput<TaskCreateOutput>> => {
       const rt = ensureRuntime(runtime);
+      const env = context.resolveCommandEnv ? await context.resolveCommandEnv() : context.env;
       const finishCommand = input.lifecycle === "finite"
         ? await context.fileHistory?.trackCommand?.({ background: true, signal: context.abortSignal }) : undefined;
       let task: PilotDeckBackgroundBashTask;
@@ -203,7 +204,7 @@ export function createTaskCreateTool(
         task = await rt.start({
           command: input.command,
           cwd: context.cwd,
-          env: context.env,
+          env,
           sessionId: context.sessionId,
           agentId: input.agentId,
           kind: input.kind,

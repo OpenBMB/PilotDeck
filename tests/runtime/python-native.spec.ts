@@ -7,6 +7,8 @@ import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { PythonRuntimeManager, withPythonMcpEnvironment } from '../../src/runtime/pythonRuntime.js';
+import { createExecuteCodeTool } from '../../src/tool/builtin/executeCode.js';
+import { createDefaultPermissionContext } from '../../src/permission/index.js';
 import { NodeShellCommandRunner } from '../../src/tool/builtin/bash/commandRunner.js';
 import { McpClient } from '../../src/mcp/client/McpClient.js';
 import { BackgroundTaskRuntime } from '../../src/task/runtime/BackgroundTaskRuntime.js';
@@ -45,6 +47,14 @@ test('native bundle executes offline data/documents/plots, installs user package
   const pythonBefore = await readFile(join(root, JSON.parse(manifestBefore.toString()).python));
   const workload = await execute(python, [resolve('tests/runtime/fixtures/python-workload.py'), work], { env: runtime.env, windowsHide: true, timeout: 60000 });
   assert.equal(JSON.parse(workload.stdout).executable, python);
+  const code = await createExecuteCodeTool().execute({ code: 'import sys,json; print(json.dumps(sys.prefix))' }, {
+    sessionId: 'native', turnId: 'script', permissionMode: 'default',
+    permissionContext: createDefaultPermissionContext({ cwd: work, mode: 'default', canPrompt: false, bypassAvailable: false }),
+    cwd: work, env, resolveCommandEnv: async () => runtime.env,
+    executeTool: async () => { throw new Error('Unexpected nested tool call'); },
+  });
+  assert.equal(code.data?.status, 'success', code.data?.error);
+  assert.equal(await realpath(JSON.parse(code.data!.output)), await realpath(runtime.status.environment!));
   const shell = new NodeShellCommandRunner();
   for (const command of ['python', 'python3']) {
     const result = await shell.run(`${command} -c 'import sys,json; print(json.dumps(sys.prefix))'`, { cwd: work, env: runtime.env, timeoutMs: 15000 });
@@ -85,7 +95,7 @@ test('native bundle executes offline data/documents/plots, installs user package
 
   // Exercise the real Gateway reload and context/execution wiring with a deterministic model.
   const configPath = join(home, 'pilotdeck.yaml');
-  const config = (enabled: boolean) => `schemaVersion: 1\nagent: { model: test/model }\nmodel:\n  providers:\n    test:\n      protocol: openai\n      url: https://example.test/v1\n      apiKey: fixture-key\n      models: { model: {} }\nextension:\n  builtinPluginsEnabled: { windows-skills: false, browser-use: false, funasr: false }\ntelemetry: { enabled: false }\nruntime: { python: { enabled: ${enabled} } }\n`;
+  const config = (enabled: boolean) => `schemaVersion: 1\nagent: { model: test/model }\nmodel:\n  providers:\n    test:\n      protocol: openai\n      url: https://example.test/v1\n      apiKey: fixture-key\n      models: { model: {} }\nextension:\n  builtinPluginsEnabled: { windows-skills: false, browser-use: false, funasr: false }\nruntime: { python: { enabled: ${enabled} } }\n`;
   await writeFile(configPath, config(true));
   await writeFile(join(home, 'mcp.json'), JSON.stringify({ mcpServers: { python: { command: 'python', args: [resolve('tests/runtime/fixtures/python-mcp.py')] } } }));
   const entered = deferred(), proceed = deferred();
@@ -98,7 +108,12 @@ test('native bundle executes offline data/documents/plots, installs user package
         async *stream(request): AsyncIterable<CanonicalModelEvent> {
           requests.push(request);
           yield { type: 'message_start', role: 'assistant' };
-          if (round++ === 0) {
+          if (requests.length === 1 && request.tools?.some(tool => tool.name === 'wait_for_mcp_tools')) {
+            const call = { id: 'discover', name: 'wait_for_mcp_tools', input: {} };
+            yield { type: 'tool_call_start', id: call.id, name: call.name };
+            yield { type: 'tool_call_end', toolCall: call };
+            yield { type: 'message_end', finishReason: 'tool_call' };
+          } else if (round++ === 0) {
             entered.resolve(); await proceed.promise;
             const call = { id: 'python-call', name: 'bash', input: { command: `python -c 'import sys,os; print(sys.executable); print(os.path.realpath(sys.prefix))'` } };
             yield { type: 'tool_call_start', id: call.id, name: call.name };
@@ -115,6 +130,9 @@ test('native bundle executes offline data/documents/plots, installs user package
   onCleanup(async () => { proceed.resolve(); await running.catch(() => {}); local.dispose(); });
   await Promise.race([entered.promise, running.then(events => { throw new Error(`Turn ended before the model request: ${JSON.stringify(events)}`); })]);
   const old = local.registry.resolve(home);
+  // With slow verification the same turn must be able to obtain the real tool.
+  assert.ok(requests.at(-1)!.tools?.some(tool => tool.name === 'mcp__python__identity'));
+  assert.ok(!requests.at(-1)!.tools?.some(tool => tool.name === 'wait_for_mcp_tools'));
   assert.equal(old.python?.status.state, 'ready');
   const oldMcp = old.mcpRuntime!.getClient('python')!;
   assert.equal(oldMcp.getStatus(), 'ready');
@@ -129,7 +147,11 @@ test('native bundle executes offline data/documents/plots, installs user package
   assert.deepEqual(events.filter(event => event.type === 'error'), []);
   assert.ok(events.some(event => event.type === 'turn_completed' && event.finishReason === 'completed'));
   assert.ok(requests.length >= 2);
-  for (const request of requests) assert.match(request.systemPrompt!, /Bundled Python 3\.12\.\d+ is ready/);
+  for (const request of requests) {
+    if (request.tools?.some(tool => tool.name === 'wait_for_mcp_tools')) {
+      assert.match(request.systemPrompt!, /Bundled Python (is being verified|3\.12\.\d+ is ready)/);
+    } else assert.match(request.systemPrompt!, /Bundled Python 3\.12\.\d+ is ready/);
+  }
   const toolText = JSON.stringify(requests.at(-1)!.messages).replaceAll('\\', '');
   assert.ok(toolText.includes((await realpath(runtime.status.environment!)).replaceAll('\\', '')), `Real bash result must identify the advertised environment: ${toolText}`);
   const beforeNext = requests.length;

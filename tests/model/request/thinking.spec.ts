@@ -11,6 +11,29 @@ function body(protocol: ModelProtocol, state: ModelThinkingSettings['state'] | u
   } } } });
   return JSON.parse(JSON.stringify(buildModelRequest({ provider, model, messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }], thinking: { enabled: true, mode: effort } }, config)));
 }
+test('permission review requests off without changing conversation settings or forcing unsupported formats', () => {
+  const config = parseModelConfig({ providers: { custom: { protocol: 'openai', url: 'https://example.test/v1', apiKey: 'test', models: {
+    enabled: { thinking: { state: 'enabled', format: 'provider', efforts: ['high'] } },
+    normal: { thinking: { state: 'default' } },
+    server: { thinking: { state: 'default', format: 'server-default' } },
+    cloud: { thinking: { state: 'enabled', format: 'qwen-cloud' } },
+    unset: {},
+  } } } });
+  function request(model: string, purpose = 'permission_review') {
+    return JSON.parse(JSON.stringify(buildModelRequest({
+      provider: 'custom', model, metadata: { purpose }, thinking: { enabled: false, mode: 'off' },
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Check' }] }],
+    }, config)));
+  }
+  assert.equal(request('enabled').reasoning_effort, 'none');
+  assert.equal(request('normal').reasoning_effort, 'none');
+  assert.equal(request('server').reasoning_effort, undefined);
+  assert.equal(request('unset').reasoning_effort, undefined);
+  assert.equal(request('cloud').enable_thinking, false);
+  assert.equal(request('cloud', 'chat').enable_thinking, true);
+  assert.equal(request('enabled', 'chat').reasoning_effort, undefined);
+});
+
 const controls = ['thinking', 'reasoning', 'reasoning_effort', 'enable_thinking', 'chat_template_kwargs', 'output_config', 'thinking_budget', 'budget_tokens'];
 for (const protocol of ['openai', 'openai-responses', 'anthropic', 'google'] as const) {
   test(`${protocol}: missing/default state ignores legacy request effort and emits no controls`, () => {
@@ -91,4 +114,38 @@ test('config rejects invalid states, levels and mismatched native formats', () =
   for (const thinking of [{ state: 'invalid' }, { efforts: ['ultra'] }, { efforts: 'high' }, { format: 'google' }]) {
     assert.throws(() => parseModelConfig({ providers: { custom: { protocol: 'openai', url: 'https://example.test', apiKey: 'test', models: { test: { thinking } } } } }));
   }
+});
+
+test('summary reasoning controls respect native formats and leave chat effort intact', () => {
+  const config = parseModelConfig({ providers: {
+    custom: { protocol: 'openai', url: 'https://example.test/v1', apiKey: 'test', models: {
+      proxy: { thinking: { state: 'enabled', format: 'provider', efforts: ['high'] } },
+      deepseek: { thinking: { state: 'enabled', format: 'thinking-type' } },
+      cloud: { thinking: { state: 'enabled', format: 'qwen-cloud' } },
+      local: { thinking: { state: 'enabled', format: 'qwen-local' } },
+      server: { thinking: { state: 'default', format: 'server-default' } },
+      unsupported: { thinking: { state: 'disabled', format: 'server-default' } },
+      unset: {},
+    } },
+    moonshot: { protocol: 'openai', url: 'https://example.test/v1', apiKey: 'test', models: {
+      'kimi-k3': { thinking: { state: 'enabled', format: 'provider', efforts: ['high', 'low'] } },
+    } },
+  } });
+  function request(model: string, provider = 'custom', summary = true) {
+    return JSON.parse(JSON.stringify(buildModelRequest({
+      provider, model, metadata: { purpose: summary ? 'compaction' : 'chat' },
+      thinking: summary ? { enabled: false, mode: 'off' } : { enabled: true, mode: 'high' },
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'Check' }] }],
+    }, config)));
+  }
+  assert.equal(request('proxy').reasoning_effort, 'none');
+  assert.equal(request('proxy', 'custom', false).reasoning_effort, 'high');
+  assert.deepEqual(request('deepseek').thinking, { type: 'disabled' });
+  assert.equal(request('cloud').enable_thinking, false);
+  assert.equal(request('local').chat_template_kwargs.enable_thinking, false);
+  for (const name of ['server', 'unsupported', 'unset']) {
+    for (const field of controls) assert.equal(request(name)[field], undefined, field);
+  }
+  assert.equal(request('kimi-k3', 'moonshot').reasoning_effort, 'low');
+  assert.equal(request('kimi-k3', 'moonshot', false).reasoning_effort, 'high');
 });

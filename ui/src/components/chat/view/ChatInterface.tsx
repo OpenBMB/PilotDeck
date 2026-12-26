@@ -347,7 +347,6 @@ function ChatInterface({
     syncInputOverlayScroll,
     handleAbortSession,
     handlePermissionDecision,
-    handleGrantToolPermission,
     handleGrantSessionToolPermission,
     handleInputFocusChange,
   } = useChatComposerState({
@@ -365,6 +364,7 @@ function ChatInterface({
     cycleRunMode,
     isLoading,
     canAbortSession,
+    activeRunId,
     inputQueuePaused: inputQueue.queueState.paused,
     enqueuePreparedInput: inputQueue.enqueue,
     tokenBudget,
@@ -402,6 +402,9 @@ function ChatInterface({
   const handleWebSocketReconnect = useCallback(async () => {
     if (!selectedProject || !selectedSession) return;
 
+    // An acknowledgement can be lost with the old socket. The status query
+    // below determines whether Stop can be retried on the new connection.
+    setIsAbortPending(false);
     // Reset streaming refs so stale accumulated text from the previous
     // connection doesn't merge with freshly-fetched server messages.
     if (streamTimerRef.current) {
@@ -435,7 +438,17 @@ function ChatInterface({
     sendMessage,
   ]);
 
+  const handleAbortFailed = useCallback(() => {
+    if (!isLoading || !isAbortPending) return;
+    setIsAbortPending(false);
+    setIsAborting(false);
+    setCanAbortSession(true);
+    setPilotDeckStatus(null);
+    addToast('error', t('input.stopNotSent'));
+  }, [addToast, isAbortPending, isLoading, setCanAbortSession, setIsAborting, setPilotDeckStatus, t]);
+
   useChatRealtimeHandlers({
+    onAbortFailed: handleAbortFailed,
     sessionScope,
     provider: 'pilotdeck',
     selectedProject,
@@ -463,20 +476,23 @@ function ChatInterface({
   });
 
   useEffect(() => {
-    if (!isLoading || !canAbortSession) {
-      setIsAbortPending(false);
-    }
-  }, [canAbortSession, isLoading]);
+    // Sending Stop itself disables the button. Only the end of the turn or
+    // a change of owner clears its pending indicator.
+    if (!isLoading) setIsAbortPending(false);
+  }, [isLoading]);
 
   useEffect(() => {
     setIsAbortPending(false);
-  }, [currentSessionId, selectedSession?.id]);
+  }, [currentSessionId, selectedSession?.id, activeRunId]);
 
   const handleAbortWithPending = useCallback(() => {
     if (!isLoading || !canAbortSession || isAbortPending) return;
-    handleAbortSession();
+    if (handleAbortSession() === false) {
+      addToast('error', t('input.stopNotSent'));
+      return;
+    }
     setIsAbortPending(true);
-  }, [canAbortSession, handleAbortSession, isAbortPending, isLoading]);
+  }, [addToast, canAbortSession, handleAbortSession, isAbortPending, isLoading, t]);
 
   const handleResumeInputQueue = useCallback(() => {
     void inputQueue.resume().then((result) => {
@@ -845,7 +861,6 @@ function ChatInterface({
       onModelSelectionChange={setModelSelection}
       pendingPermissionRequests={pendingPermissionRequests}
       handlePermissionDecision={handlePermissionDecision}
-      handleGrantToolPermission={handleGrantToolPermission}
       permissionMode={permissionMode}
       onPermissionModeChange={selectPermissionMode}
       runMode={runMode}

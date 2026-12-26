@@ -299,6 +299,8 @@ describe('deleteSession lifecycle', () => {
         transcript = path.join(projectDirectory, 'chats', sanitizeSessionIdForPath(sessionId) + '.jsonl');
         await fs.writeFile(transcript, 'original transcript');
         await fs.writeFile(`${transcript}.context.json`, 'private context snapshot');
+        await fs.mkdir(`${transcript}.affinity`);
+        await fs.writeFile(path.join(`${transcript}.affinity`, 'route'), 'synthetic');
         gateway.closeSession.mockReset();
     });
     afterEach(async () => {
@@ -316,11 +318,13 @@ describe('deleteSession lifecycle', () => {
         closing.resolve();
         expect(await deletion).toBe(true);
         await expect(fs.readFile(transcript)).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(fs.stat(`${transcript}.affinity`)).rejects.toMatchObject({code: 'ENOENT'});
         await expect(fs.readFile(`${transcript}.context.json`)).rejects.toMatchObject({code: 'ENOENT'});
     });
     it('leaves the transcript intact when the runtime cannot be closed', async () => {
         gateway.closeSession.mockRejectedValue(new Error('Gateway unavailable'));
         await expect(deleteSession(project, sessionId)).rejects.toThrow('Gateway unavailable');
+        expect(await fs.readdir(`${transcript}.affinity`)).toEqual(['route']);
         expect(await fs.readFile(transcript, 'utf8')).toBe('original transcript');
         expect(await fs.readFile(`${transcript}.context.json`, 'utf8')).toBe('private context snapshot');
     });

@@ -6,7 +6,7 @@
     "toggleHint": "默认开启。切换对后续轮次生效，正在运行的任务继续使用原环境。后续安装的包保存在用户目录中。",
     "checking": "正在检查执行主机的 Python 环境…",
     "available": "已安装内置 Python。任务需要时自动准备环境，也可手动检查。",
-    "initializing": "正在准备 Python 环境，可稍后重新检查结果。",
+    "initializing": "正在准备 Python 环境，完成后会自动更新状态。",
     "statusTimedOut": "环境检查耗时过长，可重新检查；正在进行的初始化仍可在后台完成。",
     "ready": "执行主机上的环境已就绪",
     "disabled": "后续轮次已停用内置 Python",
@@ -205,7 +205,7 @@
       "mcpServers": "MCP 服务器",
       "officePreview": "Office 预览",
       "computerUse": "电脑操控",
-      "privacy": "安全隐私",
+      "privacy": "权限管理",
       "advanced": "高级",
       "system": "高级",
       "about": "关于"
@@ -225,7 +225,7 @@
       "mcpServers": "连接本地工具与远程服务，让智能体可以安全使用外部能力和上下文。",
       "officePreview": "选择 Office 文档的只读预览方式。PDF 始终使用 PilotDeck 内置浏览器，不受此设置影响。",
       "computerUse": "开启后，PilotDeck 可以查看屏幕并操作本机应用。",
-      "privacy": "管理工具规则和匿名使用数据。全局访问权限由聊天输入框统一设置。",
+      "privacy": "配置工具规则和审批模型。",
       "advanced": "管理应用级的重试、服务与环境变量配置。",
       "about": "查看当前版本并检查更新。",
       "aboutWeb": "查看当前版本和 GitHub 发行信息。"
@@ -248,7 +248,7 @@
       "mcpServers": "扩展 / MCP 服务器",
       "officePreview": "扩展 / Office 预览",
       "computerUse": "电脑操控",
-      "privacy": "安全隐私",
+      "privacy": "权限管理",
       "advanced": "高级",
       "about": "关于"
     },
@@ -452,10 +452,6 @@
     },
     "permissions": {
       "detail": "管理允许和禁用的工具规则"
-    },
-    "telemetry": {
-      "title": "遥测",
-      "detail": "发送匿名使用数据以帮助改进产品"
     },
     "gateway": {
       "detail": "连接飞书、微信等 IM 通道"
@@ -704,107 +700,200 @@
     "error": "错误：{{error}}"
   },
   "permissions": {
-    "title": "权限设置",
-    "controlTitle": "权限控制",
-    "controlDescription": "在聊天输入框选择全局访问权限。完全访问权限会跳过确认，下方工具规则仍会保留。",
-    "quickAdd": "快捷添加",
-    "quickAddComplete": "常用工具均已添加",
-    "description": "管理助手可以无需询问即可运行的工具。从聊天中点击「添加权限」授予的项也会落到这里。",
-    "export": "导出",
-    "import": "导入",
-    "importExportHint": "可将权限列表导出为 JSON，便于备份或与他人共享。",
-    "exportSuccess": "已导出 {{allowed}} 个允许工具与 {{blocked}} 个禁用工具。",
-    "exportError": "导出权限失败。",
-    "importReadError": "无法读取选中的文件。",
-    "importInvalid": "文件不是有效的权限导出（需要包含 allowedTools / disallowedTools 的 JSON）。",
-    "importConfirmBody": "将导入的 {{allowed}} 个允许工具与 {{blocked}} 个禁用工具合并到现有权限？",
-    "importSuccess": "导入完成，新增 {{addedAllowed}} 个允许工具与 {{addedBlocked}} 个禁用工具。",
-    "skipPermissions": {
-      "title": "跳过权限确认",
-      "description": "工具调用不再弹出确认，等同于 bypassPermissions。仅建议在可信工作区中开启。",
-      "warning": "当前已跳过权限确认。下方允许/禁用规则仍会保存，但这个全局模式会让智能体无需询问即可运行工具。"
+    "fullHint": "当前为完全访问权限。切换到「请求批准」或「帮我审批」后，已保存的规则才会生效。",
+    "loadError": "无法读取权限设置，请重新加载。",
+    "retry": "重新加载",
+    "loading": "正在读取权限设置…",
+    "saveError": "保存失败，权限设置未更新。请重试。",
+    "rules": "工具规则",
+    "editRule": "编辑规则",
+    "newRule": "添加规则",
+    "categories": "操作分类",
+    "search": "搜索操作、命令或路径",
+    "clear": "清空搜索",
+    "choose": "{{name}} 的权限",
+    "edit": "编辑 {{entry}}",
+    "empty": "还没有单独设置的规则。在常用操作中选择权限，或添加一条规则。",
+    "noResults": "没有匹配的操作或规则",
+    "operation": "操作",
+    "toolName": "工具名称",
+    "match": "适用范围",
+    "policy": "权限",
+    "command": "命令",
+    "path": "路径",
+    "preview": "规则预览",
+    "save": "保存规则",
+    "groups": {
+      "common": "常用",
+      "files": "文件",
+      "commands": "命令",
+      "network": "网络",
+      "agents": "智能体与任务",
+      "media": "多媒体",
+      "cron": "定时任务",
+      "mcp": "MCP",
+      "system": "其他工具",
+      "other": "更多",
+      "configured": "已配置"
     },
-    "allowedTools": {
-      "title": "自动允许",
-      "description": "无需权限提示即可自动使用的工具",
-      "placeholder": "输入工具或命令规则",
-      "quickAdd": "快速添加常用工具：",
-      "empty": "还没有工具规则"
+    "decision": {
+      "default": "恢复默认",
+      "allowedTools": "自动允许",
+      "askTools": "始终询问",
+      "disallowedTools": "禁止",
+      "prompt": "执行前确认",
+      "dynamic": "按操作判断",
+      "reviewTools": "模型审批"
     },
-    "approvalTools": {
-      "title": "执行前确认",
-      "description": "使用这些工具前始终请求确认",
-      "placeholder": "输入工具或命令规则",
-      "empty": "还没有工具规则"
+    "tools": {
+      "write_file": "写入文件",
+      "edit_file": "编辑文件",
+      "read_file": "读取文件",
+      "send_attachment": "发送附件",
+      "glob": "查找文件",
+      "grep": "搜索文件内容",
+      "web_search": "联网搜索",
+      "web_fetch": "访问网页",
+      "bash": "运行命令",
+      "terminal": "交互式终端",
+      "edit_notebook": "编辑笔记本",
+      "generate_image": "生成图片",
+      "edit_image": "编辑图片",
+      "save_generated_image": "保存图片",
+      "generate_video": "生成视频",
+      "save_generated_video": "保存视频",
+      "task_list": "列出后台任务",
+      "task_output": "查看任务输出",
+      "task_wait": "等待任务完成",
+      "task_stop": "停止后台任务",
+      "cron_create": "创建定时任务",
+      "cron_get": "查看定时任务",
+      "cron_list": "列出定时任务",
+      "cron_stop": "停止定时任务",
+      "cron_delete": "删除定时任务",
+      "cron_run_now": "立即运行定时任务",
+      "cron_update": "修改定时任务",
+      "ask_user_question": "向我提问",
+      "enter_plan_mode": "进入计划模式",
+      "exit_plan_mode": "退出计划模式",
+      "get_current_time": "获取当前时间",
+      "read_skill": "读取技能",
+      "structured_output": "结构化输出",
+      "todo_write": "更新待办事项",
+      "execute_code": "执行代码",
+      "agent": "委派给子智能体",
+      "task_create": "创建后台任务",
+      "custom": "手动输入工具名（高级）"
     },
-    "blockedTools": {
-      "title": "禁用的工具",
-      "description": "无需权限提示即可自动禁用的工具",
-      "placeholder": "例如：\"Bash(rm:*)\"",
-      "empty": "未配置禁用的工具"
+    "details": {
+      "read_file": "通过文件工具查看文件内容",
+      "write_file": "在工作区创建文件或覆盖整个文件",
+      "edit_file": "修改工作区内文件的部分内容",
+      "send_attachment": "把本地文件发送到当前会话",
+      "web_search": "将搜索词发送给搜索服务",
+      "web_fetch": "读取指定网址的页面内容",
+      "bash": "所有 Shell 命令",
+      "terminal": "启动终端及向运行中的终端发送输入",
+      "glob": "按名称或路径查找文件",
+      "grep": "在多个文件中检索文字",
+      "agent": "启动子智能体处理独立任务",
+      "task_create": "在后台运行任务",
+      "edit_notebook": "修改 Jupyter 笔记本中的单元格",
+      "generate_image": "调用图片模型生成图片",
+      "edit_image": "调用图片模型修改已有图片",
+      "save_generated_image": "将生成的图片写入指定位置",
+      "generate_video": "调用视频模型生成视频",
+      "save_generated_video": "将生成的视频写入指定位置",
+      "task_list": "查看后台任务和运行状态",
+      "task_output": "读取后台任务的运行结果",
+      "task_wait": "等待后台任务返回结果",
+      "task_stop": "终止正在运行的后台任务",
+      "cron_create": "设置自动运行的任务",
+      "cron_get": "查看指定任务的配置",
+      "cron_list": "查看定时任务列表",
+      "cron_stop": "停止指定的定时任务",
+      "cron_delete": "移除指定的定时任务",
+      "cron_run_now": "提前触发一次任务",
+      "cron_update": "更改任务内容或执行时间",
+      "ask_user_question": "在对话中请求补充信息",
+      "enter_plan_mode": "切换到制定计划的流程",
+      "exit_plan_mode": "提交计划并请求进入执行阶段",
+      "get_current_time": "查看系统日期和时间",
+      "read_skill": "加载技能的使用说明",
+      "structured_output": "按指定格式提交结果",
+      "todo_write": "维护当前任务的待办清单",
+      "execute_code": "在 Python 环境中运行代码"
     },
-    "allowedCommands": {
-      "title": "允许的 Shell 命令",
-      "description": "无需权限提示即可自动执行的 Shell 命令",
-      "placeholder": "例如：\"Shell(ls)\" 或 \"Shell(git status)\"",
-      "quickAdd": "快速添加常用命令：",
-      "empty": "未配置允许的命令"
+    "scope": {
+      "tool": "整个工具",
+      "workspace": "工作区内的文件",
+      "prefix": "命令以此开头",
+      "exact": "指定命令",
+      "pattern": "通配符匹配",
+      "folder": "文件夹及子目录",
+      "single": "指定文件",
+      "domain": "指定域名",
+      "type": "子智能体类型",
+      "fingerprint": "仅这条完整命令 · 指纹"
     },
-    "blockedCommands": {
-      "title": "阻止的 Shell 命令",
-      "description": "自动阻止的 Shell 命令",
-      "placeholder": "例如：\"Shell(rm -rf)\" 或 \"Shell(sudo)\"",
-      "empty": "未配置阻止的命令"
+    "errors": {
+      "invalidTool": "请输入工具标识，例如 mcp__example__search。内置工具请从操作列表选择。",
+      "unsupported": "此工具不支持限定范围，当前规则会匹配整个工具。选择「默认设置」可移除。",
+      "wildcard": "如需使用 *，请选择通配符匹配。",
+      "absolute": "请使用绝对路径，例如 /work/reports 或 C:\\work\\reports。",
+      "duplicate": "这个操作和范围已配置。请在已配置列表修改原规则。",
+      "domain": "请输入域名，例如 example.com，不含协议、路径或通配符。",
+      "type": "请输入子智能体类型，例如 explore。"
     },
-    "toolExamples": {
-      "title": "工具模式示例：",
-      "bashGitLog": "- 允许所有 git log 命令",
-      "bashGitDiff": "- 允许所有 git diff 命令",
-      "write": "- 允许所有 Write 工具使用",
-      "bashRm": "- 阻止所有 rm 命令（危险）"
+    "help": {
+      "prefix": "自动允许按完整命令词匹配，可包含后续参数。",
+      "exact": "匹配这条命令，不包含额外参数。",
+      "pattern": "* 匹配任意长度的文本，包括路径分隔符。",
+      "folder": "匹配该文件夹及其所有子目录中的文件。",
+      "terminal": "带范围的允许规则只适用于启动命令，不授权后续终端输入。",
+      "broad": "匹配的操作将无需确认即可执行，请检查范围。",
+      "single": "只匹配该文件的完整路径。",
+      "required": "选择或输入内容后可预览规则。",
+      "domain": "只匹配这个域名，不包含子域名。仅适用于访问网页工具，不影响命令行。",
+      "type": "只匹配指定的子智能体类型。"
     },
-    "shellExamples": {
-      "title": "Shell 命令示例：",
-      "ls": "- 允许 ls 命令",
-      "gitStatus": "- 允许 git status",
-      "npmInstall": "- 允许 npm install",
-      "rmRf": "- 阻止递归删除"
+    "priority": "更具体的规则优先。范围相同时，项目规则优先。复合命令按各段中最严格的权限处理。",
+    "customTitle": "其他工具",
+    "invalid": "这条规则与已保存的设置冲突，请重新打开编辑器。",
+    "presets": {
+      "status": "查看 Git 状态",
+      "diff": "对比 Git 改动",
+      "log": "查看 Git 提交记录",
+      "remove": "删除文件或目录",
+      "sudo": "以其他用户身份运行",
+      "removeItem": "用 PowerShell 删除项目",
+      "del": "递归删除文件"
     },
-    "codex": {
-      "permissionMode": "权限模式",
-      "description": "控制 Codex 如何处理文件修改和命令执行",
-      "modes": {
-        "default": {
-          "title": "默认",
-          "description": "只有受信任的命令（ls、cat、grep、git status 等）会自动运行。其他命令将被跳过。可以写入工作区。"
-        },
-        "bypassPermissions": {
-          "title": "绕过权限",
-          "description": "完全系统访问，无任何限制。所有命令自动运行，具有完整的磁盘和网络访问权限。请谨慎使用。"
-        }
-      },
-      "technicalDetails": "技术详情",
-      "technicalInfo": {
-        "default": "sandboxMode=workspace-write, approvalPolicy=untrusted。受信任的命令：cat、cd、grep、head、ls、pwd、tail、git status/log/diff/show、find（不带 -exec）等。",
-        "bypassPermissions": "sandboxMode=danger-full-access, approvalPolicy=never。完全系统访问权限，仅在可信环境中使用。",
-        "overrideNote": "您可以使用聊天界面中的模式按钮按会话覆盖此设置。"
-      }
+    "approvals": "权限审批",
+    "approvalModel": "审批模型",
+    "inherit": "跟随主对话模型",
+    "modelHint": "审批模型仅在「帮我审批」模式下使用。所选服务商会收到相关用户指令、已确认的计划和回答、操作记录及待审批参数。必要时还会收到工作区内相关文件的片段。",
+    "missingModel": "所选模型不可用。在「帮我审批」模式下，需要模型审批的操作将改为询问你。",
+    "unavailable": "模型不可用",
+    "decisionHint": {
+      "default": "移除此规则，按上级规则或当前权限模式执行",
+      "allowedTools": "无需审批，直接执行",
+      "askTools": "每次执行前都需要你批准",
+      "disallowedTools": "阻止执行此操作",
+      "reviewTools": "由模型审批，无法判断时询问你"
     },
-    "actions": {
-      "add": "添加",
-      "remove": "移除",
-      "removeTool": "移除 {{tool}}"
-    },
-    "feedback": {
-      "allowedAdded": "“{{tool}}”已加入自动允许",
-      "allowedRemoved": "“{{tool}}”已从自动允许移除",
-      "approvalAdded": "“{{tool}}”已设为执行前确认",
-      "approvalRemoved": "“{{tool}}”已从执行前确认移除"
-    },
-    "telemetry": {
-      "title": "匿名使用数据",
-      "description": "发送匿名功能使用与性能数据，帮助改进 PilotDeck。不会包含对话、文件内容或凭据。"
-    }
+    "ruleProject": "规则适用项目",
+    "mcpServer": "MCP 服务器",
+    "mcpTool": "MCP 工具",
+    "pick": "请选择",
+    "noMcp": "当前范围内还没有发现 MCP 工具。连接后可刷新列表。",
+    "refresh": "刷新工具列表",
+    "fallback": "暂时无法获取工具列表，当前显示内置工具和已配置规则。",
+    "presetsLabel": "常用命令",
+    "recentCommands": "最近批准",
+    "recentDomains": "最近访问",
+    "agentTypes": {"general-purpose": "通用", "explore": "探索", "plan": "规划", "verify": "验证"},
+    "globalRules": "所有项目"
   },
   "mcpServers": {
     "title": "MCP 服务器",
@@ -1182,6 +1271,8 @@
           "thinkingEfforts": "支持的推理强度",
           "thinkingEffortsHelp": "仅勾选接口支持的档位。不勾选任何档位时，聊天框只显示“默认”，不发送 effort。",
           "thinkingAdvanced": "高级设置",
+          "cacheAffinity": "会话亲和",
+          "cacheAffinityHelp": "为同一会话发送固定的随机标识，帮助支持此功能的网关优先使用同一渠道，复用上下文缓存。",
           "thinkingFormat": "思考参数格式",
           "thinkingFormatHelp": "按供应商接口选择格式。自定义 OpenAI 兼容接口默认使用 OpenAI 标准；Qwen 可选择云端或自部署格式。不支持的参数可能被接口拒绝。",
           "thinkingHelp": {

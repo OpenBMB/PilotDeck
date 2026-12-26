@@ -73,6 +73,8 @@ for (const file of [
   "ui/app.js", "apps/desktop/src/main.ts", "Dockerfile",
   "packages/config/index.cjs", "packages/remote-worker/src/main.rs", "resources/fixture.bin",
   ".github/workflows/desktop-assets.yml", ".github/workflows/remote-worker.yml",
+  ".github/workflows/desktop-package-linux.yml", ".github/workflows/desktop-package-macos.yml",
+  ".github/workflows/desktop-package-windows.yml",
   ".github/workflows/desktop-build.yml", ".github/workflows/desktop-windows.yml",
   ".github/workflows/desktop-linux.yml", ".github/workflows/desktop-macos.yml",
   ".github/workflows/release.yml", ".github/workflows/release-retry.yml",
@@ -133,4 +135,25 @@ test("neither automatic nor forced release can go backwards in date", (t) => {
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /must be newer than v2026.09.08/);
   }
+});
+
+test("test and guide changes skip daily builds but moving runtime code into tests still builds", (t) => {
+  const { git, commit, detect } = repository(t);
+  git("tag", "v2026.09.06");
+  for (const file of ["src/tool/README.md", "packages/config/tests/config.test.cjs", "ui/e2e/browser.spec.mjs",
+    "ui/server/routes/uploads.test.js", "ui/src/view.test.tsx", "apps/desktop/scripts/build-inputs.test.mjs"]) {
+    commit(file);
+  }
+  assert.equal(detect().output.should_build, "false");
+  assert.equal(detect({ FORCE_RELEASE: "true" }).output.should_build, "true");
+  git("mv", "ui/app.js", "ui/e2e/app.js");
+  git("commit", "--quiet", "-m", "Move production input into tests");
+  assert.equal(detect().output.should_build, "true");
+});
+
+test("runtime Markdown still triggers daily builds", (t) => {
+  const { git, commit, detect } = repository(t);
+  git("tag", "v2026.09.06");
+  commit("src/extension/plugins/builtin/demo/README.md");
+  assert.equal(detect().output.should_build, "true");
 });

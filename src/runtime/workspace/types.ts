@@ -1,6 +1,6 @@
 /** Execution location is independent of a tool resource's lifetime. */
 export type WorkspaceLocation = { kind: "local"; rootPath: string } | { kind: "ssh"; connectionId: string; rootPath: string };
-export type RemoteConnectionProfile = { id: string; name: string; host: string; port?: number; identityFile?: string };
+export type RemoteConnectionProfile = { id: string; name: string; host: string; port?: number; identityFile?: string; sessionRevision?: string };
 export type RemoteProject = { version: 1; id: string; name: string; location: Extract<WorkspaceLocation, { kind: "ssh" }> };
 export type WorkspaceEntry = { name: string; type: "file" | "directory" | "other"; size: number; mtimeMs: number; mode: number };
 export type WorkspaceFile = { bytes: Buffer; version: string };

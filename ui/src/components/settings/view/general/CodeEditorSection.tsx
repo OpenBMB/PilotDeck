@@ -11,7 +11,8 @@ export default function CodeEditorSection() {
   const preferences = useCodeEditorSettings();
   const [saveError, setSaveError] = useState(false);
 
-  const reportSave = (saved: boolean, message?: string) => {
+  const reportSave = async (pending: Promise<boolean>, message?: string) => {
+    const saved = await pending;
     setSaveError(!saved);
     if (saved) showSettingsSuccess(message);
   };

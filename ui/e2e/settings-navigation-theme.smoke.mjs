@@ -25,7 +25,7 @@ const original = () => ({
 const pages = [['general','.general-page-content'],['appearance','.appearance-settings'],['models','.model-pool-workspace'],
   ['agent-route','.route-card'],['agent-memory','.general-card'],['agent-resident','.resident-card'],['agent-search','.search-card'],
   ['agent-schedule','.general-card'],['integrations','.integration-gateway-card'],['mcp','.mcp-config-card'],['office','.office-page-content .general-card'],
-  ['privacy','.security-card'],['advanced','.advanced-settings-card'],['about','[data-settings-surface=panel]']];
+  ['privacy','.security-card .security-row'],['advanced','.advanced-settings-card'],['about','[data-settings-surface=panel]']];
 async function exercise(page, platform, resize) {
   let config = original(), revision = 1, conflict = false;
   const errors = [], mutations = [];
@@ -62,7 +62,7 @@ async function exercise(page, platform, resize) {
     else if(p.includes('tasks')) body={tasks:[]};
     else if(p.includes('cron')) body={jobs:[]};
     else if(p.includes('sessions')) body={sessions:[],hasMore:false,total:0};
-    else if(p.includes('permissions')) body={allowedTools:[],askTools:[],disallowedTools:[]};
+    else if(p.includes('permissions')) body={success:true,permissions:{allowedTools:[],askTools:[],disallowedTools:[],skipPermissions:false}};
     await route.fulfill({status,contentType:'application/json',body:JSON.stringify(body)});
   });
   await page.routeWebSocket('**/ws**', socket=>socket.onMessage(()=>{}));
@@ -139,14 +139,30 @@ async function exercise(page, platform, resize) {
     await page.locator('.model-settings-trigger').filter({hasText:'qwen3.6/27b'}).click();
   };
   await openModelSettings();
+  const [providerId, ...modelParts] = config.agent.model.split('/');
+  const readAffinity = () => config.model.providers[providerId].cacheAffinity;
+  const affinity = page.getByRole('switch', { name: '会话亲和', exact: true });
+  const advanced = page.getByRole('dialog').getByText('高级设置', { exact: true });
+  await expect(affinity).toBeHidden();
+  await advanced.click();
+  await expect(affinity).not.toBeChecked();
+  await expect(affinity).toHaveCSS('width', '43px');
+  await affinity.click();
+  await expect(affinity).toBeChecked();
+  await expect(affinity).toHaveCSS('background-color','rgb(83, 113, 166)');
+  expect(readAffinity()).toBeUndefined();
   const contextLimit=page.getByLabel('最大上下文 Token',{exact:true});
   await contextLimit.fill('64000');
   await page.getByRole('dialog').getByRole('button',{name:'保存',exact:true}).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect.poll(()=>config.model.providers['HX API'].models['qwen3.6/27b'].capabilities.maxContextTokens).toBe(64000);
   await expect.poll(()=>config.agent.maxContextTokens).toBeUndefined();
+  expect(readAffinity()).toEqual({enabled:true,models:[modelParts.join('/')]});
   await page.reload();await openModelSettings();
   await expect(contextLimit).toHaveValue('64000');
+  await advanced.click();
+  await expect(affinity).toBeChecked();
+  await affinity.click();
   for(const width of [960,1600,1320]) {
     await resize(width,900);
     await expect(contextLimit).toBeVisible();
@@ -154,6 +170,7 @@ async function exercise(page, platform, resize) {
     await expect.poll(()=>page.getByRole('dialog').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1);
   }
   await page.getByRole('dialog').getByRole('button',{name:'取消',exact:true}).click();
+  expect(readAffinity().enabled).toBe(true);
   await page.goto('http://127.0.0.1:5187/settings/models');
   await page.locator('.provider-row').filter({hasText:'HX API'}).click();
   await page.locator('.button.destructive-outline').click();

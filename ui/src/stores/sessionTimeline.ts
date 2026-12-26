@@ -183,9 +183,9 @@ export class SessionTimeline {
 
   values(subagentId?: string | null): NormalizedMessage[] {
     return [...this.blocks.values()].filter(m => subagentId === null || detailAgent(m) === subagentId).map(message => {
+      if (!isContent(message)) return message;
       const closed = message.isFinal || this.isTerminal(message)
         || message.timeline!.order <= (this.closedThrough.get(scope(message)) ?? -1);
-      if (!isContent(message)) return message;
       const id = key(message);
       const cached = this.rendered.get(id);
       if (cached?.source === message && cached.closed === Boolean(closed)) return cached.row;

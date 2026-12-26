@@ -1,7 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useTranslation } from 'react-i18next';
 import { authenticatedFetch } from '../../utils/api';
 import type { Project, ProjectSession } from '../../types/app';
 import type { CheckpointSummary, RestorePlan, RestoreOperation, CheckpointRequest } from '../../../../src/session/checkpoints/types';
+import { reviewMessage } from './reviewMessage';
 
 export type { CheckpointSummary, RestorePlan, RestoreOperation };
 export type ReviewTab = 'changes' | 'checkpoints' | 'git';
@@ -35,13 +37,14 @@ export type ReviewRestoredDetail = {
 
 export async function readJson<T>(response: Response): Promise<T> {
   const body = await response.json();
-  if (!response.ok || body.error) throw new Error(typeof body.error === 'string' ? body.error : body.error?.message || '请求失败，请重试。');
+  if (!response.ok || body.error) throw new Error(typeof body.error === 'string' ? body.error : body.error?.message || 'review.failed');
   return body as T;
 }
 
 export function ChatReviewProvider({ project: initialProject, session, openGit = false, openRequest, onOpen, children }: {
   project: Project | null; session: ProjectSession | null; openGit?: boolean; openRequest?: ReviewOpenRequest; onOpen: () => void; children: ReactNode;
 }) {
+  const { t } = useTranslation('chat', { keyPrefix: 'review' });
   const [binding, setBinding] = useState({ project: initialProject, sessionId: session?.id ?? null, running: false, readOnly: false });
   const { project, sessionId, running, readOnly } = binding;
   const [panelOpen, setPanelOpen] = useState(false), [tab, setTab] = useState<ReviewTab>('changes');
@@ -50,7 +53,11 @@ export function ChatReviewProvider({ project: initialProject, session, openGit =
   const [data, setData] = useState<ReviewData>(EMPTY), [git, setGit] = useState<GitStatus | null>(null);
   const [loading, setLoading] = useState(false), [listError, setListError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
-  const error = actionError ?? listError;
+  const failure = actionError ?? listError;
+  const error = failure && reviewMessage(failure, t);
+  const localizedData = useMemo(() => data.busyReason
+    ? { ...data, busyReason: reviewMessage(data.busyReason, t) }
+    : data, [data, t]);
   const [plan, setPlan] = useState<RestorePlan | null>(null), [restoring, setRestoring] = useState(false);
   const generation = useRef(0), gitGeneration = useRef(0), previewGeneration = useRef(0);
   const handledOpenRequest = useRef<ReviewOpenRequest>();
@@ -63,7 +70,7 @@ export function ChatReviewProvider({ project: initialProject, session, openGit =
     setBinding(previous => previous.project === nextProject && previous.sessionId === id && previous.running === active && previous.readOnly === immutable ? previous : { project: nextProject, sessionId: id, running: active, readOnly: immutable });
   }, []);
   const request = useCallback(async <T,>(action: CheckpointRequest['action'], options: Partial<CheckpointRequest> = {}): Promise<T> => {
-    if (!projectName || !sessionId) throw new Error('请选择一个项目对话。');
+    if (!projectName || !sessionId) throw new Error('review.selectProject');
     return readJson<T>(await authenticatedFetch('/api/checkpoints', { method: 'POST', suppressServerErrorToast: true,
       body: JSON.stringify({ ...options, action, project: projectName, sessionId }) }));
   }, [projectName, sessionId]);
@@ -82,7 +89,7 @@ export function ChatReviewProvider({ project: initialProject, session, openGit =
       const response = await authenticatedFetch(`/api/git/status?project=${encodeURIComponent(projectName)}`, { suppressServerErrorToast: true });
       const status = await response.json() as GitStatus;
       if (sequence === gitGeneration.current && key === activeKey.current) setGit(status);
-    } catch { if (sequence === gitGeneration.current && key === activeKey.current) setGit({ error: 'Git 状态读取失败，请刷新重试。' }); }
+    } catch { if (sequence === gitGeneration.current && key === activeKey.current) setGit({ error: 'review.git.readError' }); }
   }, [projectName, bindingKey]);
   const cancelPreview = useCallback(() => {
     previewGeneration.current++;
@@ -163,9 +170,9 @@ export function ChatReviewProvider({ project: initialProject, session, openGit =
       }
     } finally { setRestoring(false); }
   }, [plan, project, restoring, request, refresh, refreshGit, sessionId, bindingKey, cancelPreview, gitOpen]);
-  const value = useMemo<ContextValue>(() => ({ project, sessionId, running, readOnly, panelOpen, tab, checkpointId, filePath, data, git, error, loading, scope, setScope,
+  const value = useMemo<ContextValue>(() => ({ project, sessionId, running, readOnly, panelOpen, tab, checkpointId, filePath, data: localizedData, git, error, loading, scope, setScope,
     bind, open, close: () => { setPanelOpen(false); cancelPreview(); }, refresh, refreshGit, request, preview, undo, plan, cancelPreview, restore, restoring }),
-  [project, sessionId, running, readOnly, panelOpen, tab, checkpointId, filePath, data, git, error, loading, scope, setScope, bind, open, refresh, refreshGit, request, preview, undo, plan, cancelPreview, restore, restoring]);
+  [project, sessionId, running, readOnly, panelOpen, tab, checkpointId, filePath, localizedData, git, error, loading, scope, setScope, bind, open, refresh, refreshGit, request, preview, undo, plan, cancelPreview, restore, restoring]);
   return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 

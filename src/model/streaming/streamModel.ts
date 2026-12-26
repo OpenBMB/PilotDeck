@@ -1,3 +1,4 @@
+import { rejectNativeToolLoading } from "../protocol/toolLoading.js";
 import { sanitizeProviderBody } from "../request/sanitizeProviderBody.js";
 import { MODEL_RETRY_DEFAULTS, StreamRetryBudget } from "../config/retryDefaults.js";
 import { normalizeModelError } from "../errors/normalizeModelError.js";
@@ -23,8 +24,8 @@ import { StreamingCheckpointManager } from "./StreamingCheckpoint.js";
 import { buildLiteLLMContinuationRequest } from "./continuationRequest.js";
 import { requestFingerprint } from "./requestFingerprint.js";
 import { NetworkFetchError, networkFetch } from "../../network/fetch.js";
-import { randomUUID } from "node:crypto";
-import { mergeRequestHeaders, requestContextHeaders, requestHeadersMode, type RequestContext } from "../../network/requestContext.js";
+import { providerHeaders } from "../../network/httpHeaders.js";
+import { resolveCacheHeader, type CacheAffinityContext } from "../cache/CacheAffinity.js";
 
 export type ModelTransport = typeof fetch;
 
@@ -35,12 +36,14 @@ type StreamEndpointSelection = {
 };
 
 export type ModelRuntimeOptions = {
-  requestContext?: RequestContext;
+  cacheAffinity?: CacheAffinityContext;
   fetch?: ModelTransport;
   googleClientFactory?: GoogleClientFactory;
   signal?: AbortSignal;
   streamTimeoutMs?: number;
   retryBudget?: StreamRetryBudget;
+  /** Per-call limit for short auxiliary completions. */
+  requestMaxRetries?: number;
   /** Let Auto try a compatible alternate before replaying a pre-output failure. */
   preferFallbackBeforeOutput?: (error: CanonicalModelError) => boolean;
   onRetryProgress?: (progress: ModelStreamRetryProgress) => void;
@@ -82,10 +85,9 @@ export async function complete(
   config: ModelConfig,
   options: ModelRuntimeOptions = {},
 ) {
-  options = { ...options, requestContext: { ...options.requestContext, operationId: randomUUID() } };
   const nonStreamingRequest = { ...request, stream: false };
   const { provider } = validateModelRequest(nonStreamingRequest, config);
-  const maxRetries = provider.retry?.requestMaxRetries ?? DEFAULT_REQUEST_MAX_RETRIES;
+  const maxRetries = options.requestMaxRetries ?? provider.retry?.requestMaxRetries ?? DEFAULT_REQUEST_MAX_RETRIES;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     throwIfAborted(options.signal);
     try {
@@ -99,7 +101,7 @@ export async function complete(
       }
 
       const body = buildModelRequest(nonStreamingRequest, config);
-      const response = await sendProviderRequest(provider, body, false, options.fetch ?? fetch, options.signal, options);
+      const response = await sendProviderRequest(provider, nonStreamingRequest, config, body, options);
       if (!response.ok) {
         const raw = await readErrorBody(response, options.signal);
         const error = normalizeModelError(provider.id, provider.protocol, raw, response.status);
@@ -131,7 +133,6 @@ export async function* streamModel(
   config: ModelConfig,
   options: ModelRuntimeOptions = {},
 ): AsyncIterable<CanonicalModelEvent> {
-  options = { ...options, requestContext: { ...options.requestContext, operationId: randomUUID() } };
   const streamingRequest = { ...request, stream: true };
   const { provider } = validateModelRequest(streamingRequest, config);
   const budget = options.retryBudget ?? new StreamRetryBudget();
@@ -167,7 +168,7 @@ export async function* streamModel(
       model: currentRequest.model,
       providerBaseUrl: normalizeProviderBaseUrl(provider.url),
       requestFingerprint: requestFingerprint(currentRequest),
-      metadata: { ...currentRequest.metadata, requestOperationId: options.requestContext?.operationId },
+      metadata: currentRequest.metadata,
     };
     const body = buildModelRequest(currentRequest, config);
     if (process.env.PILOTDECK_DUMP_REQUEST === "1") {
@@ -180,7 +181,7 @@ export async function* streamModel(
     }
     let response: Response;
     try {
-      response = await sendProviderRequest(provider, body, true, options.fetch ?? fetch, options.signal, options, endpointSelection);
+      response = await sendProviderRequest(provider, currentRequest, config, body, options, endpointSelection);
     } catch (error) {
       throwIfAborted(options.signal);
       if (isRetryableStreamError(error) && takeRetry(error)) {
@@ -350,7 +351,7 @@ async function sendGoogleCompleteRequest(
     }) as Record<string, unknown>, options.signal);
     const client = (options.googleClientFactory ?? createGoogleClient)({
       ...provider,
-      headers: mergeRequestHeaders(requestContextHeaders(options.requestContext, { mode: provider.requestHeadersMode }), provider.headers),
+      headers: providerHeaders(provider.headers),
     });
     return await client.models.generateContent(body as unknown as GoogleRequestBody);
   } catch (error) {
@@ -378,7 +379,7 @@ async function* streamGoogleProviderRequest(params: {
       model: currentRequest.model,
       providerBaseUrl: normalizeProviderBaseUrl(params.provider.url),
       requestFingerprint: requestFingerprint(currentRequest),
-      metadata: { ...currentRequest.metadata, requestOperationId: params.options.requestContext?.operationId },
+      metadata: currentRequest.metadata,
     };
     const streamAbort = new AbortController();
     const detachAbort = params.options.signal ? forwardAbort(params.options.signal, streamAbort) : undefined;
@@ -409,7 +410,7 @@ async function* streamGoogleProviderRequest(params: {
       // either the idle timeout or the provider's request timeout here.
       const client = (params.options.googleClientFactory ?? createGoogleClient)({
         ...params.provider,
-        headers: mergeRequestHeaders(requestContextHeaders(params.options.requestContext, { mode: params.provider.requestHeadersMode }), params.provider.headers),
+        headers: providerHeaders(params.provider.headers),
         timeoutMs: undefined,
       });
       const streamIdleTimeoutMs = resolveStreamIdleTimeout(params.provider, params.options);
@@ -729,15 +730,36 @@ function delay(ms: number, signal?: AbortSignal): Promise<void> {
 
 const DEFAULT_REQUEST_TIMEOUT_MS = LITELLM_COMPLETION_HTTP_FALLBACK_MS;
 
+function usesNativeToolLoading(body: ReturnType<typeof buildModelRequest>): boolean {
+  return ("input" in body && (body.input.some(item => "type" in item && item.type === "additional_tools")
+    || !!body.tools?.some(tool => tool.type === "tool_search")))
+    || ("messages" in body && !!body.tools?.some(tool => "defer_loading" in tool && tool.defer_loading));
+}
+
+// Gateways may echo the entire input under a validation error. Match the
+// diagnostic fields of a single error, never tool names in the echoed body.
+function rejectsToolLoading(error: unknown): boolean {
+  if (Array.isArray(error)) return error.some(rejectsToolLoading);
+  if (error && typeof error === "object") {
+    const { error: nested, detail, message, msg, type, param, code, loc } = error as Record<string, unknown>;
+    return rejectsToolLoading(nested) || rejectsToolLoading(detail)
+      || rejectsToolLoading([message, msg, type, param, code, loc].join(" "));
+  }
+  return typeof error === "string"
+    && /\b(additional_tools|defer_loading|tool_addition|tool_reference|tool_search(?:_call|_output)?)\b/i.test(error)
+    && /unknown|unrecognized|unexpected|unsupported|not (support(?:ed)?|allowed|permitted)|extra_forbidden|union_tag_invalid|invalid (?:value|type)/i.test(error);
+}
+
 async function sendProviderRequest(
   provider: ProviderConfig,
-  body: unknown,
-  stream: boolean,
-  transport: ModelTransport,
-  signal?: AbortSignal,
-  options?: ModelRuntimeOptions,
+  request: CanonicalModelRequest,
+  config: ModelConfig,
+  body: ReturnType<typeof buildModelRequest>,
+  options: ModelRuntimeOptions,
   endpointSelection?: StreamEndpointSelection,
 ): Promise<Response> {
+  const { signal, fetch: transport = fetch } = options;
+  const stream = !!request.stream;
   const controller = new AbortController();
   // Cancellation must still reach the body after this function returns its headers.
   const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
@@ -753,12 +775,23 @@ async function sendProviderRequest(
     )), effectiveTimeoutMs)
     : undefined;
 
-  const finalBody = sanitizeProviderBody({ ...(body as Record<string, unknown>), ...provider.extraBody });
+  const prepareBody = (payload: typeof body) => sanitizeProviderBody({ ...payload, ...provider.extraBody });
+  const finalBody = prepareBody(body);
+  const toolFallback = request.tools?.some(tool => tool.isToolDirectory) && usesNativeToolLoading(body)
+    ? () => {
+      rejectNativeToolLoading(provider, request.model);
+      return JSON.stringify(prepareBody(buildModelRequest(request, config)));
+    } : undefined;
 
   try {
+    const headers = buildProviderHeaders(provider, finalBody);
+    const affinity = options.cacheAffinity && typeof finalBody.model === "string"
+      ? await resolveCacheHeader(provider, finalBody.model, options.cacheAffinity) : undefined;
+    if (affinity) headers[affinity[0]] = affinity[1];
     const fetchOptions: RequestInit = {
       method: "POST",
-      headers: buildProviderHeaders(provider, finalBody, options?.requestContext),
+      headers,
+      ...(affinity && { redirect: "error" }),
       body: JSON.stringify(finalBody),
       signal: requestSignal,
     };
@@ -768,7 +801,7 @@ async function sendProviderRequest(
       const { stream_options: _usageOptions, ...fallbackBody } = finalBody;
       usageFallbackBody = JSON.stringify(fallbackBody);
     }
-    return await sendWithEndpointFallback(provider, stream, transport, fetchOptions, effectiveTimeoutMs, usageFallbackBody, endpointSelection);
+    return await sendWithEndpointFallback(provider, stream, transport, fetchOptions, effectiveTimeoutMs, usageFallbackBody, endpointSelection, toolFallback);
   } catch (error) {
     if (signal?.aborted) {
       throw createAbortError(signal.reason);
@@ -808,6 +841,7 @@ async function sendWithEndpointFallback(
   timeoutMs: number,
   usageFallbackBody?: string,
   selection?: StreamEndpointSelection,
+  toolFallback?: () => string,
 ): Promise<Response> {
   const endpoints = buildProviderChatEndpointCandidates({ protocol: provider.protocol, baseUrl: provider.url });
   if (selection?.preferred && endpoints.includes(selection.preferred)) {
@@ -827,10 +861,7 @@ async function sendWithEndpointFallback(
   };
   let lastResponse: Response | undefined;
   const dispatch = (endpoint: string, body = fetchOptions.body) => {
-    // Endpoint and parameter fallbacks are distinct wire requests in one operation.
-    const headers = mergeRequestHeaders(fetchOptions.headers as Record<string, string>,
-      requestHeadersMode(provider.requestHeadersMode) === "off" ? {} : { "x-pilotdeck-request-id": randomUUID() });
-    return networkFetch(endpoint, { ...fetchOptions, headers, body }, networkOptions);
+    return networkFetch(endpoint, { ...fetchOptions, body }, networkOptions);
   };
   for (const endpoint of endpoints) {
     if (lastResponse) {
@@ -845,6 +876,16 @@ async function sendWithEndpointFallback(
       // Retry an explicit parameter rejection at this endpoint before trying
       // another address, which could otherwise hide the rejection with a 404.
       response = await dispatch(endpoint, usageFallbackBody);
+    }
+    // A 400 can also trigger URL discovery. Negotiate the format on the
+    // responding endpoint before another URL can mask this error with a 404.
+    if (toolFallback && (response.status === 400 || response.status === 422)
+      && rejectsToolLoading(await readErrorBody(response.clone(), networkOptions.signal))) {
+      if (!canNegotiate()) return response;
+      void response.body?.cancel().catch(() => undefined);
+      fetchOptions.body = toolFallback();
+      toolFallback = undefined;
+      response = await dispatch(endpoint);
     }
     if (await shouldUseEndpointResponse(provider, response, stream, endpoints.length)) {
       if (selection) selection.preferred = endpoint;
@@ -875,11 +916,8 @@ async function shouldUseEndpointResponse(
   }
 }
 
-export function buildProviderHeaders(provider: ProviderConfig, body?: unknown, context?: RequestContext): HeadersInit {
-  const headers: Record<string, string> = mergeRequestHeaders({
-    "content-type": "application/json",
-    ...requestContextHeaders(context, { mode: provider.requestHeadersMode }),
-  }, provider.headers);
+export function buildProviderHeaders(provider: ProviderConfig, body?: unknown): Record<string, string> {
+  const headers = providerHeaders(provider.headers, { "content-type": "application/json" });
 
   // Defensive trim: parseModelConfig already strips whitespace from
   // apiKey, but a programmatic caller could hand a ProviderConfig in

@@ -1778,6 +1778,169 @@
   }
 }
 
+/* Keep the default light artwork and the standalone workspace dialog independent. */
+.dark .onboarding-shell.prototype-shell {
+  color-scheme: dark;
+  --success: #64d8ac;
+  --sidebar-2: var(--pd-neutral-soft);
+
+  .setup-sidebar {
+    background: var(--pd-sidebar-gradient);
+    color: var(--pd-sidebar-ink);
+  }
+
+  .setup-sidebar h2,
+  .privacy-note {
+    color: var(--pd-sidebar-ink);
+  }
+
+  .sidebar-kicker,
+  .progress-rail li:not(.active) {
+    color: var(--pd-muted);
+  }
+
+  .step-marker,
+  .language-icon,
+  .provider-icon {
+    background: var(--pd-neutral-soft);
+    color: var(--pd-muted);
+  }
+
+  .progress-rail li.done .step-marker {
+    background: var(--brand);
+    color: white;
+  }
+
+  .progress-rail li.active .step-marker,
+  .language-option.selected .language-icon,
+  .provider-card.selected .provider-icon {
+    background: var(--pd-accent-soft);
+    color: var(--pd-accent-strong);
+  }
+
+  .privacy-note svg { color: var(--success); }
+  .setup-content { background: var(--surface); }
+
+  .page-intro h1,
+  .language-fieldset legend,
+  .field-group,
+  .model-id-fieldset legend,
+  .model-id-section-label,
+  .selected-model-name,
+  .model-chip,
+  .workspace-form-row,
+  .image-capability-header h2,
+  .image-capability-model,
+  .image-capability-choice {
+    color: var(--ink);
+  }
+
+  .language-option,
+  .provider-card,
+  .connection-form,
+  .button.secondary,
+  .image-capability-modal,
+  .image-capability-cancel {
+    background: var(--pd-elevated);
+    color: var(--ink);
+  }
+
+  :is(.language-option, .provider-card):hover,
+  .button.secondary:hover,
+  .image-capability-cancel:hover,
+  .image-capability-close:hover,
+  .model-chip-remove:hover {
+    background: var(--pd-neutral-hover);
+    color: var(--ink);
+    border-color: var(--pd-control-border);
+  }
+
+  :is(.language-option, .provider-card).selected {
+    background: var(--pd-accent-selected);
+    border-color: var(--pd-focus);
+  }
+
+  .language-option.selected small { color: var(--pd-accent-strong); }
+  .radio-dot { border-color: var(--pd-gray-8); }
+  .provider-card.selected .radio-dot { border-color: var(--brand); }
+
+  /* Monochrome provider SVGs are external images and cannot inherit currentColor. */
+  .provider-card .provider-icon:has(img),
+  .select-control img {
+    background: #f3f5f8;
+  }
+
+  .select-control img {
+    border-radius: 4px;
+    box-shadow: 0 0 0 3px #f3f5f8;
+  }
+
+  .field-group > input,
+  .select-control,
+  .input-with-action,
+  .model-id-search,
+  .workspace-simple-form input,
+  .model-chip-remove {
+    background: var(--surface);
+    border-color: var(--pd-control-border);
+    color: var(--ink);
+  }
+
+  .field-group input,
+  .selected-model-remove:hover:not(:disabled) {
+    color: var(--ink);
+  }
+
+  :is(.field-group > input, .select-control, .input-with-action, .model-id-search, .workspace-simple-form input):focus-within,
+  .model-chip-input:focus {
+    border-color: var(--pd-focus);
+    box-shadow: 0 0 0 3px var(--pd-accent-soft);
+  }
+
+  input::placeholder,
+  .model-id-search input::placeholder,
+  .input-with-action button,
+  .select-control svg,
+  .field-help,
+  .folder-browse-button,
+  .image-capability-close {
+    color: var(--pd-muted);
+  }
+
+  .folder-browse-button:hover { color: var(--pd-accent-strong); }
+
+  .selected-model-row,
+  .image-capability-row {
+    border-color: var(--line);
+    background: var(--surface);
+  }
+
+  .selected-model-test-button { background: var(--pd-accent-soft); }
+  .selected-model-test-button:hover:not(:disabled),
+  .add-model-button:hover { background: var(--pd-accent-hover); }
+  .button.primary:hover:not(:disabled),
+  .image-capability-confirm:hover { background: var(--pd-button-hover); }
+
+  .image-capability-overlay { background: rgb(0 0 0 / 55%); }
+
+  .connection-failure-reason,
+  .workspace-error,
+  .image-capability-icon {
+    background: color-mix(in srgb, var(--pd-danger-ink) 10%, var(--surface));
+    border-color: color-mix(in srgb, var(--pd-danger-ink) 45%, var(--surface));
+    color: var(--pd-danger-ink);
+  }
+
+  .field-error,
+  .selected-model-status.error,
+  .connection-failure-reason span,
+  .workspace-form-row.invalid .workspace-name-help {
+    color: var(--pd-danger-ink);
+  }
+
+  .workspace-form-row.invalid input { border-color: var(--pd-danger-ink); }
+}
+
 .create-workspace-dialog-overlay {
   position: fixed;
   inset: 0;

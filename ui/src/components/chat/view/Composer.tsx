@@ -11,6 +11,7 @@ import type {
   RefObject,
 } from "react";
 import {
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -24,6 +25,7 @@ import {
   Play,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Square,
   type LucideIcon,
 } from "lucide-react";
@@ -178,14 +180,10 @@ export type ComposerProps = {
     decision: {
       allow?: boolean;
       message?: string;
-      rememberEntry?: string | null;
+      saveRules?: boolean;
       updatedInput?: unknown;
     },
   ) => void;
-  handleGrantToolPermission: (suggestion: {
-    entry: string;
-    toolName: string;
-  }) => { success: boolean };
   permissionMode: PermissionMode;
   onPermissionModeChange: (mode: PermissionMode) => void;
   runMode: ChatRunMode;
@@ -257,9 +255,17 @@ const PERMISSION_MODE_OPTIONS: PermissionModeOption[] = [
     mode: "default",
     Icon: DefaultPermissionIcon as LucideIcon,
     labelKey: "input.permissions.default",
-    defaultLabel: "Default Permissions",
+    defaultLabel: "Ask for approval",
     descriptionKey: "input.permissions.defaultDescription",
     defaultDescription: "Ask before risky operations",
+  },
+  {
+    mode: "autoReview",
+    Icon: ShieldCheck,
+    labelKey: "input.permissions.autoReview",
+    defaultLabel: "Review for me",
+    descriptionKey: "input.permissions.autoReviewDescription",
+    defaultDescription: "Review eligible actions and ask you when necessary",
   },
   {
     mode: "bypassPermissions",
@@ -267,7 +273,7 @@ const PERMISSION_MODE_OPTIONS: PermissionModeOption[] = [
     labelKey: "input.permissions.bypassPermissions",
     defaultLabel: "Full Access",
     descriptionKey: "input.permissions.bypassPermissionsDescription",
-    defaultDescription: "Skip confirmations and allow full access",
+    defaultDescription: "Skip personal rules and approvals",
   },
 ];
 
@@ -356,11 +362,11 @@ function formatTokenCount(value: number): string {
   return value.toLocaleString();
 }
 
-function formatContextPercentLabel(percent: number): string {
+function formatContextPercentLabel(percent: number, overBudget: boolean): string {
   if (!Number.isFinite(percent) || percent <= 0) {
     return "0%";
   }
-  if (percent > 100) {
+  if (overBudget) {
     return "100%+";
   }
   return `${percent}%`;
@@ -373,7 +379,6 @@ export function getContextStatus(tokenBudget?: Record<string, unknown> | null): 
   const total = readNumber(tokenBudget?.total) ?? 0;
   const effectiveTotal = readNumber(tokenBudget?.effectiveTotal);
   const budgetTotal = effectiveTotal && effectiveTotal > 0 ? effectiveTotal : total;
-  const visibleTotal = total > 0 ? total : budgetTotal;
   if (budgetTotal <= 0) {
     return {
       known: false,
@@ -389,8 +394,7 @@ export function getContextStatus(tokenBudget?: Record<string, unknown> | null): 
     };
   }
 
-  // Policy severity still follows the effective request budget, while the
-  // visible denominator shows the full model context window when available.
+  // Keep the label, percentage and overflow warning on the same input budget.
   const percent = Math.max(0, Math.round((used / budgetTotal) * 100));
   const snapshotState = typeof tokenBudget?.state === "string" ? tokenBudget.state : null;
   const tone = snapshotState === "blocking"
@@ -406,11 +410,11 @@ export function getContextStatus(tokenBudget?: Record<string, unknown> | null): 
     known: true,
     used,
     total,
-    displayTotal: visibleTotal,
+    displayTotal: budgetTotal,
     percent,
-    percentLabel: formatContextPercentLabel(percent),
+    percentLabel: formatContextPercentLabel(percent, used > budgetTotal),
     usedLabel: formatTokenCount(used),
-    totalLabel: formatTokenCount(visibleTotal),
+    totalLabel: formatTokenCount(budgetTotal),
     state: snapshotState === "blocking" || snapshotState === "warning" ? snapshotState : "ok",
     tone,
   };
@@ -530,7 +534,6 @@ export default function Composer({
   onModelSelectionChange,
   pendingPermissionRequests,
   handlePermissionDecision,
-  handleGrantToolPermission,
   permissionMode,
   onPermissionModeChange,
   runMode,
@@ -658,11 +661,20 @@ export default function Composer({
   const attachmentLimitError = imageErrors.get(MAX_ATTACHMENTS_ERROR_KEY);
   const modelBlocksSubmission = !isModelSelectionReady && !canSubmitWithoutModel;
   const disabled = !hasDraftContent || isSubmitPending || hasPendingAttachments || hasUploadingImages || modelBlocksSubmission || !isPermissionModeReady;
+  const [showStopWait, setShowStopWait] = useState(false);
+  useEffect(() => {
+    if (!isAbortPending) { setShowStopWait(false); return; }
+    const timer = setTimeout(() => setShowStopWait(true), 750);
+    return () => clearTimeout(timer);
+  }, [isAbortPending]);
   const primaryAction = getComposerPrimaryAction({
     isLoading,
     isInputQueuePaused,
     hasDraftContent,
   });
+  const stopTitle = isAbortPending
+    ? t("input.stopping", { defaultValue: "Stopping..." })
+    : t("input.stop", { defaultValue: "Stop" });
   const sendTitle =
     hasUploadingImages
       ? (t("input.uploading", { defaultValue: "Uploading…" }) as string)
@@ -811,7 +823,6 @@ export default function Composer({
         <PermissionRequestsBanner
           pendingPermissionRequests={pendingPermissionRequests}
           handlePermissionDecision={handlePermissionDecision}
-          handleGrantToolPermission={handleGrantToolPermission}
           onPlanExecutionApproved={onPlanExecutionApproved}
         />
 
@@ -831,47 +842,6 @@ export default function Composer({
               compact && "pd-composer-compact",
             )}
           >
-            {attachedImages.length > 0 || fileReferences.length > 0 ? (
-              <div className="pd-composer-attachment-panel mb-2 overflow-hidden rounded-lg border border-neutral-200 bg-neutral-50 p-2 dark:border-neutral-800 dark:bg-neutral-900">
-                <div className="flex flex-wrap gap-2">
-                  {fileReferences.map((reference) => (
-                    <DocumentReferenceChip
-                      key={reference.id}
-                      reference={reference}
-                      className="pd-composer-reference-chip sm:max-w-[520px]"
-                      removeLabel={
-                        t("documentReferences.remove", {
-                          defaultValue: "Remove reference",
-                        }) as string
-                      }
-                      openLabel={
-                        t("documentReferences.open", {
-                          name: reference.source.fileName,
-                          defaultValue: "Open {{name}}",
-                        }) as string
-                      }
-                      onOpen={
-                        onOpenDocumentReference
-                          ? () =>
-                              onOpenDocumentReference(
-                                reference.source.relativePath,
-                              )
-                          : undefined
-                      }
-                      onRemove={() => onRemoveDocumentReference(reference.id)}
-                    />
-                  ))}
-                  {attachedImages.length > 0 && <ComposerAttachments files={attachedImages}
-                    uploading={uploadingImages} errors={imageErrors} onRemove={onRemoveImage} onRetry={onRetryImage} />}
-                </div>
-                {attachmentLimitError ? (
-                  <div className="mt-2 text-xs text-amber-600 dark:text-amber-300">
-                    {attachmentLimitError}
-                  </div>
-                ) : null}
-              </div>
-            ) : null}
-
             {showFileDropdown ? createPortal(
               <div ref={fileMenu.panelRef} style={fileMenu.style} className="shadow-black/10 flex flex-col overflow-hidden rounded-xl border border-[var(--pd-accent-border,#ddd6fe)] bg-white p-2 shadow-xl dark:border-[var(--pd-accent-border,#4c1d95)] dark:bg-neutral-900">
                 <div className="flex items-center justify-between px-2 pb-2 pt-1">
@@ -976,7 +946,7 @@ export default function Composer({
             <div
               {...getRootProps()}
               className={cn(
-                "pd-composer-input-surface group relative z-10 rounded-xl border bg-white p-2 shadow-sm transition-colors",
+                "pd-composer-input-surface group relative z-10 rounded-[18px] border bg-white p-2 shadow-sm transition-colors",
                 "border-neutral-200 focus-within:border-neutral-300",
                 "dark:border-neutral-800 dark:bg-neutral-900 dark:focus-within:border-neutral-700",
                 isDragActive &&
@@ -999,6 +969,45 @@ export default function Composer({
                   event.currentTarget.value = "";
                 }}
               />
+
+              {attachedImages.length > 0 || fileReferences.length > 0 ? (
+                <div className="pd-composer-attachment-panel min-w-0">
+                  {attachedImages.length > 0 && (
+                    <ComposerAttachments
+                      files={attachedImages}
+                      uploading={uploadingImages}
+                      errors={imageErrors}
+                      onRemove={onRemoveImage}
+                      onRetry={onRetryImage}
+                    />
+                  )}
+                  {fileReferences.length > 0 && (
+                    <div className="flex flex-wrap gap-2 px-2 py-1">
+                      {fileReferences.map((reference) => (
+                        <DocumentReferenceChip
+                          key={reference.id}
+                          reference={reference}
+                          className="pd-composer-reference-chip sm:max-w-[520px]"
+                          removeLabel={t("documentReferences.remove", { defaultValue: "Remove reference" })}
+                          openLabel={t("documentReferences.open", {
+                            name: reference.source.fileName,
+                            defaultValue: "Open {{name}}",
+                          })}
+                          onOpen={onOpenDocumentReference
+                            ? () => onOpenDocumentReference(reference.source.relativePath)
+                            : undefined}
+                          onRemove={() => onRemoveDocumentReference(reference.id)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                  {attachedImages.length > 0 && attachmentLimitError && (
+                    <div role="alert" className="px-2 py-1 text-xs text-[var(--pd-warning-ink)]">
+                      {attachmentLimitError}
+                    </div>
+                  )}
+                </div>
+              ) : null}
 
               {selectedFileMentions.length > 0 ||
               selectedSkills.length > 0 ||
@@ -1139,6 +1148,9 @@ export default function Composer({
                 />
               </div>
 
+              {isAbortPending && showStopWait && (
+                <div role="status" className="px-2 text-right text-xs text-muted-foreground">{t("input.stopWait")}</div>
+              )}
               <div className="pd-composer-control-row flex flex-wrap items-center gap-x-2 gap-y-1 px-1 pt-1">
                 <div className="pd-composer-toolbar-left flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                   <div>
@@ -1764,7 +1776,7 @@ export default function Composer({
                         aria-label={t('input.contextStatusTitle', { defaultValue: 'Context window' })}
                         className="pd-context-popover"
                       >
-                        <ContextPanel target={contextTarget} used={contextStatus.used} total={contextStatus.displayTotal}
+                        <ContextPanel target={contextTarget} used={contextStatus.used} total={contextStatus.displayTotal} windowTokens={contextStatus.total}
                           percent={contextStatus.percent} percentLabel={contextStatus.percentLabel} />
                       </div>, document.body
                     ) : null}
@@ -1775,20 +1787,13 @@ export default function Composer({
                       type="button"
                       onClick={onAbortSession}
                       disabled={isAbortPending || !canAbortSession}
+                      aria-busy={isAbortPending}
+                      aria-label={stopTitle}
+                      title={stopTitle}
                       className={cn(
-                        "inline-flex h-8 w-8 items-center justify-center rounded-lg bg-red-500 text-white transition hover:bg-red-600",
-                        isAbortPending &&
-                          "cursor-wait opacity-70 hover:bg-red-500",
+                        "pd-composer-action",
+                        isAbortPending ? "cursor-wait opacity-70" : "disabled:opacity-40",
                       )}
-                      title={
-                        isAbortPending
-                          ? (t("input.stopping", {
-                              defaultValue: "Stopping...",
-                            }) as string)
-                          : (t("input.stop", {
-                              defaultValue: "Stop",
-                            }) as string)
-                      }
                     >
                       {isAbortPending ? (
                         <Loader2
@@ -1796,11 +1801,7 @@ export default function Composer({
                           strokeWidth={2.25}
                         />
                       ) : (
-                        <Square
-                          className="h-3.5 w-3.5"
-                          strokeWidth={2.5}
-                          fill="currentColor"
-                        />
+                        <Square size={12} fill="currentColor" aria-hidden="true" />
                       )}
                     </button>
                   ) : primaryAction === "resume" ? (
@@ -1808,7 +1809,7 @@ export default function Composer({
                       type="button"
                       onClick={onResumeInputQueue}
                       disabled={!isModelSelectionReady || !isPermissionModeReady}
-                      className="home-send-button disabled:opacity-40 disabled:grayscale"
+                      className="pd-composer-action disabled:opacity-40 disabled:grayscale"
                       title={sendTitle}
                       aria-label={sendTitle}
                     >
@@ -1821,7 +1822,7 @@ export default function Composer({
                       aria-label={sendTitle}
                       aria-busy={isSubmitPending || hasUploadingImages}
                       className={cn(
-                        "home-send-button disabled:opacity-40",
+                        "pd-composer-action disabled:opacity-40",
                         modelBlocksSubmission && "grayscale",
                         (isSubmitPending || hasUploadingImages) && "cursor-wait",
                       )}
@@ -1833,21 +1834,7 @@ export default function Composer({
                           strokeWidth={2.25}
                         />
                       ) : (
-                        <svg
-                          aria-hidden="true"
-                          className="icon"
-                          fill="none"
-                          height="18"
-                          stroke="currentColor"
-                          strokeLinecap="round"
-                          strokeLinejoin="round"
-                          strokeWidth="1.8"
-                          viewBox="0 0 24 24"
-                          width="18"
-                        >
-                          <path d="M14.536 21.686a.5.5 0 0 0 .937-.024l6.5-19a.496.496 0 0 0-.635-.635l-19 6.5a.5.5 0 0 0-.024.937l7.93 3.18a2 2 0 0 1 1.112 1.11z" />
-                          <path d="m21.854 2.147-10.94 10.939" />
-                        </svg>
+                        <ArrowUp size={22} strokeWidth={2.25} aria-hidden="true" />
                       )}
                     </button>
                   )}

@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { RemoteInstructionDiscovery } from '../../src/runtime/workspace/RemoteInstructionDiscovery.js';
+import { join, resolve } from 'node:path';
 import test from 'node:test';
 import { SshConnection, SshWorkspace } from '../../src/runtime/workspace/SshWorkspace.js';
 import { PortForwards } from '../../src/runtime/workspace/PortForwards.js';
@@ -61,7 +63,7 @@ test('Linux external file changes stream and loopback HTTP forwarding recovers o
     ssh(`rm -rf ${root}`);
   }
 });
-test('Linux SSH install, files and PTY state survive loss of the local connection', { skip: !host, timeout: 120_000 }, async () => {
+test('Linux SSH install, files and PTY state survive loss of the local connection', { skip: !host, timeout: 120_000 }, async t => {
   const profile = { id: randomUUID(), name: 'Isolated SSH test', host: host! };
   const ssh = (command: string) => execFileSync('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', host!, command], { encoding: 'utf8', timeout: 30_000 }).trim();
   const root = ssh('mktemp -d /tmp/pilotdeck-remote-test.XXXXXXXX');
@@ -71,7 +73,10 @@ test('Linux SSH install, files and PTY state survive loss of the local connectio
   let second: SshConnection | undefined, workerPid: number | undefined, terminalId: string | undefined;
   const owner = randomUUID();
   try {
-    const hello = await connection.connect(); workerPid = (hello as any).pid;
+    connection.preconnect();
+    const hello = await connection.connectProject(); workerPid = (hello as any).pid;
+    const fileStream = (connection as any).bulk.child;
+    assert.ok(fileStream, 'project selection opens the file stream before any file operation');
     assert.equal(hello.platform, 'linux');
     const workspace = new SshWorkspace(connection, root);
     const filesystem = new SshWorkspace(connection, '/');
@@ -86,6 +91,7 @@ test('Linux SSH install, files and PTY state survive loss of the local connectio
     assert.equal(ssh(`readlink /proc/${workerPid}/exe`), `${server}/bin/${generation}/pilotdeck-worker`);
     const version = await workspace.write('hello.txt', Buffer.from('hello'), null);
     assert.equal((await workspace.read('hello.txt')).bytes.toString(), 'hello');
+    assert.equal((connection as any).bulk.child, fileStream, 'the first file operations reuse the warm stream');
     await assert.rejects(workspace.write('hello.txt', Buffer.from('overwrite'), null), /CONFLICT/);
     await workspace.write('hello.txt', Buffer.from('updated'), version.version);
     terminalId = (await workspace.spawn(owner, 'bash --noprofile --norc -i', true)).processId;
@@ -94,10 +100,84 @@ test('Linux SSH install, files and PTY state survive loss of the local connectio
     let output = '', offset = 0;
     while (!/FIRST:\d+:retained:\/tmp/.test(output)) { const result = await workspace.observe(owner, terminalId, offset, 0, 1000); offset = result.stdout.nextOffset; output += Buffer.from(result.stdout.data, 'base64').toString(); }
     const pid = /FIRST:(\d+):retained/.exec(output)![1];
+    const task = await workspace.spawn(owner, 'exit 17', false, undefined, undefined, 'test-project');
+    const taskExit = await workspace.observe(owner, task.processId, 0, 0, 3000);
+    assert.equal(taskExit.exitCode, 17);
+    const modelRoot = root + '/synthetic-model';
+    ssh(`mkdir ${modelRoot}; cd ${modelRoot}; for n in $(seq 1 48); do truncate -s 1G part-$n; done; truncate -s 8M download.log; printf test > settings.txt`);
+    const snapshot = await new SshWorkspace(connection, modelRoot).call('fs.checkpoint');
+    assert.equal(snapshot.entries.length, 50);
+    assert.deepEqual(snapshot.entries.filter((e: any) => e.data).map((e: any) => e.path), ['settings.txt']);
+    assert.ok(Buffer.byteLength(JSON.stringify(snapshot)) < 16000);
+    // Exercise the picker and watch limits independently of model file size.
+    const flat = new SshWorkspace(connection, root + '/flat');
+    ssh(`mkdir ${root}/flat && cd ${root}/flat && python3 -c 'import os; open("seed","w").close(); [os.link("seed",str(i)) for i in range(10000)]'`);
+    const names = new Set<string>();
+    let pageOffset = 0;
+    for (let i = 0; i < 21; i++) {
+      const result = await flat.call('fs.list', { limit: 500, offset: pageOffset });
+      for (const entry of result.entries) names.add(entry.name);
+      if (i < 20) assert.equal(result.nextOffset, pageOffset + 500);
+      else assert.equal(result.nextOffset, undefined);
+      pageOffset = result.nextOffset;
+    }
+    assert.equal(names.size, 10001);
+    const deep = 'd/'.repeat(66);
+    ssh(`mkdir -p ${root}/oversized/${deep} ${root}/filtered/.cache/${deep}`);
+    const oversized = new SshWorkspace(connection, root + '/oversized');
+    assert.equal((await oversized.call('fs.watch', { waitMs: 0 })).manual, true);
+    assert.deepEqual(await oversized.call('fs.checkpoint'), { limited: true });
+    assert.equal((await oversized.run(owner, 'pwd')).exitCode, 0);
+    assert.equal((await connection.connect()).epoch, hello.epoch);
+    assert.ok((await new SshWorkspace(connection, root + '/filtered').call('fs.watch', { waitMs: 0 })).cursor);
+    const home = await mkdtemp(join(tmpdir(), 'pilotdeck-ssh-rules-'));
+    const instructions = new RemoteInstructionDiscovery(join(home, 'project'), home, new SshWorkspace(connection, modelRoot));
+    t.after(() => rm(home, { recursive: true, force: true }));
+    const remoteRules = async () => (await instructions.discover()).filter(l => l.path.startsWith(modelRoot + '/')).map(l => l.content);
+    assert.deepEqual(await remoteRules(), []);
+    ssh(`printf first > ${modelRoot}/PILOTDECK.md`);
+    assert.deepEqual(await remoteRules(), ['first']);
+    assert.deepEqual(await remoteRules(), ['first']);
+    ssh(`printf other > ${modelRoot}/PILOTDECK.md`);
+    // A blocked bulk response must not delay a process observation.
+    const bulk = (connection as any).bulk.child;
+    bulk.stdout.pause();
+    const abort = new AbortController();
+    const transfer = workspace.read('synthetic-model/download.log', abort.signal);
+    try {
+      await delay(100);
+      assert.deepEqual(await remoteRules(), ['other'], 'rule refresh bypasses a blocked bulk transfer');
+      const jobs = await workspace.call('process.list', { owner }, { timeoutMs: 3000 });
+      assert.ok(jobs.processes.some((job: any) => job.id === task.processId && job.exitCode === 17));
+    } finally {
+      abort.abort();
+      await assert.rejects(transfer, { name: 'AbortError' });
+      bulk.stdout.resume();
+    }
+    assert.equal((await workspace.read('hello.txt')).bytes.toString(), 'updated');
+    const control = (connection as any).child;
+    control.stdout.pause();
+    try {
+      const warnings: string[] = [];
+      const start = Date.now();
+      const fallback = await instructions.discover(undefined, w => warnings.push(w.code));
+      const elapsed = Date.now() - start;
+      assert.deepEqual(warnings, ['remote_instructions_timeout']);
+      assert.ok(elapsed < 5000, 'instruction timeout is independent of the ordinary RPC timeout');
+      assert.ok(fallback.some(l => l.content.includes(modelRoot)));
+      assert.ok(!fallback.some(l => l.content === 'other'));
+      console.log(JSON.stringify({ instructionTimeoutMs: elapsed }));
+    } finally { control.stdout.resume(); }
+    assert.deepEqual(await remoteRules(), ['other'], 'late replies cannot replace the next check');
+    ssh(`rm ${modelRoot}/PILOTDECK.md`);
+    assert.deepEqual(await remoteRules(), []);
     connection.dispose();
     second = new SshConnection(profile, undefined, server);
     assert.equal((await second.connect()).epoch, hello.epoch, 'the server process survives a completely new desktop connection');
     const reattached = new SshWorkspace(second, root);
+    const retained = await reattached.call('process.tasks', { project: 'test-project' });
+    assert.equal(retained.tasks[0].id, task.processId);
+    assert.equal(retained.tasks[0].exitCode, 17);
     await reattached.call('process.input', { owner, processId: terminalId, data: Buffer.from("printf '\\nSECOND:%s:%s:%s\\n' \"$$\" \"$PD_TEST\" \"$PWD\"\n").toString('base64') });
     output = '';
     while (!output.includes(`SECOND:${pid}:retained:/tmp`)) { const result = await reattached.observe(owner, terminalId, offset, 0, 1000); offset = result.stdout.nextOffset; output += Buffer.from(result.stdout.data, 'base64').toString(); }

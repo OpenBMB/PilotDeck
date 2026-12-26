@@ -183,7 +183,7 @@ export function useChatProviderState({ selectedProject, selectedSession }: UseCh
   }, [subscribe]);
 
   const cyclePermissionMode = useCallback(() => {
-    void permissionState.setPermissionMode(permissionState.permissionMode === 'default' ? 'bypassPermissions' : 'default').catch(() => {});
+    void permissionState.setPermissionMode(permissionState.permissionMode === 'default' ? 'autoReview' : permissionState.permissionMode === 'autoReview' ? 'bypassPermissions' : 'default').catch(() => {});
   }, [permissionState.permissionMode, permissionState.setPermissionMode]);
 
 

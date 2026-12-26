@@ -16,13 +16,17 @@ export function remoteFolderSource(profile: SshProfile): FolderBrowserSource {
   const base = `/remote/connections/${encodeURIComponent(profile.id)}`;
   return {
     key: `ssh:${profile.id}`, label: profile.name,
-    async browse(path) {
-      const data = await remoteJson<{ path: string; entries: FolderSuggestion[] }>(await api.get(`${base}/browse?path=${encodeURIComponent(path)}`));
-      return { path: data.path, suggestions: data.entries };
+    async browse(path, offset) {
+      const page = offset === undefined ? '' : `&offset=${offset}`;
+      const data = await remoteJson<{ path: string; entries: FolderSuggestion[]; nextOffset?: number }>(
+        await api.get(`${base}/browse?path=${encodeURIComponent(path)}${page}`));
+      return { path: data.path, suggestions: data.entries, nextOffset: data.nextOffset };
     },
     async createFolder(path) {
       const split = path.lastIndexOf('/');
-      return (await remoteJson<{ path: string }>(await api.post(`${base}/folders`, { parentPath: path.slice(0, split) || '/', name: path.slice(split + 1) }))).path;
+      const response = await api.post(`${base}/folders`, { parentPath: path.slice(0, split) || '/', name: path.slice(split + 1) });
+      if (response.status === 409) return null;
+      return (await remoteJson<{ path: string }>(response)).path;
     },
     async preview(path) { return remoteJson<FolderPreview>(await api.get(`${base}/preview?path=${encodeURIComponent(path)}`)); },
   };

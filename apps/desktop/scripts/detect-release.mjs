@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
 import { appendFileSync } from "node:fs";
+import { isDeveloperDoc, isTestInput } from "./build-inputs.mjs";
 import { buildDateVersion, buildReleaseTag, formatReleaseDate, parseRevision } from "./release-version.mjs";
 
 const git = (...args) => execFileSync("git", args, { encoding: "utf8" }).trim();
@@ -20,6 +21,8 @@ const productionPaths = [
   "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.json",
   "Dockerfile", "docker-entrypoint.sh", ".dockerignore",
   ".github/workflows/desktop-assets.yml", ".github/workflows/remote-worker.yml",
+  ".github/workflows/desktop-package-linux.yml", ".github/workflows/desktop-package-macos.yml",
+  ".github/workflows/desktop-package-windows.yml",
   ".github/workflows/desktop-build.yml", ".github/workflows/desktop-windows.yml",
   ".github/workflows/desktop-linux.yml", ".github/workflows/desktop-macos.yml",
   ".github/workflows/release.yml", ".github/workflows/release-retry.yml",
@@ -27,7 +30,8 @@ const productionPaths = [
 
 const shouldBuild = process.env.FORCE_RELEASE === "true"
   || !latestTag
-  || git("diff", "--name-only", `refs/tags/${latestTag}^{commit}`, sourceSha, "--", ...productionPaths) !== "";
+  || git("diff", "--name-only", "--no-renames", "-z", `refs/tags/${latestTag}^{commit}`, sourceSha, "--", ...productionPaths)
+    .split("\0").some(file => file && !isDeveloperDoc(file) && !isTestInput(file));
 
 const requestedRevision = process.env.REQUESTED_REVISION?.trim();
 let revision = parseRevision(requestedRevision);

@@ -972,9 +972,6 @@ function MessagesPane({
 
   const renderMessageItem = useCallback((item: KeyedRenderableMessageItem) => {
     const previousMessage = item.renderIndex > 0 ? keyedMessageItems[item.renderIndex - 1].message : null;
-    const nextMessage = item.renderIndex < keyedMessageItems.length - 1
-      ? keyedMessageItems[item.renderIndex + 1].message
-      : null;
     const isLast = !isAssistantWorking && item.renderIndex === keyedMessageItems.length - 1;
     const forkCarriedMessageCount = countForkCarriedMessages(
       renderableMessages,
@@ -1015,6 +1012,8 @@ function MessagesPane({
       return true;
     })();
 
+    // Trace children own their tool details. The parent owns the process
+    // disclosure and attachments, which are rebuilt on each streaming update.
     const renderRow = (rowItem: RenderableMessageItem, inTrace = false) => rowItem.message.isCompactBoundary ? (
       <CompactProcessRow message={rowItem.message} running={Boolean(item.turnTrace?.isLive)} />
     ) : rowItem.mediaArtifact ? (
@@ -1025,10 +1024,18 @@ function MessagesPane({
         message={rowItem.message}
         animateTextOnMount={liveReplyKeys.has(getIntrinsicMessageKey(rowItem.message) || "")}
         presentedReplyKeys={presentedReplyKeys}
-        prevMessage={previousMessage}
-        nextMessage={nextMessage}
-        beforeProcessAttachments={rowItem.beforeProcessAttachments}
-        afterProcessAttachments={rowItem.afterProcessAttachments}
+        prevMessageType={previousMessage?.type ?? null}
+        {...((!inTrace || rowItem.message.isSubagentContainer) && {
+          beforeProcessAttachments: rowItem.beforeProcessAttachments,
+          afterProcessAttachments: rowItem.afterProcessAttachments,
+          isProcessExpanded,
+          onProcessExpandedChange: handleProcessExpandedChange,
+          onOpenSubagentDetail: handleOpenSubagentDetail,
+          subagentActivityById,
+          subagentThinkingById,
+          onFork,
+          onRegenerate,
+        })}
         provider={provider}
         selectedProject={selectedProject}
         createDiff={createDiff}
@@ -1039,16 +1046,10 @@ function MessagesPane({
         showThinking={showThinking}
         inlineThinking={inlineThinking}
         autoScrollToBottom={autoScrollToBottom}
-        isProcessExpanded={isProcessExpanded}
-        onProcessExpandedChange={handleProcessExpandedChange}
         isToolSectionExpanded={isToolSectionExpanded}
         onToolSectionExpandedChange={handleToolSectionExpandedChange}
-        onOpenSubagentDetail={handleOpenSubagentDetail}
-        subagentActivityById={subagentActivityById}
-        subagentThinkingById={subagentThinkingById}
         isSessionRunning={isAssistantWorking && (!inTrace || Boolean(item.turnTrace?.isLive))}
         sessionRuntimeState={inTrace && !item.turnTrace?.isLive ? 'inactive' : messageSessionRuntimeState}
-        onFork={onFork}
         forkCarriedMessageCount={forkCarriedMessageCount}
         forkDisabled={forkDisabled}
         showAssistantActions={!inTrace && showAssistantActions}
@@ -1058,7 +1059,6 @@ function MessagesPane({
           && !inTrace
           && item.itemKey === lastUserMessageItemKey
         )}
-        onRegenerate={onRegenerate}
       />
     );
 

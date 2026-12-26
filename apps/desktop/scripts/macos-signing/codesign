@@ -1,0 +1,30 @@
+#!/bin/bash
+# Used only on the signed macOS packaging step. Leave inspection and verification
+# to the system tool, including their original stdout and stderr streams.
+set -u
+sign_with_timestamp() {
+  local tool="$1" attempt message status
+  shift
+  for attempt in 1 2 3; do
+    if message=$("$tool" "$@" 2>&1 >&3); then
+      if [[ -n "$message" ]]; then printf '%s\n' "$message" >&2; fi
+      return 0
+    else
+      status=$?
+    fi
+    printf '%s\n' "$message" >&2
+    if [[ "$message" != *": A timestamp was expected but was not found." || "$attempt" == 3 ]]; then
+      return "$status"
+    fi
+    echo "Retrying codesign after missing timestamp (attempt $((attempt + 1))/3)" >&2
+    sleep "$((attempt * 2))"
+  done
+} 3>&1
+
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  if [[ "${1:-}" == --sign && " $* " == *" --timestamp "* ]]; then
+    sign_with_timestamp /usr/bin/codesign "$@"
+  else
+    exec /usr/bin/codesign "$@"
+  fi
+fi

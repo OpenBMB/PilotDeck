@@ -4,9 +4,9 @@ A static Rust executable providing directory-scoped file operations, regular-exp
 
 - `src/main.rs`: `serve`, `connect` and `--version` entry points.
 - `src/server.rs`: authenticated-user socket ownership, bootstrap lock, RPC framing, bounded concurrency, mutation deduplication and idle shutdown.
-- `src/files.rs`: capability-based path resolution, bounded reads/scans, expected-version writes and atomic publication.
-- `src/watches.rs`: bounded native recursive file notifications, revision cursors and idle watch cleanup.
-- `src/processes.rs`: PTY/process ownership, bounded output/input, exit observation, resize, cancellation and reconnect leases.
+- `src/files.rs`: capability-based path resolution, bounded reads/scans, conditional instruction snapshots, checkpoint fingerprints and previews, expected-version writes and atomic publication.
+- `src/watches.rs`: bounded native directory watches, subtree exclusions, manual refresh fallback, revision cursors and idle watch cleanup.
+- `src/processes.rs`: PTY/process ownership, project task summaries, start reconciliation, bounded output/input, exit observation, resize, cancellation and reconnect leases.
 
 The desktop installs the Worker in `~/.pilotdeck-server/bin/<sha256>/`. `connect|serve <absolute-server-directory> <sha256>` uses `run/<short-hash>/` for the socket/lock and `logs/<short-hash>/` for daemon logs. There is no legacy-path discovery or migration; local developer tests pass an isolated server directory.
 

@@ -23,7 +23,6 @@ agent: { model: test/model, maxContextTokens: 32768, maxOutputTokens: 4096 }
 extension:
   builtinPluginsEnabled: { windows-skills: false, browser-use: false, funasr: false }
 memory: { enabled: false }
-telemetry: { enabled: false }
 model:
   providers:
     test:

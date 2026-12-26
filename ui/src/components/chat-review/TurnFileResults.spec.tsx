@@ -1,9 +1,8 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { I18nextProvider } from 'react-i18next';
-import { createTestI18n } from '../../i18n/testInstance';
 import type { Project, ProjectSession } from '../../types/app';
 import type { ChatFileArtifact } from '../chat/types/types';
+import { renderReview as render, reviewI18n } from './reviewTestUtils';
 import { ChatReviewProvider, type CheckpointSummary } from './ChatReviewContext';
 import TurnFileResults from './TurnChangesCard';
 import { mergeTurnFiles } from './turnFiles';
@@ -11,7 +10,6 @@ import { isInternalReviewPath } from './reviewFiles';
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), sha: vi.fn(), download: vi.fn() }));
 vi.mock('../../utils/api', () => ({ authenticatedFetch: mocks.fetch, api: { fileContentSha256: mocks.sha, fileDownloadUrl: mocks.download } }));
-const zh = await createTestI18n('zh-CN');
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 const project = { name: 'workspace', fullPath: '/workspace', displayName: 'Workspace' } as Project;
 const artifact = (path: string): ChatFileArtifact => ({ id: path, name: path.split('/').at(-1)!, path, operation: 'created', source: 'tool', status: 'complete', size: 120, sha256: 'hash', createdAt: '2026-10-09T00:00:00Z' });
@@ -19,7 +17,7 @@ const checkpoint = {
   id: 'checkpoint', phase: 'after', turnId: 'turn', sessionId: 'session', workspace: '/workspace', version: 1, createdAt: '2026-10-09T00:00:00Z', status: 'complete', unprotected: 0,
   changes: ['report.pdf', 'config.json', 'note.md', 'obsolete.txt'].map(path => ({ path, operation: path === 'obsolete.txt' ? 'deleted' : 'updated', source: 'file_tool', added: 1, removed: 1, restorable: true, binary: path.endsWith('.pdf') })),
 } as CheckpointSummary;
-function setup(restored = false, i18n = zh) {
+function setup(restored = false) {
   mocks.sha.mockResolvedValue({ ok: true, headers: new Headers({ 'X-PilotDeck-Content-SHA256': 'hash' }) });
   mocks.fetch.mockImplementation(async (url: string, options?: { body?: string }) => {
     const input = options?.body ? JSON.parse(options.body) : {};
@@ -29,7 +27,7 @@ function setup(restored = false, i18n = zh) {
     } : {} };
   });
   const onBrowse = vi.fn();
-  const view = render(<ChatReviewProvider project={project} session={{ id: 'session' } as ProjectSession} onOpen={() => {}}><TurnFileResults turnId="turn" artifacts={[artifact('/workspace/report.pdf'), artifact('./config.json'), artifact('note.md')]} onBrowse={onBrowse} /></ChatReviewProvider>, { wrapper: ({ children }) => <I18nextProvider i18n={i18n}>{children}</I18nextProvider> });
+  const view = render(<ChatReviewProvider project={project} session={{ id: 'session' } as ProjectSession} onOpen={() => {}}><TurnFileResults turnId="turn" artifacts={[artifact('/workspace/report.pdf'), artifact('./config.json'), artifact('note.md')]} onBrowse={onBrowse} /></ChatReviewProvider>);
   return { ...view, onBrowse };
 }
 
@@ -63,15 +61,16 @@ it('renders one expandable card and keeps preview and reference actions on the s
   window.removeEventListener('pilotdeck:add-workspace-file-mention', reference);
 });
 
-it('labels checkpoint changes and their actions in English', async () => {
-  setup(false, await createTestI18n('en'));
+it('labels checkpoint changes and their file actions in English', async () => {
+  await reviewI18n.changeLanguage('en');
+  setup();
   const card = within(screen.getByRole('region', { name: 'Files this turn' }));
   await card.findByText('4 files changed');
   expect(card.getAllByText('Modified')).toHaveLength(3);
   fireEvent.click(card.getByRole('button', { name: 'Show 1 more file' }));
   expect(card.getByText('Deleted')).toBeTruthy();
   fireEvent.click(card.getByRole('button', { name: 'File actions for config.json' }));
-  expect(screen.getByRole('menuitem', { name: 'View historical changes' })).toBeTruthy();
+  expect(screen.getByRole('menuitem', { name: 'View past changes' })).toBeTruthy();
 });
 
 it('offers undoing the restoration instead of repeating the completed restore', async () => {
@@ -84,9 +83,10 @@ it('offers undoing the restoration instead of repeating the completed restore', 
   expect(JSON.parse(request.body).operationId).toBe('restoration');
 });
 
-it('shows legacy file results in the selected language and updates them when it changes', async () => {
-  const i18n = await createTestI18n('en');
-  render(<I18nextProvider i18n={i18n}><TurnFileResults artifacts={[artifact('report.pdf')]} project={project} onBrowse={vi.fn()} /></I18nextProvider>);
+it('updates legacy file labels in place without inventing a restore or a change count', async () => {
+  await reviewI18n.changeLanguage('en');
+  const onBrowse = vi.fn();
+  render(<TurnFileResults artifacts={[artifact('report.pdf')]} project={project} onBrowse={onBrowse} />);
   const card = screen.getByRole('region', { name: 'Files this turn' });
   expect(within(card).getByText('Files this turn · 1')).toBeTruthy();
   expect(within(card).getByText('Added')).toBeTruthy();
@@ -94,11 +94,13 @@ it('shows legacy file results in the selected language and updates them when it 
   expect(within(card).queryByRole('button', { name: 'Undo' })).toBeNull();
   expect(within(card).queryByRole('button', { name: 'View changes' })).toBeNull();
 
-  await act(async () => { await i18n.changeLanguage('zh-CN'); });
+  await act(async () => { await reviewI18n.changeLanguage('zh-CN'); });
   expect(screen.getByRole('region', { name: '本轮文件' })).toBe(card);
-  expect(within(card).getByText('本轮文件 · 1')).toBeTruthy();
   expect(within(card).getByText('新增')).toBeTruthy();
   expect(within(card).getByRole('button', { name: 'report.pdf 的文件操作' })).toBeTruthy();
+  expect(screen.getByText('本轮文件 · 1')).toBeTruthy();
+  expect(screen.queryByText('撤销')).toBeNull();
+  expect(screen.queryByText('查看变更')).toBeNull();
 });
 
 it('hides internal files from both historical checkpoints and artifacts without hiding other dotfiles', () => {
