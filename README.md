@@ -305,7 +305,7 @@ PilotDeck ships an out-of-the-box Web UI with full WorkSpace management, white-b
 <td><img src="assets/en/podcast_en.gif" width="100%"/></td>
 <td>
 
-https://github.com/user-attachments/assets/a7245467-ee3c-4939-a055-c56576ac56d1
+
 
 </td>
 </tr>
