@@ -8,6 +8,8 @@ Tool catalogs refresh after `tools/list_changed`, reconnect or cache expiry. Dis
 
 Gateway sessions start discovery in parallel with request preparation. Readers share a 750 ms wait budget per server, including queue time. The Gateway reads shared and per-session catalogs together after the wait. A slow server does not block updates from ready servers. While discovery is still pending, `wait_for_mcp_tools` lets a model wait for missing integrations within the same turn. It only joins existing work. The next request applies normal tool exclusions, child scopes and dispatch checks. A stdio server inheriting the bundled Python environment waits for verification before spawning.
 
+If a connection fails before the first catalog arrives, the next catalog request after a five-second cooldown can retry that server. Consecutive failures double the cooldown up to one minute. Sessions sharing the runtime share the retry. No retry runs while idle or replays a tool call.
+
 Per-session transports belong to the session resource lease. Disposal releases the captured instance even when initialization finishes late, without removing a newer same-key instance. Stopping a runtime prevents queued startup and discovery work from opening another connection.
 
 Built-in computer use is controlled in Settings > External integrations > Computer Use. It uses the pinned Driver manifest, the backend host desktop and the current task permissions; do not add a duplicate manual MCP entry.
