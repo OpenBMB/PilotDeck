@@ -305,7 +305,7 @@ PilotDeck 提供了开箱即用的 Web UI，支持完整的 WorkSpace 管理、�
 <td><img src="assets/zh/podcast_zh.gif" width="100%"/></td>
 <td>
 
-https://github.com/user-attachments/assets/a7245467-ee3c-4939-a055-c56576ac56d1
+
 
 </td>
 </tr>
