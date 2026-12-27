@@ -96,6 +96,70 @@ test('reentering paginated versioned history never appends old replies without t
     .toEqual(messages.slice(-200).map(message => message.content));
 });
 
+test('rapid session revisits retain the streaming tail while old and current history responses arrive', async ({ page }) => {
+  const pending = [];
+  await page.route('**/api/sessions/*/messages*', route => {
+    if (new URL(route.request().url()).pathname.endsWith('/a/messages')) pending.push(route);
+    else return route.fulfill({ json: { messages: [], hasMore: false } });
+  });
+  const user = { ...base, id: 'local_question', runId: 'active', kind: 'text', role: 'user', content: 'Current question' };
+  const live = { ...base, id: 'draft', runId: 'active', kind: 'stream_delta', content: 'Current reply',
+    timeline: { version: 1, turnId: 'active', id: 'reply', order: 0, revision: 1, offset: 0 } };
+
+  await page.goto('/e2e/fixtures/history-loading.html');
+  await expect.poll(() => pending.length).toBe(1);
+  await page.evaluate(() => window.historyFixture.setSession(1));
+  await expect.poll(() => page.evaluate(() => window.historyFixture.chat.currentSessionId)).toBe('b');
+  await page.evaluate(({ user, live }) => {
+    const { store, setWorking, setSession } = window.historyFixture;
+    store.appendRealtime('a', user);
+    store.applyTimelineMessage('a', live);
+    setWorking(true);
+    setSession(0);
+  }, { user, live });
+  await expect.poll(() => pending.length).toBe(2);
+  const staleResponse = page.waitForResponse(response => response.url() === pending[0].request().url());
+  await pending[0].fulfill({ json: { messages: [{ ...user, id: 'old', runId: 'old', content: 'Superseded question' }] } });
+  await (await staleResponse).finished();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect(await page.evaluate(() => window.historyFixture.store.getMessages('a').map(row => row.content)))
+    .toEqual(['Current question', 'Current reply']);
+
+  // A synthetic initial input is omitted by the history reader. The remaining
+  // assistant block retains its canonical position before the running turn.
+  const historical = { ...base, id: 'old-answer', runId: 'early', kind: 'text', role: 'assistant', content: 'Earlier reply',
+    timeline: { version: 1, turnId: 'early', id: 'reply', order: 0, revision: 2 }, isFinal: true };
+  await pending[1].fulfill({ json: { messages: [historical, { ...user, id: 'persisted-question' }], hasMore: false } });
+  await expect(page.getByText('Current reply', { exact: true })).toBeVisible();
+  await expect(page.locator('[data-message-key]').filter({ hasText: /Earlier reply|Current question|Current reply/ }))
+    .toHaveText([/Earlier reply/, /Current question/, /Current reply/]);
+  await page.evaluate(live => window.historyFixture.store.applyTimelineMessage('a', { ...live,
+    content: ' continues', timeline: { ...live.timeline, offset: live.content.length, revision: 2 } }), live);
+  await expect(page.getByText('Current reply continues', { exact: true })).toBeVisible();
+  await expect(page.locator('[data-message-key]').last()).toContainText('Current reply continues');
+});
+
+test('a late cursor reset cannot reinsert the edited turn into the visible transcript', async ({ page }) => {
+  const stale = history(1);
+  let pageRoute;
+  await page.route('**/api/sessions/a/messages*', route => {
+    if (new URL(route.request().url()).searchParams.has('cursor')) { pageRoute = route; return; }
+    return route.fulfill({ json: { messages: stale, total: 20, hasMore: true, nextCursor: 'before:u-0' } });
+  });
+  await page.goto('/e2e/fixtures/history-loading.html');
+  await expect(page.getByText('Question 0', { exact: true })).toBeVisible();
+  const older = page.evaluate(async () => { await window.historyFixture.store.fetchMore('a'); });
+  await expect.poll(() => Boolean(pageRoute)).toBe(true);
+  await page.evaluate(row => window.historyFixture.store.replaceLastTurn('a', 'r-0', row), {
+    ...stale[0], id: 'edited-input', runId: 'edited', content: 'Revised question',
+  });
+  await expect(page.getByText('Revised question', { exact: true })).toBeVisible();
+  await pageRoute.fulfill({ json: { messages: stale, total: 2, hasMore: false, historyReset: true } });
+  await older;
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(page.locator('[data-message-key]')).toHaveText([/Revised question/]);
+});
+
 test('reentry preserves an older reading anchor while refreshing newly appended turns', async ({ page }) => {
   const messages = history(220);
   const server = await serve(page, messages);
@@ -206,15 +270,41 @@ test('search/fetch summaries and recorded time remain correct after reload and l
   await expect(page.getByText('Processed 1m 20s', { exact: true })).toBeVisible();
 });
 
-for (const reason of ['aborted_streaming', 'model_error']) test(`restored ${reason} keeps partial work accessible and does not show a successful duration`, async ({ page }) => {
-  const messages = [{ ...base, id: 'u', kind: 'text', role: 'user', content: 'Inspect partial work', turnTiming: {
-    startedAt: '2026-09-01T00:00:00Z', completedAt: '2026-09-01T00:01:20Z', finishReason: reason } },
-  { ...base, id: 'call', kind: 'tool_use', toolId: 'call', toolName: 'web_fetch', toolInput: { url: 'https://example.com' } },
-  { ...base, id: 'partial', kind: 'text', role: 'assistant', content: 'Partial result remains available.' }];
+for (const timingHost of ['status', 'user']) for (const reason of ['aborted_streaming', 'model_error']) test(`restored ${reason} with timing on ${timingHost} keeps steered work inspectable`, async ({ page }) => {
+  // The history reader can attach bounds to a status preceding accepted_input.
+  // Its run starts before the user timestamp, so clock-only ownership is wrong.
+  const turn = { ...base, turnId: 'restored-terminal-run', runId: 'restored-terminal-run' };
+  const turnTiming = { startedAt: '2026-09-01T00:00:00Z', completedAt: '2026-09-01T00:01:20Z', finishReason: reason };
+  const messages = [
+    { ...base, id: 'earlier-user', kind: 'text', role: 'user', content: 'An earlier request', turnId: 'earlier' },
+    { ...base, id: 'earlier-answer', kind: 'text', role: 'assistant', content: 'An earlier answer', turnId: 'earlier' },
+    ...(timingHost === 'status' ? [{ ...turn, id: 'timed-status', kind: 'status', text: 'Checkpoint saved', turnTiming }] : []),
+    { ...turn, id: 'u', kind: 'text', role: 'user', content: 'Inspect partial work', timestamp: '2026-09-01T00:00:00.200Z',
+      ...(timingHost === 'user' ? { turnTiming } : {}) },
+    { ...turn, id: 'before-steer', kind: 'text', role: 'assistant', content: 'Work before guidance.', timestamp: '2026-09-01T00:00:10Z' },
+    { ...turn, id: 'steer', kind: 'text', role: 'user', content: 'Include the redirected page', isSteer: true, timestamp: '2026-09-01T00:00:20Z' },
+    { ...turn, id: 'call', kind: 'tool_use', toolId: 'call', toolName: 'web_fetch', toolInput: { url: 'https://example.com' }, timestamp: '2026-09-01T00:00:30Z' },
+    { ...turn, id: 'partial', kind: 'text', role: 'assistant', content: 'Partial result remains available.', timestamp: '2026-09-01T00:00:40Z' },
+  ];
   await serve(page, messages);
   await page.goto('/e2e/fixtures/history-loading.html');
-  await expect(page.getByText(reason === 'model_error' ? 'Process failed' : 'Process stopped', { exact: true })).toBeVisible();
-  await expect(page.locator('[data-turn-process-header] button')).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByText(reason === 'model_error' ? 'Process failed' : 'Process stopped', { exact: true }).last()).toBeVisible();
+  const header = page.locator('[data-turn-process-header] button').last();
+  await expect(header).toHaveAttribute('aria-expanded', reason === 'model_error' ? 'true' : 'false');
+  if (reason.startsWith('aborted')) {
+    const notice = page.getByText('The user stopped the conversation', { exact: true });
+    await expect(notice).toHaveCount(1);
+    await expect(notice).toBeVisible();
+    const beforeGuidance = page.locator('[data-turn-process-header] button').nth(-2);
+    await expect(beforeGuidance).toHaveAttribute('aria-expanded', 'false');
+    await expect(page.getByText('Work before guidance.', { exact: true })).not.toBeVisible();
+    await beforeGuidance.click();
+    await expect(page.getByText('Work before guidance.', { exact: true })).toBeVisible();
+    await beforeGuidance.click();
+    await header.click();
+  } else {
+    await expect(page.getByText('The user stopped the conversation', { exact: true })).toHaveCount(0);
+  }
   await expect(page.getByText('Partial result remains available.', { exact: true })).toBeVisible();
   await expect(page.getByText('Calling model...', { exact: true })).toHaveCount(0);
   await expect(page.locator('[data-process-live="true"]')).toHaveCount(0);

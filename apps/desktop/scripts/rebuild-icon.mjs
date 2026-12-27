@@ -1,9 +1,10 @@
 /**
- * Rebuild icon.icns / icon.ico / icon.png / installer-icon.ico from icon-source.png.
+ * Rebuild desktop, installer, helper and Web assets from the Pico vectors.
  *
  * icon.ico        – full multi-res ICO (256..16) for app exe (rcedit)
  * installer-icon.ico – compact ICO (48/32/16 BMP only) for NSIS installer
- * icon.png        – 1024x1024 PNG for Linux / general use
+ * icon-mac.png    – Dock and dialog artwork matching the macOS ICNS
+ * icon.png        – 1024x1024 PNG for Windows tiles and general use
  * linux/          – standard PNG sizes installed into the Linux hicolor theme
  *
  * All ICO entries use BMP encoding (no PNG compression) for maximum
@@ -14,6 +15,7 @@
  */
 
 import sharp from "sharp";
+import { renderIcon, renderLinuxLauncher, renderMacIcon, writeBrandAssets } from "./pico-icons.mjs";
 import { writeFileSync, mkdirSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,16 +23,12 @@ import { writeIcns } from "../../../scripts/lib/app-icons.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ICONS_DIR = join(__dirname, "..", "resources", "icons");
-const SOURCE = join(ICONS_DIR, "icon-source.png");
+const ROOT = join(__dirname, "../../..");
 
 const ICO_SIZES = [256, 128, 96, 64, 48, 40, 32, 24, 20, 16];
 
 async function makeIcon(size) {
-  const buf = await sharp(SOURCE)
-    .resize(size, size, {
-      fit: "cover",
-      kernel: sharp.kernel.lanczos3,
-    })
+  const buf = await sharp(await renderIcon(size))
     .ensureAlpha()
     .raw()
     .toBuffer();
@@ -96,7 +94,7 @@ function rgbaToBmpIcoEntry(rgba, size) {
 
 /**
  * Pack image entries into a Windows ICO file.
- * 256x256 uses PNG compression; smaller sizes use BMP encoding.
+ * All sizes use BMP encoding for NSIS compatibility.
  */
 function buildIco(entries) {
   const headerSize = 6;
@@ -133,7 +131,8 @@ function buildIco(entries) {
 async function main() {
   mkdirSync(ICONS_DIR, { recursive: true });
 
-  console.log("Generating icons from", SOURCE);
+  await writeBrandAssets(ROOT);
+  await import("./rebuild-tray-icon.mjs");
 
   const icoEntries = [];
 
@@ -162,7 +161,11 @@ async function main() {
   console.log(`Wrote ${installerIcoPath} (${installerIcoBuf.length} bytes)`);
 
   // Keep the complete canonical canvas at high DPI; never add a white plate.
-  const png = await sharp(SOURCE).resize(1024, 1024).png().toBuffer();
+  const png = await renderIcon(1024);
+  writeFileSync(join(ICONS_DIR, "icon-source.png"), png);
+  // Keep both Linux tray states independent of launcher padding.
+  writeFileSync(join(ICONS_DIR, "tray-linux.png"), await renderIcon(24));
+  writeFileSync(join(ICONS_DIR, "tray-linux-badge-base.png"), await renderIcon(32));
   const pngPath = join(ICONS_DIR, "icon.png");
   writeFileSync(pngPath, png);
   console.log(`Wrote ${pngPath} (${png.length} bytes)`);
@@ -172,11 +175,12 @@ async function main() {
   const linuxIcons = join(ICONS_DIR, 'linux');
   mkdirSync(linuxIcons, { recursive: true });
   for (const size of [16, 32, 48, 64, 128, 256, 512]) {
-    await sharp(SOURCE).resize(size, size).png().toFile(join(linuxIcons, `${size}x${size}.png`));
+    writeFileSync(join(linuxIcons, `${size}x${size}.png`), await renderLinuxLauncher(size));
   }
 
   const icnsPath = join(ICONS_DIR, 'icon.icns');
-  await writeIcns(SOURCE, icnsPath);
+  await writeIcns(renderMacIcon, icnsPath);
+  writeFileSync(join(ICONS_DIR, 'icon-mac.png'), await renderMacIcon(1024));
   console.log(`Wrote ${icnsPath}`);
 
   console.log("Done!");

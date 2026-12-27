@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CatalogProvider } from "../../../../../shared/catalogProviders";
+import type { V2Provider } from "../types";
 import ProviderCard from "./ProviderCard";
 
 const mocks = vi.hoisted(() => ({
@@ -30,6 +31,12 @@ const catalogEntry: CatalogProvider = {
   models: [],
 };
 
+function openAffinity(id: string) {
+  fireEvent.click(screen.getByRole('button', { name: id }));
+  fireEvent.click(screen.getByText('pilotDeckConfig.panels.models.modelSettings.thinkingAdvanced'));
+  return screen.getByRole('switch', { name: 'pilotDeckConfig.panels.models.modelSettings.cacheAffinity' });
+}
+
 describe("ProviderCard custom model add", () => {
   beforeEach(() => {
     mocks.authenticatedFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
@@ -42,6 +49,62 @@ describe("ProviderCard custom model add", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+  });
+
+  const saveModal = async () => {
+    fireEvent.click(screen.getByRole('button', {name:'pilotDeckConfig.panels.models.modelSettings.save'}));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  };
+
+  it('saves affinity only for the chosen model and preserves inherited limits and connection metadata', async () => {
+    const provider = { protocol: 'openai' as const, url: 'https://example.test/v1', apiKey: 'key',
+      models: { 'vendor/one': {connectionTest:{status:'passed'}}, two: null } };
+    const onSave = vi.fn(async () => ({ok:true}));
+    render(<ProviderCard providerId="proxy" provider={provider} onSave={onSave} onRemove={vi.fn()} />);
+    fireEvent.click(openAffinity('vendor/one'));
+    fireEvent.click(screen.getByRole('button', { name: 'confirmDialog.cancel' }));
+    expect(onSave).not.toHaveBeenCalled();
+    const toggle = openAffinity('vendor/one');
+    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(toggle);
+    await saveModal();
+    expect(onSave).toHaveBeenCalledWith('proxy', { ...provider, cacheAffinity:{enabled:true, models:['vendor/one']} });
+    expect(openAffinity('two').getAttribute('aria-checked')).toBe('false');
+  });
+
+  type Affinity = NonNullable<V2Provider['cacheAffinity']>;
+  it('disables affinity on a protocol change without discarding custom routing settings', async () => {
+    const cacheAffinity = { enabled: true, header: 'X-Custom-Route', models: ['one'] };
+    const provider = { protocol: 'openai' as const, url: 'https://example.test/v1', apiKey: 'key', models: {one:{}}, cacheAffinity };
+    const onSave = vi.fn(async () => ({ ok: true }));
+    render(<ProviderCard providerId="proxy" initialEditing provider={provider} onSave={onSave} onRemove={vi.fn()} />);
+    fireEvent.change(screen.getByRole('combobox'), {target:{value:'openai-responses'}});
+    fireEvent.click(screen.getByRole('button', {name:'actions.saveChanges'}));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith('proxy', {
+      ...provider, protocol: 'openai-responses', cacheAffinity: { ...cacheAffinity, enabled: false },
+    }));
+  });
+
+  it.each<[Affinity, boolean, Affinity]>([
+    [{enabled:true}, true, {enabled:true,models:['two']}],
+    [{enabled:true,models:['one']}, true, {enabled:false}],
+    [{enabled:true,models:['two']}, false, {enabled:true,models:['two','one']}],
+    [{enabled:false,models:['two']}, false, {enabled:true,models:['one']}],
+  ])('round trips existing affinity %j through the provider draft', async (before, checked, after) => {
+    const header = 'X-Custom-Route';
+    const provider = { protocol:'openai' as const, url:'https://example.test/v1', apiKey:'key', models:{one:{},two:{}},
+      cacheAffinity: { ...before, header } };
+    const onSave = vi.fn(async () => ({ok:true}));
+    render(<ProviderCard providerId="proxy" initialEditing provider={provider} onSave={onSave} onRemove={vi.fn()} />);
+    const toggle = openAffinity('one');
+    expect(toggle.getAttribute('aria-checked')).toBe(String(checked));
+    fireEvent.click(toggle);
+    await saveModal();
+    expect(onSave).not.toHaveBeenCalled();
+    expect(openAffinity('one').getAttribute('aria-checked')).toBe(String(!checked));
+    fireEvent.click(screen.getByRole('button', { name: 'confirmDialog.cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'actions.saveChanges' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith('proxy', { ...provider, cacheAffinity:{...after,header} }));
   });
 
   it.each(['anthropic/claude-fable', 'fable-alias'])('preserves catalog token limits when enabling %s', async (modelId) => {
@@ -354,7 +417,7 @@ describe("ProviderCard connection badge", () => {
     render(<ProviderCard providerId="test-provider" provider={provider} initialEditing isNew={mode === 'new'} onSave={onSave} onRemove={vi.fn()} />);
     fireEvent.change(screen.getByLabelText('pilotDeckConfig.panels.models.apiKey'), {target:{value:'updated-key'}});
     if (mode === 'renamed') fireEvent.change(screen.getByDisplayValue('test-provider'), {target:{value:'renamed-provider'}});
-    fireEvent.click(screen.getByRole('button', {name:'one'}));
+    fireEvent.click(openAffinity('one'));
     fireEvent.change(screen.getByLabelText('pilotDeckConfig.panels.models.maxContextTokens'), {target:{value:'180000'}});
     const button = screen.getByRole('button', {name:'pilotDeckConfig.panels.models.modelSettings.saveAndTest'}) as HTMLButtonElement;
     await waitFor(() => expect(button.disabled).toBe(false));
@@ -362,6 +425,7 @@ describe("ProviderCard connection badge", () => {
     fireEvent.click(button);
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(onSave).toHaveBeenCalledWith(mode === 'renamed' ? 'renamed-provider' : 'test-provider', expect.objectContaining({
+      cacheAffinity:{enabled:true,models:['one']},
       apiKey:'updated-key',models:expect.objectContaining({one:expect.objectContaining({capabilities:expect.objectContaining({maxContextTokens:180000})}),two:provider.models.two}),
     }));
     expect(mocks.authenticatedFetch.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);

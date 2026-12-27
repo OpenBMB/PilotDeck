@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { FindShortcutProvider } from '../../src/contexts/FindShortcutContext';
+import { ThemeProvider } from '../../src/contexts/ThemeContext';
 import PermissionRequestsBanner from '../../src/components/chat/view/subcomponents/PermissionRequestsBanner';
 import MessagesPane from '../../src/components/chat/view/MessagesPane';
 import { useScrollFollow } from '../../src/components/chat/hooks/useScrollFollow';
 import { normalizedToChatMessages } from '../../src/components/chat/hooks/useChatMessages';
 import { useSessionStore } from '../../src/stores/useSessionStore';
 import '../../src/index.css';
+import '../../src/light-appearance.css';
+import '../../src/form-controls.css';
 import i18n from '../../src/i18n/config';
 import { applyLightAppearance } from '../../src/lib/appearanceRuntime';
 import { normalizeLightAppearance } from '../../src/lib/lightAppearance';
@@ -21,6 +24,7 @@ function Fixture() {
   const [working, setWorking] = useState(false);
   const [questions, setQuestions] = useState([]);
   const answerText = useRef('');
+  const turnStartedAt = useRef(timestamp);
   const [inline, setInline] = useState(true);
   const [mode, setMode] = useState('agent');
   const [olderMessages, setOlderMessages] = useState([]);
@@ -61,6 +65,7 @@ function Fixture() {
     },
     beginTurn(id = 'current-user', content = 'Inspect the implementation') {
       const at = new Date().toISOString();
+      turnStartedAt.current = at;
       store.appendRealtime(sid, { ...base, id, kind: 'text', role: 'user', content, timestamp: at });
       setWorking(true);
     },
@@ -77,6 +82,7 @@ function Fixture() {
       ] }], text);
     },
     askQuestions,
+    showRequests: setQuestions,
     getMessages: () => store.getMessages(sid),
     refresh: () => store.refreshFromServer(sid, { provider: 'pilotdeck' }),
     prepend(count) {
@@ -108,6 +114,13 @@ function Fixture() {
       }] });
     },
     text(text) { setWorking(true); store.finalizeStreamingThinking(sid, 'live'); store.updateStreaming(sid, text, 'pilotdeck', 'live'); },
+    stop(withTiming = true) {
+      store.finalizeStreamingThinking(sid, 'live'); store.finalizeStreaming(sid, 'live');
+      const endedAt = new Date().toISOString();
+      store.appendRealtime(sid, { ...base, id: 'stopped-completion', kind: 'complete', timestamp: endedAt, finishReason: 'aborted',
+        ...(withTiming ? { turnTiming: { startedAt: turnStartedAt.current, completedAt: endedAt, finishReason: 'aborted' } } : {}) });
+      setWorking(false);
+    },
     complete(durationMs) {
       store.finalizeStreamingThinking(sid, 'live'); store.finalizeStreaming(sid, 'live');
       if (typeof durationMs === 'number') store.appendRealtime(sid, {
@@ -135,7 +148,7 @@ function Fixture() {
       scrollContainerRef={ref}
       showReturnToLatest={follow.canReturnToLatest}
       onResumeScroll={follow.scrollToBottom}
-      onPauseScroll={() => follow.setPaused(true)}
+      onPauseScroll={follow.pauseAt}
       chatMessages={messages} visibleMessages={messages} activityMessages={activities} visibleMessageCount={100}
       isLoadingSessionMessages={false} isLoadingMoreMessages={false}
       hasMoreMessages={false} totalMessages={messages.length}
@@ -148,8 +161,12 @@ function Fixture() {
       activeRunId="live" runMode={mode} planModeActive={mode === 'plan'}
     />
     <div className="mx-auto w-full max-w-[860px] px-6">
-      <PermissionRequestsBanner pendingPermissionRequests={questions} handleGrantToolPermission={() => ({ success: true })}
+      <PermissionRequestsBanner pendingPermissionRequests={questions}
         handlePermissionDecision={(_id, decision) => {
+          if (questions[0]?.toolName !== 'AskUserQuestion') {
+            setQuestions([]);
+            return;
+          }
           store.appendRealtime(sid, { ...base, id: 'question-result', kind: 'tool_result', toolId: 'question-tool',
             content: 'Answered', toolUseResult: { answers: decision.updatedInput.answers } });
           setQuestions([]);
@@ -161,4 +178,4 @@ function Fixture() {
     </div>
   </div></FindShortcutProvider>;
 }
-createRoot(document.getElementById('root')).render(<Fixture />);
+createRoot(document.getElementById('root')).render(<ThemeProvider><Fixture /></ThemeProvider>);

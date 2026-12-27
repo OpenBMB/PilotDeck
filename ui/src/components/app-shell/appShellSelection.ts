@@ -16,11 +16,13 @@ const asTimestamp = (value: unknown): number => {
   return 0;
 };
 
-/** Same order as the sidebar project list: lastActivity desc, then display name. */
-export function compareProjectsBySidebarOrder(left: Project, right: Project): number {
+/** Default project order is last activity descending, then display name. */
+export function compareProjectsBySidebarOrder(
+  left: Project, right: Project, label: (project: Project) => string = projectDisplayName,
+): number {
   const diff = asTimestamp(right.lastActivity) - asTimestamp(left.lastActivity);
   if (diff !== 0) return diff;
-  return projectDisplayName(left).localeCompare(projectDisplayName(right));
+  return label(left).localeCompare(label(right));
 }
 
 /**

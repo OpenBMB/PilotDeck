@@ -77,7 +77,7 @@ export class TaskOutputStore {
    * been dropped from memory are reflected via `truncated=true`. Pass
    * `maxBytes` to bound the return size.
    */
-  readSlice(offset: number, maxBytes?: number): PilotDeckTaskOutputSlice {
+  readSlice(offset: number, maxBytes?: number, final = true): PilotDeckTaskOutputSlice {
     const head = this.totalSeenBytes;
     let cursor = Math.max(offset, this.droppedBytes);
     const cap = maxBytes ?? Infinity;
@@ -104,10 +104,26 @@ export class TaskOutputStore {
       slices.push(buf.subarray(start, end));
       collected += end - start;
     }
-    const content = Buffer.concat(slices).toString("utf8");
+    const bytes = Buffer.concat(slices);
+    let start = 0;
+    // A caller-supplied offset or ring eviction may start inside a character.
+    while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start++;
+    let end = bytes.length;
+    if (!final || cursor + collected < head) {
+      for (let i = end - 1; i >= Math.max(start, end - 3); i--) {
+        const byte = bytes[i]!;
+        if ((byte & 0xc0) === 0x80) continue;
+        if (byte >= 0xc2 && byte <= 0xf4) {
+          const probe = new TextDecoder("utf-8", { ignoreBOM: true });
+          if (!probe.decode(bytes.subarray(i), { stream: true })) end = i;
+        }
+        break;
+      }
+    }
+    const content = bytes.toString("utf8", start, end);
     return {
       content,
-      nextOffset: cursor + collected,
+      nextOffset: cursor + end,
       totalBytes: head,
       truncated,
     };

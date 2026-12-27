@@ -1,6 +1,6 @@
-export type PermissionMode = "default" | "plan" | "bypassPermissions";
+export type PermissionMode = "default" | "autoReview" | "plan" | "bypassPermissions";
 
-export type PermissionRuleBehavior = "allow" | "deny" | "ask";
+export type PermissionRuleBehavior = "allow" | "deny" | "ask" | "review";
 
 export type PermissionRuleSource = "user" | "project" | "session" | "policy" | "cli";
 
@@ -9,11 +9,14 @@ export type PermissionRule = {
   behavior: PermissionRuleBehavior;
   toolName: string;
   pattern?: string;
+  projectScoped?: boolean;
+  legacy?: boolean;
 };
 
 export type PermissionRuleSet = {
   allow: PermissionRule[];
   deny: PermissionRule[];
+  /** Prompts, routed to a person (ask) or the reviewer (review). */
   ask: PermissionRule[];
 };
 
@@ -24,13 +27,15 @@ export type PermissionContext = {
   additionalWorkingDirectories: string[];
   canPrompt: boolean;
   bypassAvailable: boolean;
+  /** Only interactive Web/Desktop turns opt into ignoring personal rules in Full Access. */
+  interactiveAccess?: boolean;
   /** Absolute path of the current writable plan directory. */
   planDirectoryPath?: string;
 };
 
 export type PermissionDecisionReason =
   | { type: "mode"; mode: PermissionMode; message: string }
-  | { type: "rule"; behavior: PermissionRuleBehavior; rule: PermissionRule; message: string }
+  | { type: "rule"; behavior: PermissionRuleBehavior; rule: PermissionRule; matchedRules?: PermissionRule[]; message: string }
   | { type: "tool"; toolName: string; message: string }
   | { type: "safety"; message: string }
   | { type: "runtime"; message: string };

@@ -2,11 +2,21 @@ import { useEffect, useId, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { authenticatedFetch } from '../../../../utils/api';
+import { useWorkspaceFolderPicker } from '../../../project-creation-wizard/hooks/useWorkspaceFolderPicker';
 import FolderBrowserModal from '../../../project-creation-wizard/components/FolderBrowserModal';
 import { GeneralCardHeader, GeneralSettingsIcon } from '../../shared/view/GeneralSettingsPrimitives';
 import { showSettingsSuccess } from '../../shared/SettingsSuccessToast';
 
 type WorkspaceSettings = { directory: string; effectiveDirectory: string; defaultDirectory: string; unavailable?: boolean; notice?: { directory: string; originalDirectory: string } | null };
+
+function isWorkspaceSettings(data: unknown): data is WorkspaceSettings {
+  if (!data || typeof data !== 'object') return false;
+  const { directory, effectiveDirectory, defaultDirectory, notice, unavailable } = data as Partial<WorkspaceSettings>;
+  return typeof directory === 'string' && typeof effectiveDirectory === 'string' && typeof defaultDirectory === 'string'
+    && (unavailable === undefined || typeof unavailable === 'boolean')
+    && (notice == null || (typeof notice.directory === 'string' && typeof notice.originalDirectory === 'string'));
+}
+
 export default function GeneralWorkspaceSection() {
   const { t } = useTranslation('settings');
   const id = useId();
@@ -14,7 +24,8 @@ export default function GeneralWorkspaceSection() {
   const [draft, setDraft] = useState('');
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
-  const [browsing, setBrowsing] = useState(false);
+  const picker = useWorkspaceFolderPicker(draft || settings?.effectiveDirectory, setDraft);
+  const disabled = busy || picker.picking || !settings;
   const [loadKey, setLoadKey] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
@@ -22,7 +33,8 @@ export default function GeneralWorkspaceSection() {
     void authenticatedFetch('/api/settings/general-workspace', { signal: controller.signal, suppressServerErrorToast: true })
       .then(async response => {
         if (!response.ok) throw new Error();
-        const data: WorkspaceSettings = await response.json();
+        const data: unknown = await response.json();
+        if (!isWorkspaceSettings(data)) throw new Error('Invalid workspace settings');
         if (!controller.signal.aborted) { setSettings(data); setDraft(data.directory); }
       }).catch(() => { if (!controller.signal.aborted) setError('loadError'); })
       .finally(() => { if (!controller.signal.aborted) setBusy(false); });
@@ -42,6 +54,7 @@ export default function GeneralWorkspaceSection() {
           : data.code === 'GENERAL_WORKSPACE_INVALID' ? 'invalidError' : 'saveError');
         return;
       }
+      if (!isWorkspaceSettings(data)) throw new Error('Invalid workspace settings');
       setSettings(data); setDraft(data.directory);
       showSettingsSuccess(t('generalWorkspace.saved'));
     } catch { setError('saveError'); }
@@ -54,18 +67,18 @@ export default function GeneralWorkspaceSection() {
         <label htmlFor={id}>{t('generalWorkspace.directory')}</label>
         <p id={`${id}-help`}>{t('generalWorkspace.description')}</p>
         <div className="general-workspace-path">
-          <input id={id} type="text" value={draft} disabled={busy || !settings}
+          <input id={id} type="text" value={draft} disabled={disabled}
             placeholder={settings?.defaultDirectory} aria-describedby={`${id}-help`} onChange={event => setDraft(event.target.value)} />
-          <button type="button" className="general-notification-settings-button" disabled={busy || !settings}
-            onClick={() => setBrowsing(true)}>{t('generalWorkspace.browse')}</button>
+          <button type="button" className="general-notification-settings-button" disabled={disabled}
+            onClick={() => void picker.open()}>{t('generalWorkspace.browse')}</button>
         </div>
         {settings && <p className="general-workspace-current">{t('generalWorkspace.current', { path: settings.effectiveDirectory })}</p>}
         {settings?.notice && <p role="status">{t('generalWorkspace.defaultAdjusted', settings.notice)}</p>}
         {settings?.unavailable && <p role="alert">{t('generalWorkspace.unavailableError')}</p>}
         <div className="general-workspace-actions">
-          <button type="button" className="general-notification-settings-button" disabled={busy || !settings || !settings.directory}
+          <button type="button" className="general-notification-settings-button" disabled={disabled || !settings.directory}
             onClick={() => void save('')}>{t('generalWorkspace.reset')}</button>
-          <button type="button" className="general-notification-settings-button" disabled={busy || !settings || draft.trim() === settings.directory}
+          <button type="button" className="general-notification-settings-button" disabled={disabled || draft.trim() === settings.directory}
             onClick={() => void save(draft)}>{t('generalWorkspace.save')}</button>
           {error === 'loadError' && <button type="button" className="general-notification-settings-button" disabled={busy}
             onClick={() => setLoadKey(value => value + 1)}>{t('generalWorkspace.retry')}</button>}
@@ -73,7 +86,6 @@ export default function GeneralWorkspaceSection() {
         {error && <p role="alert">{t(`generalWorkspace.${error}`)}</p>}
       </div>
     </article>
-    {browsing && <FolderBrowserModal isOpen initialPath={draft || settings?.effectiveDirectory} autoAdvanceOnSelect={false}
-      onClose={() => setBrowsing(false)} onFolderSelected={directory => { setDraft(directory); setBrowsing(false); }} />}
+    {picker.browserProps.isOpen && <FolderBrowserModal {...picker.browserProps} />}
   </section>;
 }

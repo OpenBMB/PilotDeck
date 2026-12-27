@@ -38,6 +38,9 @@ interface SubagentDetailMessageFlowProps {
   createDiff: (oldStr: string, newStr: string) => DiffLine[];
   onFileOpen?: (filePath: string, diffInfo?: unknown) => void;
   showThinking?: boolean;
+  inlineThinking?: boolean;
+  autoExpandTools?: boolean;
+  autoScrollToBottom?: boolean;
   isRunning?: boolean;
   runMode?: ChatRunMode;
 }
@@ -68,11 +71,14 @@ export default function SubagentDetailMessageFlow({
   createDiff,
   onFileOpen,
   showThinking = true,
+  inlineThinking,
+  autoExpandTools,
+  autoScrollToBottom = true,
   isRunning = false,
 }: SubagentDetailMessageFlowProps) {
   const { t } = useTranslation('chat');
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const follow = useScrollFollow({ containerRef: scrollContainerRef, enabled: true, contentKey: messages.length > 0, contentSelector: '[data-chat-scroll-content]' });
+  const follow = useScrollFollow({ containerRef: scrollContainerRef, enabled: autoScrollToBottom, contentKey: messages.length > 0, contentSelector: '[data-chat-scroll-content]' });
   const [expandedProcessRows, setExpandedProcessRows] = useState<Map<string, ProcessExpansionChoice>>(() => new Map());
   const [expandedToolSections, setExpandedToolSections] = useState<Map<string, boolean>>(() => new Map());
   const currentTurnMessages = useMemo(() => {
@@ -121,6 +127,10 @@ export default function SubagentDetailMessageFlow({
     },
     [messages, showThinking],
   );
+  // originalIndex is relative to the filtered list, without hidden reasoning or activities.
+  const latestUserIndex = useMemo(() => renderableMessages.reduce(
+    (last, message, index) => message.type === 'user' ? index : last, -1,
+  ), [renderableMessages]);
   const liveReplyKeys = useLiveReplyKeys(renderableMessages, isRunning);
   const renderableItems = useMemo(
     () => groupProcessIntervals(renderableMessages, buildRenderableMessageItems(renderableMessages, { isAssistantWorking: isRunning }), isRunning),
@@ -198,18 +208,20 @@ export default function SubagentDetailMessageFlow({
     },
   });
 
-  const renderLiveProcessDetailMessages = useCallback((detailMessages: ChatMessage[]) => {
+  const renderLiveProcessDetailMessages = useCallback((detailMessages: ChatMessage[], latestTurn: boolean) => {
     return detailMessages.map((message, index) => (
       <div key={getMessageKey(message, index)} className="chat-message" data-message-key={getMessageKey(message, index)}>
       {message.isCompactBoundary ? <CompactProcessRow message={message} running={isRunning} /> : <MessageRow
         message={message}
-        prevMessage={index > 0 ? detailMessages[index - 1] : null}
-        nextMessage={index < detailMessages.length - 1 ? detailMessages[index + 1] : null}
+        prevMessageType={index > 0 ? detailMessages[index - 1].type : null}
         provider={provider}
         selectedProject={selectedProject}
         createDiff={createDiff}
         onFileOpen={onFileOpen}
         showThinking={showThinking}
+        inlineThinking={inlineThinking}
+        autoExpandTools={autoExpandTools && latestTurn}
+        autoScrollToBottom={autoScrollToBottom}
         isSessionRunning={isRunning}
         isProcessExpanded={isProcessExpanded}
         onProcessExpandedChange={handleProcessExpandedChange}
@@ -219,6 +231,9 @@ export default function SubagentDetailMessageFlow({
       </div>
     ));
   }, [
+    autoExpandTools,
+    autoScrollToBottom,
+    inlineThinking,
     createDiff,
     handleProcessExpandedChange,
     handleToolSectionExpandedChange,
@@ -250,7 +265,7 @@ export default function SubagentDetailMessageFlow({
           onRetryHistory={chatHistorySearch.retryHistory}
         />
       ) : null}
-      <div ref={scrollContainerRef} data-stream-scroll-viewport className="chat-panel-scrollbar min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden" style={{ overflowAnchor: 'none' }}>
+      <div ref={scrollContainerRef} data-stream-scroll-viewport tabIndex={0} role="region" aria-label={t('session.conversation', { defaultValue: 'Conversation' })} className="chat-panel-scrollbar min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-neutral-400" style={{ overflowAnchor: 'none' }}>
         <div data-chat-scroll-content className="flex min-w-0 flex-col px-6 py-4" onClickCapture={event => {
           const trigger = expandingDisclosure(event.target);
           if (!trigger) return;
@@ -259,22 +274,19 @@ export default function SubagentDetailMessageFlow({
         }}>
           {keyedItems.map((item) => {
             const previousMessage = item.renderIndex > 0 ? keyedItems[item.renderIndex - 1].message : null;
-            const nextMessage = item.renderIndex < keyedItems.length - 1
-              ? keyedItems[item.renderIndex + 1].message
-              : null;
 
+            const latestTurn = item.originalIndex > latestUserIndex;
             const rowContent = item.turnTrace ? <ProcessBlock trace={item.turnTrace}
                     expanded={isProcessExpanded(`subagent:${item.turnTrace.id}`, item.turnTrace.defaultExpanded)}
                     onExpandedChange={expanded => handleProcessExpandedChange(`subagent:${item.turnTrace!.id}`, expanded)}>
-                    {renderLiveProcessDetailMessages(item.turnTrace.items.map(child => child.message))}
+                    {renderLiveProcessDetailMessages(item.turnTrace.items.map(child => child.message), latestTurn)}
                     {item.turnTrace.isLive && filePreparations.map(activity => <FileInputStatus key={activity.activityId} activity={activity} />)}
                   </ProcessBlock> : item.mediaArtifact ? (
                     <GeneratedMediaCard message={item.message} running={isRunning} visible={item.mediaExpanded} />
                   ) : <MessageRow
                     message={item.message}
                     animateTextOnMount={liveReplyKeys.has(getIntrinsicMessageKey(item.message) || "")}
-                    prevMessage={previousMessage}
-                    nextMessage={nextMessage}
+                    prevMessageType={previousMessage?.type ?? null}
                     beforeProcessAttachments={item.beforeProcessAttachments}
                     afterProcessAttachments={item.afterProcessAttachments}
                     provider={provider}
@@ -282,6 +294,9 @@ export default function SubagentDetailMessageFlow({
                     createDiff={createDiff}
                     onFileOpen={onFileOpen}
                     showThinking={showThinking}
+                    inlineThinking={inlineThinking}
+                    autoExpandTools={autoExpandTools && latestTurn}
+                    autoScrollToBottom={autoScrollToBottom}
                     isSessionRunning={isRunning}
                     isProcessExpanded={isProcessExpanded}
                     onProcessExpandedChange={handleProcessExpandedChange}

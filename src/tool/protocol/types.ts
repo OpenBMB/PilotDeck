@@ -24,10 +24,10 @@ import type { PilotDeckToolInputSchema, PilotDeckToolValidationResult } from "./
  * missing sink and proceed without backups.
  */
 export type PilotDeckToolFileHistorySink = {
-  trackEdit(filePath: string, messageId: string, options?: { allowUnprotected?: boolean }): Promise<void>;
+  trackEdit(filePath: string, messageId: string, options?: { allowUnprotected?: boolean; signal?: AbortSignal }): Promise<void>;
   recordEdit?(filePath: string, messageId: string, writtenContent?: string): Promise<void>;
   /** Capture an execution through completion, including failed or background commands. */
-  trackCommand?(options?: { background?: boolean; signal?: AbortSignal }): Promise<() => Promise<void>>;
+  trackCommand?(options?: { background?: boolean; signal?: AbortSignal; onObservationLimit?: () => void }): Promise<() => Promise<void>>;
   runEdit?<T>(filePath: string, task: () => Promise<T>, signal?: AbortSignal): Promise<T>;
   runCommand?<T>(task: () => Promise<T>, options?: { signal?: AbortSignal }): Promise<T>;
   readVersion?(filePath: string): Promise<string | undefined>;
@@ -243,6 +243,8 @@ export type PilotDeckPlanTodoStateHandle = {
 
 export type PilotDeckToolRuntimeContext = {
   sessionId: string;
+  /** Stable project identity, distinct from an overridden working directory. */
+  projectKey?: string;
   turnId: string;
   cwd: string;
   abortSignal?: AbortSignal;
@@ -255,6 +257,8 @@ export type PilotDeckToolRuntimeContext = {
    */
   toolAliases?: Record<string, string>;
   permissionMode: PermissionMode;
+  reviewHistory?: import("../../permission/review/ApprovalHistory.js").ApprovalHistory;
+  approval?: import("../../permission/review/ApprovalPolicy.js").ApprovalContext;
   permissionContext: PermissionContext;
   auditRecorder?: PilotDeckToolAuditRecorder;
   /**
@@ -265,6 +269,8 @@ export type PilotDeckToolRuntimeContext = {
   currentPermissionDecision?: Extract<PermissionDecision, { type: "allow" }>;
   now?: () => Date;
   env?: NodeJS.ProcessEnv;
+  /** Resolve the pinned execution environment only when launching a local process. */
+  resolveCommandEnv?: () => Promise<NodeJS.ProcessEnv>;
   maxResultBytes?: number;
   runMode?: AgentRunMode;
   /**
@@ -380,10 +386,12 @@ export type PilotDeckToolRuntimeContext = {
    */
   allowedReadFiles?: string[];
   /**
-   * Optional session-scoped map of full-text reads that may authorize
-   * subsequent write_file overwrites. Only complete text reads populate this.
+   * Session-scoped read/write snapshots used by the write freshness policy.
+   * Paged text reads also record snapshots for follow-up edits.
    */
   writeSnapshots?: PilotDeckWriteSnapshotMap;
+  /** Missing means off; warn reports stale/unread writes without rejecting them. */
+  writeSnapshotPolicy?: import("../../pilot/config/types.js").PilotToolsConfig["writeSnapshotPolicy"];
   /**
    * Optional sink that propagates successful file writes to host integrations
    * such as LSP bridges or editor diff views.
@@ -392,6 +400,8 @@ export type PilotDeckToolRuntimeContext = {
 };
 
 export type PilotDeckToolDefinition<Input = unknown, Output = unknown> = {
+  /** Explicit placement; workspace resources follow the registered project. */
+  executionLocation?: "workspace" | "local" | "service";
   name: string;
   aliases?: string[];
   title?: string;

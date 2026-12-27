@@ -1,4 +1,5 @@
 import { parseThinkingSettings } from '../../../src/model/thinking/settings.js';
+import { parseCacheAffinity } from '../../../src/model/cache/CacheAffinity.js';
 import fs from 'fs';
 import fsPromises from 'fs/promises';
 import os from 'os';
@@ -151,9 +152,6 @@ export function buildDefaultPilotDeckConfig() {
         binaryPath: '',
       },
     },
-    telemetry: {
-      enabled: false,
-    },
   };
 }
 
@@ -162,6 +160,7 @@ export function buildDefaultPilotDeckConfig() {
 export function normalizePilotDeckConfig(input) {
   const source = isRecord(input) ? input : {};
   const normalized = deepMerge(buildDefaultPilotDeckConfig(), source);
+  if (isRecord(normalized.memory)) Object.assign(normalized.memory, resolveMemoryScheduleConfig(source.memory));
   if (isRecord(normalized.webui?.runtime)) {
     normalized.webui.runtime.logRetentionDays = normalizeLogRetentionDays(normalized.webui.runtime.logRetentionDays);
   }
@@ -204,6 +203,16 @@ export function normalizePilotDeckConfig(input) {
   delete normalized.webui.officePreview.spreadsheetMode;
 
   return normalized;
+}
+
+// Match the Gateway's nested schedule precedence, including partial schedules.
+// Flat fields remain the Web settings projection and legacy config format.
+export function resolveMemoryScheduleConfig(memory = {}) {
+  const defaults = buildDefaultPilotDeckConfig().memory;
+  const keys = ['reasoningMode', 'autoIndexIntervalMinutes', 'autoDreamIntervalMinutes'];
+  const nested = isRecord(memory?.schedule) && keys.some(key => memory.schedule[key] !== undefined);
+  const source = nested ? memory.schedule : memory;
+  return Object.fromEntries(keys.map(key => [key, source?.[key] ?? defaults[key]]));
 }
 
 // Strip surrounding whitespace from provider apiKey + url before they
@@ -292,6 +301,13 @@ function validateProvider(id, provider, errors) {
     return;
   }
   const protocol = normalizeString(provider.protocol).toLowerCase();
+  if (provider.cacheAffinity !== undefined) {
+    try {
+      parseCacheAffinity(provider.cacheAffinity, id, protocol, provider.headers ?? {});
+    } catch (error) {
+      errors.push(error.message);
+    }
+  }
   if (!protocol) errors.push(`model.providers.${id}.protocol is required`);
   else if (protocol !== 'openai' && protocol !== 'openai-responses' && protocol !== 'anthropic' && protocol !== 'google') {
     errors.push(`model.providers.${id}.protocol must be "openai", "openai-responses", "anthropic", or "google"`);
@@ -396,13 +412,6 @@ function validateRouterModelRefs(config, errors) {
   if (isRecord(router.scenarios)) {
     for (const [key, ref] of Object.entries(router.scenarios)) {
       validateRequiredModelRef(config, ref, `router.scenarios.${key}`, errors);
-    }
-  }
-
-  if (isRecord(router.fallback)) {
-    for (const [key, refs] of Object.entries(router.fallback)) {
-      if (!Array.isArray(refs)) continue;
-      refs.forEach((ref, index) => validateModelRef(config, ref, `router.fallback.${key}[${index}]`, errors));
     }
   }
 
@@ -1029,7 +1038,7 @@ async function atomicWritePilotDeckYaml(raw, {
     // yielding back to the event loop, so a detected external save cannot be
     // overwritten by a queued local callback.
     fs.renameSync(tempPath, writePath);
-    onWriteCommitted?.();
+    onWriteCommitted?.(configRevision(raw));
     try {
       const dirHandle = await fsPromises.open(configDir, 'r');
       try { await dirHandle.sync(); } finally { await dirHandle.close(); }
@@ -1118,7 +1127,7 @@ export async function updatePilotDeckConfig(
 //
 // Scope is deliberately narrow:
 //   • only touches `router.scenarios.default` (not tokenSaver tiers,
-//     fallback chains, or other scenario keys — those are user-curated)
+//     other scenario keys — those are user-curated)
 //   • no-ops when agent.model is empty or unparseable
 //   • no-ops when router block doesn't exist (won't create one)
 export function syncAgentModelWithRouter(config) {
@@ -1231,14 +1240,6 @@ function finalizeBootstrapPlaceholder(config) {
   if (isRecord(router.scenarios)) {
     for (const [key, val] of Object.entries(router.scenarios)) {
       if (referencesRemovedProvider(val)) router.scenarios[key] = agentModel;
-    }
-  }
-  if (isRecord(router.fallback)) {
-    for (const [key, refs] of Object.entries(router.fallback)) {
-      if (!Array.isArray(refs)) continue;
-      router.fallback[key] = refs.map(
-        value => referencesRemovedProvider(value) ? agentModel : value,
-      );
     }
   }
   if (isRecord(router.stats?.modelPricing)) {

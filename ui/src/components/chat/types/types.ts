@@ -8,7 +8,7 @@ import type { ContentReference } from '../../../types/contentReference';
 
 export type Provider = SessionProvider;
 
-export type PermissionMode = 'default' | 'bypassPermissions' | 'plan';
+export type PermissionMode = 'default' | 'autoReview' | 'bypassPermissions' | 'plan';
 export type ChatRunMode = 'agent' | 'plan' | 'ask';
 export type SessionRuntimeState = 'synchronizing' | 'running' | 'inactive';
 
@@ -67,6 +67,7 @@ export interface ToolResult {
    * affordance so it only fires for genuine permission failures.
    */
   errorCode?: string;
+  autoApproved?: boolean;
   timestamp?: string | number | Date;
   toolUseResult?: unknown;
   /**
@@ -117,6 +118,7 @@ export interface ChatMessage {
   subagentId?: string;
   isTaskNotification?: boolean;
   isInterruptedNotice?: boolean;
+  isAgentNotice?: boolean;
   isAgentActivity?: boolean;
   isAgentActivitySummary?: boolean;
   isCompactBoundary?: boolean;
@@ -133,6 +135,8 @@ export interface ChatMessage {
   compactLevel?: number;
   compactStage?: string;
   compactStageLabel?: string;
+  compactFailure?: string;
+  compactCooldownSeconds?: number;
   title?: string;
   detail?: string;
   phase?: string;
@@ -205,10 +209,13 @@ export interface PilotDeckWorkStatus {
 }
 
 export interface PilotDeckSettings {
+  projectRules?: Record<string, { allowedTools: string[]; reviewTools?: string[]; askTools: string[]; disallowedTools: string[] }>;
   allowedTools: string[];
+  reviewTools?: string[];
   askTools: string[];
   disallowedTools: string[];
   skipPermissions: boolean;
+  mode?: Exclude<PermissionMode, 'plan'>;
   projectSortOrder: string;
   lastUpdated?: string;
   [key: string]: unknown;
@@ -259,6 +266,11 @@ export interface Question {
 }
 
 export interface ChatInterfaceProps {
+  /** Retained, hidden conversations must not consume global composer events. */
+  active?: boolean;
+  sessionScope?: 'chat' | 'task';
+  historyRevision?: string;
+  emptyState?: React.ReactNode;
   selectedProject: Project | null;
   selectedSession: ProjectSession | null;
   ws: WebSocket | null;

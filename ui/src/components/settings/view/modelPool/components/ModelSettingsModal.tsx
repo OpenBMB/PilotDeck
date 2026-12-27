@@ -3,14 +3,22 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { CheckCircle2, CircleHelp, Loader2, Plug, XCircle } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { ConfirmDialog } from '../../../../ui/ConfirmDialog';
+import SettingsToggle from '../../../shared/view/SettingsToggle';
 import type { ConnectionTestTask } from '../hooks/useConnectionTestTasks';
 
-export type ModelSettingsPatch = { maxOutputTokens: number; maxContextTokens: number; supportsImage: boolean; thinking?: ModelThinkingSettings };
+type ModelSettings = {
+  maxOutputTokens: number;
+  maxContextTokens: number;
+  supportsImage: boolean;
+  thinking?: ModelThinkingSettings;
+  cacheAffinity?: boolean;
+};
+export type ModelSettingsPatch = ModelSettings | { cacheAffinity: boolean };
 
 type Props = {
   modelId: string;
   protocol?: string;
-  initial: ModelSettingsPatch;
+  initial: ModelSettings;
   task?: ConnectionTestTask;
   testDisabled: boolean;
   testDisabledReason?: string;
@@ -32,6 +40,7 @@ export default function ModelSettingsModal({ modelId, protocol = 'openai', initi
   const [output, setOutput] = useState(String(initial.maxOutputTokens));
   const [context, setContext] = useState(String(initial.maxContextTokens));
   const [image, setImage] = useState(initial.supportsImage);
+  const [affinity, setAffinity] = useState(initial.cacheAffinity ?? false);
   const [thinking, setThinking] = useState<ModelThinkingSettings>(initial.thinking ?? { state: 'default', efforts: [], format: 'provider' });
   const formats = thinkingFormatsForProtocol(protocol);
   const effectiveFormat = formats.includes(thinking.format) ? thinking.format : 'provider';
@@ -50,11 +59,21 @@ export default function ModelSettingsModal({ modelId, protocol = 'openai', initi
     if (!manual.current && result.imageInput !== 'unknown') setImage(result.imageInput === 'supported');
   }, [task, result, running, applyTestResult]);
   const valid = [output, context].every(value => /^\d+$/.test(value) && Number.isSafeInteger(Number(value)) && Number(value) > 0);
-  const values = (): ModelSettingsPatch => ({ maxOutputTokens: Number(output), maxContextTokens: Number(context), supportsImage: image, thinking: { ...thinking, format: effectiveFormat } });
   const initialThinking = initial.thinking ?? { state: 'default', efforts: [], format: 'provider' };
-  const dirty = Number(output) !== initial.maxOutputTokens || Number(context) !== initial.maxContextTokens || image !== initial.supportsImage
+  const modelDirty = Number(output) !== initial.maxOutputTokens || Number(context) !== initial.maxContextTokens || image !== initial.supportsImage
     || thinking.state !== initialThinking.state || effectiveFormat !== initialThinking.format
     || JSON.stringify(thinking.efforts) !== JSON.stringify(initialThinking.efforts);
+  const affinityDirty = protocol === 'openai' && affinity !== (initial.cacheAffinity ?? false);
+  const dirty = modelDirty || affinityDirty;
+  const values = (): ModelSettingsPatch => {
+    // A routing-only change must not pin inherited model limits or clear a connection test.
+    if (affinityDirty && !modelDirty) return { cacheAffinity: affinity };
+    return {
+      maxOutputTokens: Number(output), maxContextTokens: Number(context), supportsImage: image,
+      thinking: { ...thinking, format: effectiveFormat },
+      ...(affinityDirty && { cacheAffinity: affinity }),
+    };
+  };
   const reason = testDisabledReason || (!valid ? label('invalidTokenLimits') : undefined);
   const busy = saving || submittingTest;
   const test = async () => {
@@ -117,6 +136,13 @@ export default function ModelSettingsModal({ modelId, protocol = 'openai', initi
     </fieldset>}
     <details className="mb-5 text-sm">
       <summary className="cursor-pointer">{label('thinkingAdvanced')}</summary>
+      {protocol === 'openai' && <>
+        <label className="mt-3 flex cursor-pointer items-center justify-between gap-3 font-medium text-foreground">
+          {label('cacheAffinity')}
+          <SettingsToggle ariaLabel={label('cacheAffinity')} checked={affinity} onChange={setAffinity} disabled={busy} showSuccessToast={false} />
+        </label>
+        <p className="mt-2 text-xs text-muted-foreground">{label('cacheAffinityHelp')}</p>
+      </>}
       <label className="mt-3 block text-xs font-medium">{label('thinkingFormat')}
         <select className={inputClass} value={effectiveFormat} disabled={busy} onChange={e => setThinking({ ...thinking, format: e.target.value as ThinkingFormat })}>
           {formats.map(format => <option key={format} value={format}>{label(`thinkingFormats.${format}`)}</option>)}

@@ -10,6 +10,7 @@ export type LifecycleDispatchInput = {
   matchQuery?: string;
   signal?: AbortSignal;
   env?: NodeJS.ProcessEnv;
+  resolveCommandEnv?: () => Promise<NodeJS.ProcessEnv>;
 };
 
 export type LifecycleDispatchResult = {

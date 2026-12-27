@@ -24,6 +24,13 @@ from reportlab.pdfgen import canvas
 from pypdf import PdfReader
 import pymupdf
 
+if sys.platform == "win32":
+    import ctypes
+    loaded = ctypes.create_unicode_buffer(32768)
+    module = ctypes.WinDLL("msvcp140.dll")
+    assert ctypes.windll.kernel32.GetModuleFileNameW(ctypes.c_void_p(module._handle), loaded, len(loaded))
+    assert Path(loaded.value).samefile(Path(sys.base_prefix) / "msvcp140.dll"), loaded.value
+
 root = Path(sys.argv[1])
 assert np.dot([1, 2], [3, 4]) == 11
 assert pd.DataFrame({"value": [2, 3]}).value.sum() == 5

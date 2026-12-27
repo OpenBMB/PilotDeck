@@ -11,9 +11,13 @@ import { readTranscript } from "../../src/session/transcript/TranscriptReader.js
 import { replayTranscriptEntries } from "../../src/session/transcript/TranscriptReplay.js";
 import { forkWebSession } from "../../src/web/server/forkSession.js";
 import { DefaultContextRuntime } from "../../src/context/DefaultContextRuntime.js";
+import { applyTaskAnchors } from "../../src/context/compaction/taskAnchors.js";
+import { CompactionEngine } from "../../src/context/compaction/CompactionEngine.js";
+import { readFileInRange } from "../../src/tool/builtin/filesystem/readFileInRange.js";
 
+for (const anchorFormat of ["json", "chunked"] as const) {
 for (const storage of ["snapshot", "ordinary", "restore"] as const) {
-  test(`fork retargets ${storage} references and marks inherited messages as fork carryover`, async (t) => {
+  test(`fork retargets ${storage} references with ${anchorFormat} anchors and marks inherited messages as fork carryover`, async (t) => {
     const root = await mkdtemp(join(tmpdir(), "fork-compact-"));
     t.after(() => rm(root, { recursive: true, force: true }));
     const chatDir = getPilotProjectChatDir(root, root);
@@ -35,7 +39,30 @@ for (const storage of ["snapshot", "ordinary", "restore"] as const) {
       ] },
     ];
     const writer = new JsonlTranscriptWriter({ path: sourcePath });
-    await writer.recordAcceptedInput(sourceId, "turn", [{ role: "user", content: [{ type: "text", text: "work" }] }]);
+    const original: CanonicalMessage = { role: "user", content: [{ type: "text",
+      text: anchorFormat === "chunked" ? "Keep every requirement. ".repeat(1000) : "work" }] };
+    await writer.recordAcceptedInput(sourceId, "turn", [original]);
+    if (anchorFormat === "chunked") {
+      let summaryCalls = 0;
+      const compacted = await new CompactionEngine({
+        provider: "test", model_: "test",
+        model: { async *stream() {
+          summaryCalls++;
+          yield { type: "text_delta", text: "## Objective\nContinue.\n## Remaining\nVerify." };
+          yield { type: "message_end", finishReason: "stop" };
+        } },
+      }).run({ trigger: "reactive", messages: [original], transcriptPath: sourcePath,
+        effectiveContextTokens: 4096, targetPostTokens: 1800 });
+      assert.equal(compacted.error, undefined);
+      assert.ok(summaryCalls > 1);
+      const fallback = compacted.messagesToKeep.find(message => message.metadata?.taskAnchorSource);
+      assert.ok(fallback);
+      messages.unshift(fallback);
+    } else {
+      const anchored = applyTaskAnchors('Summary<task-anchors>[{"sourceId":"s","objective":"work","hardConstraints":["work"],"remaining":[],"complete":true}]</task-anchors>',
+        [{ id: "s", message: original, path: sourcePath, line: 1, messageIndex: 0 }]);
+      messages.unshift(anchored.replacements.get(original)!);
+    }
     if (storage === "snapshot") {
       await writer.recordControlBoundary(sourceId, "turn", {
         kind: "compact", subtype: "compact_boundary", compactMetadata: { trigger: "auto", preTokens: 100 },
@@ -59,6 +86,26 @@ for (const storage of ["snapshot", "ordinary", "restore"] as const) {
     const fork = await forkWebSession({ sessionKey: sourceId, fromEntryId }, { projectRoot: root, pilotHome: root });
     const forkDir = join(chatDir, sanitizeSessionIdForPath(fork.newSessionKey));
     const replay = replayTranscriptEntries((await readTranscript(`${forkDir}.jsonl`)).entries);
+    const anchor = replay.messages.find(message => message.metadata?.taskAnchorSource);
+    assert.ok(anchor);
+    const locator = anchor.metadata!.taskAnchorSource!;
+    assert.equal(locator.path, `${forkDir}.jsonl`);
+    const body = anchor.content[0];
+    assert.equal(body?.type, "text");
+    if (body?.type === "text") {
+      if (anchorFormat === "json") {
+        assert.equal(JSON.parse(body.text.split("\n")[1]!).originalSource.path, locator.path);
+      } else {
+        assert.match(body.text, /Preserve every requirement/);
+        assert.ok(body.text.includes(JSON.stringify({ path: locator.path, line: locator.line,
+          messageIndex: locator.messageIndex })));
+        assert.ok(!body.text.includes(sourcePath));
+      }
+    }
+    const targetRecord = JSON.parse((await readFile(locator.path, "utf8")).split("\n")[locator.line - 1]!);
+    assert.deepEqual(targetRecord.messages[locator.messageIndex!].content, original.content);
+    const recovered = await readFileInRange(locator.path, locator.line, 1);
+    assert.deepEqual(JSON.parse(recovered.content).messages[locator.messageIndex!].content, original.content);
     for (const message of replay.messages) {
       assert.deepEqual(message.metadata?.forkCarryover, { sourceSessionId: sourceId, sourceTurnId: storage === "restore" ? "restoration" : "turn" });
     }
@@ -81,4 +128,5 @@ for (const storage of ["snapshot", "ordinary", "restore"] as const) {
     await runtime.captureTurn({ sessionId: fork.newSessionKey, turnId: "fork-turn", messages: [...replay.messages, current], errored: false });
     assert.deepEqual(captured, [current]);
   });
+}
 }

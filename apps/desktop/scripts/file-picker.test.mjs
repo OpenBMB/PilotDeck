@@ -106,3 +106,35 @@ test('native File assignment emits a private DOM operation and cleans up only it
   await assignSelectedFiles({ webContents: { debugger: debuggerApi } }, request.inputId, ['C:\\two.png']);
   assert.equal(attached, true);
 });
+
+for (const [platform, paths, home] of [
+  ['macOS', path.posix, '/Users/test'],
+  ['Windows', path.win32, 'C:\\Users\\test'],
+  ['Linux', path.posix, '/home/test'],
+]) {
+  test(platform + ' workspace picker preserves directory paths and ignores invalid initial values', async () => {
+    const calls = [], selected = paths.join(home, 'demo 项目');
+    const pick = load(paths).createWorkspaceFolderPicker({ home, showDialog: async (window, options) => {
+      assert.equal(window, owner);
+      calls.push(options);
+      return { canceled: false, filePaths: [selected] };
+    } });
+    for (const initial of [selected, '~/demo 项目', '~', undefined, 'relative', {}, selected + '\0']) {
+      assert.equal(await pick(owner, initial), selected);
+    }
+    assert.deepEqual(calls.map(c => c.defaultPath), [selected, selected, home, undefined, undefined, undefined, undefined]);
+    for (const call of calls) assert.deepEqual(call.properties, ['openDirectory', 'createDirectory']);
+  });
+}
+
+test('workspace cancellation, closed owners and concurrent opens never replace the current path', async () => {
+  let finish;
+  const pick = load().createWorkspaceFolderPicker({ home: defaults.directory, showDialog: () => new Promise(resolve => { finish = resolve; }) });
+  const pending = pick(owner);
+  assert.equal(await pick(owner), null);
+  finish({ canceled: true, filePaths: ['ignored'] });
+  assert.equal(await pending, null);
+  const closed = pick({ isDestroyed: () => true });
+  finish({ canceled: false, filePaths: ['ignored'] });
+  assert.equal(await closed, null);
+});

@@ -1,3 +1,30 @@
+import { isValidCalendarSchedule } from '../../../src/cron/runtime/CronSchedule.js';
+
+export function createCronDeleteHandler({ getGateway }) {
+    return async function handleCronDelete(req, res) {
+        const projectKey = req.body?.projectKey || req.query?.projectKey || undefined;
+        if (projectKey !== undefined && (typeof projectKey !== 'string' || !projectKey.trim())) {
+            res.status(400).json({ error: 'Cron projectKey must be a non-empty string.' });
+            return;
+        }
+        try {
+            const gateway = await getGateway();
+            const result = await gateway.cronDelete({ taskId: req.params.taskId, projectKey, stopRunning: true });
+            res.json(result);
+        } catch (error) {
+            if (error?.code === 'cron_task_ambiguous') {
+                res.status(409).json({
+                    code: error.code,
+                    error: 'This scheduled task ID matches multiple projects. Select the task in its project and try again.',
+                });
+                return;
+            }
+            console.error('[always-on-cron-delete] failed:', error);
+            res.status(500).json({ error: error?.message || 'cron delete failed' });
+        }
+    };
+}
+
 export function createCronUpdateHandler({ getGateway }) {
     return async function handleCronUpdate(req, res) {
         try {
@@ -38,6 +65,8 @@ export function createCronUpdateHandler({ getGateway }) {
                 message,
                 schedule,
                 timezone,
+                ...Object.fromEntries(['name', 'enabled', 'notificationPolicy', 'mode', 'workspaceMode', 'modelSelection']
+                    .filter(key => Object.hasOwn(req.body, key)).map(key => [key, req.body[key]])),
             });
             if (!result.updated) {
                 if (result.reason === 'running') {
@@ -78,6 +107,10 @@ function isCronTaskSchedule(schedule) {
             && schedule.expression.trim().length > 0
             && !hasInvalidTimezone(schedule);
     }
+    if (schedule.type === 'calendar') return isValidCalendarSchedule(schedule);
+    if (schedule.type === 'interval') return Number.isSafeInteger(schedule.everySeconds) && schedule.everySeconds >= 60 && typeof schedule.anchorAt === 'string';
+    if (schedule.type === 'monthly') return [1, 2, 3, 4, -1].includes(schedule.ordinal) && Number.isInteger(schedule.weekday)
+        && Number.isInteger(schedule.hour) && Number.isInteger(schedule.minute) && typeof schedule.timezone === 'string';
     return false;
 }
 
@@ -90,5 +123,5 @@ function hasInvalidTimezone(value) {
 
 function isCronValidationError(error) {
     const message = error instanceof Error ? error.message : String(error || '');
-    return /^(Invalid Cron|Cron (expression|timezone|schedule|task|delay)|One-time Cron)/i.test(message);
+    return /^(Invalid Cron|Cron (expression|timezone|schedule|task|delay|interval)|One-time Cron)/i.test(message);
 }

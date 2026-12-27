@@ -6,6 +6,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { watch as watchDirectory } from 'node:fs';
 import { readSessionInfo } from '../../../../src/session/storage/SessionList.js';
+import { isSessionTranscriptFile } from '../../../../src/session/storage/SessionCatalog.js';
 import { activeTranscriptEntries } from '../../../../src/session/transcript/CompactSnapshot.js';
 import { getPilotProjectChatDir } from '../../../../src/pilot/paths.js';
 import { isPathInsideOrEqual } from '../../utils/pathSafety.js';
@@ -152,7 +153,7 @@ export class SearchIndex {
       : getPilotProjectChatDir(project.fullPath, this.pilotHome);
     const names = await readdir(directory, { withFileTypes: true }).catch(() => []);
     const keep = new Set();
-    await mapConcurrent(names.filter(item => item.isFile() && item.name.endsWith('.jsonl') && !INTERNAL_SESSION.test(item.name)), async item => {
+    await mapConcurrent(names.filter(item => item.isFile() && isSessionTranscriptFile(item.name) && !INTERNAL_SESSION.test(item.name)), async item => {
       const absolute = path.join(directory, item.name);
       const info = await lstat(absolute).catch(() => null);
       if (!info?.isFile() || info.isSymbolicLink()) return;

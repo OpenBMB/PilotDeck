@@ -640,8 +640,9 @@
     word-wrap: break-word;
     overflow-wrap: break-word;
     hyphens: auto;
-    content-visibility: auto;
-    contain-intrinsic-size: auto 120px;
+    /* The message virtualizer owns offscreen estimates. Native content-visibility
+       adds a second estimate (also to nested process messages), causing height
+       changes as the reader scrolls into an expanded step. */
   }
 
   /* Force wrap long URLs and code */
@@ -891,23 +892,6 @@
 
   .chat-current-turn-reserve {
     width: 100%;
-  }
-
-  .home-send-button {
-    display: grid;
-    width: 34px;
-    height: 34px;
-    place-items: center;
-    border: 0;
-    border-radius: 10px;
-    background: linear-gradient(145deg, var(--violet), var(--blue));
-    color: #fff;
-    box-shadow: 0 7px 16px rgba(var(--pd-accent-rgb, 79, 89, 216), 0.271);
-  }
-
-  .home-send-button .icon {
-    display: block;
-    flex: 0 0 auto;
   }
 
   .right-rail button {
@@ -1188,27 +1172,23 @@
   }
 
   .brand-wordmark {
-    /* Original artwork: 5810px wide; the lettering starts at x=1482.
-       Scale the 165px lockup down slightly, then clip only the emblem/gap. */
-    --wordmark-image-width: 152px;
-    position: relative;
     display: block;
-    width: calc(var(--wordmark-image-width) * 4330 / 5810);
-    margin-inline-start: 12px;
-    height: 24px;
+    width: 148px;
     max-width: 100%;
-    overflow: hidden;
+    aspect-ratio: 844 / 156;
+    pointer-events: none;
+  }
+
+  .sidebar-brand-row .brand-wordmark,
+  .settings-sidebar .sidebar-brand .brand-wordmark {
+    margin-inline-start: 12px;
+    max-width: calc(100% - 12px);
   }
 
   .brand-wordmark-image {
-    position: absolute;
-    left: calc(var(--wordmark-image-width) * -1480 / 5810);
-    top: 50%;
-    width: var(--wordmark-image-width);
+    display: block;
+    width: 100%;
     height: auto;
-    max-width: none;
-    transform: translateY(-50%);
-    pointer-events: none;
   }
 
   .brand-wordmark-dark { display: none; }
@@ -2191,6 +2171,28 @@
     container-type: inline-size;
   }
 
+  .pd-composer-action {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--brand);
+    color: white;
+    transition: background-color 150ms, opacity 150ms;
+  }
+  .pd-composer-action:enabled:hover {
+    background: var(--pd-button-hover, var(--brand-strong));
+  }
+  .dark .pd-composer-action {
+    background: var(--brand-strong);
+    color: var(--pd-elevated, hsl(var(--card)));
+  }
+  .dark .pd-composer-action:enabled:hover {
+    background: color-mix(in srgb, var(--brand-strong) 85%, white);
+  }
+
   .pd-composer-compact .pd-composer-attachment-panel {
     max-height: min(160px, 25dvh);
     overflow-y: auto;
@@ -2238,14 +2240,6 @@
       height: 30px;
       font-size: 12px;
     }
-    .pd-composer-container .pd-composer-control-row > .pd-composer-toolbar-right > button {
-      width: 30px;
-      height: 30px;
-      flex-shrink: 0;
-      border-radius: 8px;
-      box-shadow: none;
-    }
-    .pd-composer-container .home-send-button .icon { width: 16px; height: 16px; }
     .pd-composer-container .pd-composer-permission-button:hover,
     .pd-composer-container .pd-composer-permission-button[aria-expanded="true"] {
       background: rgb(120 113 108 / 0.08);
@@ -2369,4 +2363,28 @@
 }
 .dark .chat-markdown :not(pre) > code {
   background: #343434;
+}
+
+/* Keep scrollbar geometry stable; reveal only the viewport that is scrolling.
+   This overrides local output/composer scrollbar palettes in both themes. */
+:is([data-chat-scrollbars], [data-chat-scrollbars] *) {
+  scrollbar-color: transparent transparent !important;
+}
+:is([data-chat-scrollbars], [data-chat-scrollbars] *)::-webkit-scrollbar-track {
+  background: transparent !important;
+}
+:is([data-chat-scrollbars], [data-chat-scrollbars] *)::-webkit-scrollbar-thumb {
+  background-color: transparent !important;
+  transition: background-color 220ms ease;
+}
+:is([data-chat-scrollbars][data-chat-scrolling], [data-chat-scrollbars] [data-chat-scrolling]) {
+  scrollbar-color: var(--pd-muted, #a3a3a3) transparent !important;
+}
+:is([data-chat-scrollbars][data-chat-scrolling], [data-chat-scrollbars] [data-chat-scrolling])::-webkit-scrollbar-thumb {
+  background-color: var(--pd-muted, #a3a3a3) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is([data-chat-scrollbars], [data-chat-scrollbars] *)::-webkit-scrollbar-thumb {
+    transition: none;
+  }
 }

@@ -22,7 +22,7 @@ parentPort.on('message', async ({ id, method, input }) => {
     if (method === 'invalidate') { index.invalidate(input?.projectName, input?.kind); send({ result: index.state }); return; }
     if (method === 'query') {
       const started = performance.now();
-      let names = index.nameResults(input, input.kind);
+      const names = index.nameResults(input, input.kind);
       send({ event: { stage: 'names', items: names, partial: [], revision: index.state.generation } });
       // Catalog mutations can race an append or a rename. Retry affected sources;
       // do not publish old documents under a newer source signature.
@@ -30,13 +30,20 @@ parentPort.on('message', async ({ id, method, input }) => {
         if (cancelled.has(id)) return;
         await index.ensureContent([input.kind], input.projectName, true);
         await index.refreshCatalog();
-        if (!index.store.sources(input.kind, input.projectName).some(source => source.signature !== source.indexed_signature)) break;
+        if (cancelled.has(id)) return;
+        const retry = attempt < 2;
+        if (retry && index.store.sources(input.kind, input.projectName).some(source => source.signature !== source.indexed_signature)) continue;
+        // Indexing itself advances the generation. Capture it only after the
+        // refresh, then recheck across asynchronous large-file fallbacks.
+        const revision = index.store.generation;
+        const body = await index.bodyResults(input, input.kind, index.nameResults(input, input.kind));
+        const state = index.state;
+        if (retry && state.generation !== revision) continue;
+        // Even under continuous edits, never label old rows with a later revision.
+        send({ event: { stage: 'body', ...body, revision } });
+        send({ result: { ...state, generation: revision, durationMs: Math.round(performance.now() - started) } });
+        return;
       }
-      if (cancelled.has(id)) return;
-      names = index.nameResults(input, input.kind);
-      const body = await index.bodyResults(input, input.kind, names);
-      send({ event: { stage: 'body', ...body, revision: index.state.generation } });
-      send({ result: { ...index.state, durationMs: Math.round(performance.now() - started) } });
     }
   } catch (error) { send({ error: { message: error.message, status: error.status } }); }
   finally { cancelled.delete(id); }

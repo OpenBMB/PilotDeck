@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { createModelRuntime } from "../../../src/model/ModelRuntime.js";
+import { parseModelConfig } from "../../../src/model/config/parseModelConfig.js";
+import { createRouterRuntime } from "../../../src/router/RouterRuntime.js";
 import { AgentLoop } from "../../../src/agent/loop/AgentLoop.js";
 import type { AgentRuntimeConfig } from "../../../src/agent/runtime/AgentRuntimeConfig.js";
 import type { AgentRouterRuntime, AgentRuntimeDependencies } from "../../../src/agent/runtime/AgentRuntimeDependencies.js";
@@ -349,7 +352,8 @@ test("stream interruption exhaustion persists the final safe text fragment", asy
     // Consume the complete recovery flow.
   }
 
-  assert.ok(durable.some((text) => text.includes("final-fragment-3")));
+  assert.equal(attempt, 6);
+  assert.equal(durable.at(-1), "final-fragment-6");
 });
 
 test("unknown finish exhaustion persists the final safe text fragment", async () => {
@@ -373,7 +377,8 @@ test("unknown finish exhaustion persists the final safe text fragment", async ()
     // Consume the complete recovery flow.
   }
 
-  assert.ok(durable.some((text) => text.includes("unknown-fragment-3")));
+  assert.equal(attempt, 6);
+  assert.equal(durable.at(-1), "unknown-fragment-6");
 });
 
 test("literal tool syntax without message_end does not trigger tool recovery", async () => {
@@ -526,9 +531,236 @@ test("native OpenAI tool calls still dispatch exactly once alongside literal exa
   assert.equal(events.find((event) => event.type === "turn_completed")?.result.type, "success");
 });
 
+// Drive the real router and provider stream with synthetic HTTP responses.
+function providerRouter(fetch: typeof globalThis.fetch, streamMaxRetries?: number, protocol = "openai") {
+  const config = parseModelConfig({ providers: { test: {
+    protocol, url: "https://example.test/v1", apiKey: "test",
+    retry: { baseDelayMs: 0, maxDelayMs: 0, streamMaxRetries }, models: { "test-model": {} },
+  } } });
+  return createRouterRuntime({
+    scenarios: { default: { id: "test/test-model", provider: "test", model: "test-model" } },
+    stats: { enabled: false },
+  }, { modelRuntime: createModelRuntime(config, { fetch }) });
+}
+
+function sse(delta: object, finish_reason?: string) {
+  const frame = JSON.stringify({ choices: [{ delta, finish_reason }] });
+  return new Response("data: " + frame + "\r\n\r\n", { headers: { "content-type": "text/event-stream" } });
+}
+
+function fileDelta(args: string) {
+  return { tool_calls: [{ index: 0, id: "file-call", type: "function", function: { name: "write_file", arguments: args } }] };
+}
+
+for (const recover of [true, false]) {
+  test(`five retries across transport, tool interruption and malformed arguments (recover: ${recover})`, async t => {
+    let requests = 0;
+    const requestsAfterWrite: string[] = [];
+    const router = providerRouter(async (_url, init) => {
+      requests++;
+      if (requests === 1) return sse(fileDelta('{"content":"complete"}'), "tool_calls");
+      requestsAfterWrite.push(String(init?.body));
+      switch (requests) {
+        case 2: case 5: return new Response('{"error":{"message":"Server unavailable"}}', { status: 503 });
+        case 3: return sse(fileDelta('{"content":"partial-secret'));
+        case 4: return sse(fileDelta('{"content":"partial-secret'), "length");
+        case 6: return sse(fileDelta('{"content":"partial-secret'), "tool_calls");
+        case 7: return recover ? sse({ content: "finished" }, "stop") : sse(fileDelta('{"content":"partial-secret'), "tool_calls");
+        default: assert.fail("Retry limit exceeded");
+      }
+    });
+    t.after(() => router.shutdown());
+    const scheduled: CanonicalToolCall[] = [];
+    const durable: CanonicalMessage[] = [];
+    const events: AgentEvent[] = [];
+    for await (const event of createLoop(router.execute, calls => scheduled.push(...calls)).run({
+      sessionId: "mixed-retry", turnId: "turn-1",
+      messages: [{ role: "user", content: [{ type: "text", text: "Create and check a file" }] }],
+      onDurableMessage: async message => { durable.push(message); },
+    })) events.push(event);
+    assert.equal(requests, 7, "one completed work step, then one initial attempt and five retries");
+    assert.deepEqual(scheduled.map(call => call.input), [{ content: "complete" }]);
+    assert.equal(durable.flatMap(m => m.content).filter(block => block.type === "tool_call").length, 1);
+    assert.doesNotMatch(JSON.stringify(durable), /partial-secret/);
+    assert.ok(requestsAfterWrite.every(body => !body.includes("partial-secret")));
+    assert.deepEqual(events.filter(e => e.type === "retry_progress").map(e => e.detail.attempt), [2, 3, 5]);
+    const result = events.find(e => e.type === "turn_completed")?.result;
+    assert.equal(result?.type, recover ? "success" : "error");
+    if (!recover) {
+      assert.equal(result?.finalMessage, undefined);
+      const status = events.find(e => e.type === "agent_status" && e.event === "tool_call_recovery_exhausted");
+      assert.ok(status);
+    }
+  });
+}
+
+for (const [kind, retries, expected] of [
+  ["unavailable", undefined, 6], ["output-limit", undefined, 6], ["unauthorized", undefined, 1],
+  ["truncated", 0, 1], ["incomplete-frame", 2, 3], ["empty", 2, 3],
+] as const) {
+  test(`the complete agent respects the configured retry limit for ${kind}`, async t => {
+    let requests = 0;
+    const router = providerRouter(async () => {
+      assert.ok(++requests <= expected, "retry limit exceeded");
+      if (kind === "unavailable") return new Response("temporarily unavailable", { status: 503 });
+      if (kind === "output-limit") return new Response('{"error":{"message":"maximum output tokens exceeded"}}', { status: 400 });
+      if (kind === "unauthorized") return new Response("invalid api key", { status: 401 });
+      if (kind === "empty") return sse({ reasoning_content: "thinking only" }, "stop");
+      if (kind === "incomplete-frame") return new Response('data: {"choices": [');
+      return sse(fileDelta('{"content":"partial'), "tool_calls");
+    }, retries);
+    t.after(() => router.shutdown());
+    const events: AgentEvent[] = [];
+    for await (const event of createLoop(router.execute, () => assert.fail("Unexpected tool execution")).run({
+      sessionId: "model-error", turnId: "turn-1", messages: [{ role: "user", content: [{ type: "text", text: "Hello" }] }],
+    })) events.push(event);
+    assert.equal(requests, expected);
+    assert.equal(events.find(e => e.type === "turn_completed")?.result.type, "error");
+  });
+}
+
+for (const protocol of ["anthropic", "openai-responses"] as const) {
+  test(`${protocol} refusal discards complete and malformed sibling tool calls without retrying`, async t => {
+    const frames: object[] = [];
+    for (const [index, args] of ['{"content":"complete"}', '}'].entries()) {
+      const id = `call-${index}`;
+      if (protocol === "anthropic") {
+        frames.push(
+          { type: "content_block_start", index, content_block: { type: "tool_use", id, name: "write_file", input: {} } },
+          { type: "content_block_delta", index, delta: { type: "input_json_delta", partial_json: args } },
+          { type: "content_block_stop", index },
+        );
+      } else {
+        frames.push(
+          { type: "response.output_item.added", item: { id, type: "function_call", name: "write_file" } },
+          { type: "response.function_call_arguments.done", item_id: id, arguments: args },
+          { type: "response.output_item.done", item: { id, type: "function_call", arguments: args } },
+        );
+      }
+    }
+    frames.push(protocol === "anthropic"
+      ? { type: "message_delta", delta: { stop_reason: "refusal" } }
+      : { type: "response.incomplete", response: { incomplete_details: { reason: "content_filter" } } });
+    let requests = 0;
+    const router = providerRouter(async () => {
+      requests++;
+      return new Response(frames.map(frame => `data: ${JSON.stringify(frame)}\n\n`).join(""));
+    }, 1, protocol);
+    t.after(() => router.shutdown());
+    const scheduled: CanonicalToolCall[] = [];
+    const durable: CanonicalMessage[] = [];
+    const events: AgentEvent[] = [];
+    for await (const event of createLoop(router.execute, calls => scheduled.push(...calls), { jsonSelfCorrect: true }).run({
+      sessionId: "filtered-call", turnId: "turn", messages: [{ role: "user", content: [{ type: "text", text: "Write a section" }] }],
+      onDurableMessage: async message => { durable.push(message); },
+    })) events.push(event);
+    assert.equal(requests, 1);
+    assert.ok(events.some(e => e.type === "model_event" && e.event.type === "message_end" && e.event.finishReason === "content_filter"));
+    assert.deepEqual(scheduled, []);
+    assert.ok(durable.every(message => message.content.every(block => block.type !== "tool_call")));
+    assert.ok(events.every(e => e.type !== "retry_progress" && e.type !== "turn_failed"));
+  });
+}
+
+for (const reason of ["MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "prompt_block"]) {
+  test(`Google ${reason} discards sibling calls and reports the correct recovery`, async t => {
+    const config = parseModelConfig({ providers: { test: {
+      protocol: "google", url: "https://example.test", apiKey: "synthetic",
+      retry: { streamMaxRetries: 1, baseDelayMs: 0 }, models: { "test-model": {} },
+    } } });
+    let attempts = 0;
+    const modelRuntime = createModelRuntime(config, { googleClientFactory: () => ({ models: {
+      generateContent: async () => ({} as never),
+      generateContentStream: async () => (async function* () {
+        attempts++;
+        if (attempts === 1) {
+          if (reason === "prompt_block") {
+            yield { promptFeedback: { blockReason: "SAFETY" } } as never;
+          } else {
+            yield { candidates: [{ content: { parts: [{ functionCall: {
+              id: "unexecuted", name: "write_file", args: { content: "incomplete batch" },
+            } }] } }] } as never;
+            yield { candidates: [{ finishReason: reason }] } as never;
+          }
+        } else if (reason !== "prompt_block" && attempts === 2) {
+          yield { candidates: [{ content: { parts: [{ functionCall: {
+            id: "finished", name: "write_file", args: { content: "valid" },
+          } }] }, finishReason: "STOP" }] } as never;
+        } else {
+          yield { candidates: [{ content: { parts: [{ text: "Recovered." }] }, finishReason: "STOP" }] } as never;
+        }
+      })(),
+    } }) });
+    const router = createRouterRuntime({ scenarios: { default: {
+      id: "test/test-model", provider: "test", model: "test-model",
+    } }, stats: { enabled: false } }, { modelRuntime });
+    t.after(() => router.shutdown());
+    const durable: CanonicalMessage[] = [];
+    const scheduled: CanonicalToolCall[] = [];
+    const events: AgentEvent[] = [];
+    for await (const event of createLoop(router.execute, calls => scheduled.push(...calls), { jsonSelfCorrect: true }).run({
+      sessionId: "google-finish", turnId: "turn",
+      messages: [{ role: "user", content: [{ type: "text", text: "Write a section" }] }],
+      onDurableMessage: async message => { durable.push(message); },
+    })) events.push(event);
+    assert.deepEqual(scheduled.map(call => call.id), reason === "prompt_block" ? [] : ["finished"]);
+    assert.doesNotMatch(JSON.stringify(durable), /incomplete batch/);
+    assert.equal(attempts, reason === "prompt_block" ? 1 : 3);
+    assert.equal(events.find(e => e.type === "turn_completed")?.result.type, "success");
+    if (reason === "prompt_block") {
+      assert.ok(events.some(e => e.type === "model_event" && e.event.type === "message_end" && e.event.finishReason === "content_filter"));
+    } else {
+      assert.ok(events.some(e => e.type === "model_event" && e.event.type === "error" && e.event.error.code === "invalid_tool_arguments"));
+      assert.equal(events.filter(e => e.type === "retry_progress").length, 1);
+    }
+  });
+}
+
+for (const phase of ["before dispatch", "after execution"] as const) {
+  test(`cancellation ${phase} pairs durable tool calls with their actual outcome`, async t => {
+    const abort = new AbortController();
+    let requests = 0, executions = 0;
+    const router = providerRouter(async () => {
+      assert.equal(++requests, 1);
+      return sse(fileDelta('{"content":"complete"}'), "tool_calls");
+    });
+    t.after(() => router.shutdown());
+    const loop = createLoop(router.execute, () => {
+      executions++;
+      if (phase === "after execution") abort.abort();
+    });
+    const durable: CanonicalMessage[] = [];
+    const events: AgentEvent[] = [];
+    for await (const event of loop.run({
+      sessionId: "cancel-tool", turnId: "turn", abortSignal: abort.signal,
+      messages: [{ role: "user", content: [{ type: "text", text: "Run a tool" }] }],
+      onDurableMessage: async message => { durable.push(message); },
+    })) {
+      events.push(event);
+      if (event.type === "tool_calls_detected" && phase === "before dispatch") abort.abort();
+    }
+    assert.equal(executions, phase === "after execution" ? 1 : 0);
+    const result = events.find(e => e.type === "turn_completed")?.result;
+    assert.equal(result?.type, "aborted");
+    assert.equal(result.stopReason, "aborted_tools");
+    const blocks = durable.flatMap(message => message.content);
+    assert.deepEqual(blocks.filter(b => b.type === "tool_call").map(b => b.id), ["file-call"]);
+    assert.deepEqual(blocks.filter(b => b.type === "tool_result").map(b => [b.toolCallId, !!b.isError]),
+      [["file-call", phase === "before dispatch"]]);
+    const outcome = events.find(e => e.type === "tool_result")?.result;
+    if (phase === "before dispatch") {
+      assert.equal(outcome?.type, "error");
+      assert.equal(outcome.error.code, "tool_aborted");
+    } else {
+      assert.equal(outcome?.type, "success");
+    }
+  });
+}
+
 function createLoop(
   execute: AgentRouterRuntime["execute"],
   onSchedule: (calls: CanonicalToolCall[]) => void,
+  overrides: Partial<AgentRuntimeConfig> = {},
 ): AgentLoop {
   const router: AgentRouterRuntime = {
     invalidateSticky: () => ({ orchestrating: false }),
@@ -560,6 +792,7 @@ function createLoop(
       canPrompt: false,
       bypassAvailable: true,
     }),
+    ...overrides,
   };
   const context: AgentRuntimeDependencies["context"] = {
     prepareForModel: async (input) => ({

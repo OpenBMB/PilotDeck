@@ -1,3 +1,4 @@
+import { projectCompletedWrites } from "../projection/projectCompletedWrites.js";
 import type { CanonicalMessage } from "../../model/index.js";
 import { TokenBudgetManager } from "../budget/TokenBudgetManager.js";
 import {
@@ -102,7 +103,7 @@ export class SnipEngine {
     this.protectedToolNames = protectedToolNameSet(options.protectedToolNames);
   }
 
-  snip(messages: CanonicalMessage[], options: Pick<SnipEngineOptions, "targetTokens" | "targetTotalTokens"> = {}): SnipResult {
+  snip(messages: CanonicalMessage[], options: Pick<SnipEngineOptions, "targetTokens" | "targetTotalTokens"> & { continueTask?: boolean } = {}): SnipResult {
     if (!this.enabled) {
       return { messages, applied: false, turnsSnipped: 0, danglingToolCallIds: [] };
     }
@@ -120,6 +121,9 @@ export class SnipEngine {
     }
 
     const keepIndexes = new Set<number>();
+    for (let index = 0; index < turns.length; index++) {
+      if (turns[index]!.some(message => message.metadata?.taskAnchorSource)) keepIndexes.add(index);
+    }
     if (targetTokens === undefined) {
       for (let index = 0; index < Math.min(this.keepHeadTurns, turns.length); index += 1) {
         keepIndexes.add(index);
@@ -129,7 +133,7 @@ export class SnipEngine {
     let tailStartIndex = turns.length;
     const tailFloor = Math.min(constrained ? 1 : this.keepTailTurns, turns.length);
     for (let index = turns.length - 1; index >= 0; index -= 1) {
-      const tokens = this.tokenBudget.estimateMessagesTokens(turns[index]!);
+      const tokens = this.tokenBudget.estimateMessagesTokens(projectCompletedWrites(turns[index]!));
       const mustKeep = turns.length - index <= tailFloor;
       if (!mustKeep && targetTokens !== undefined
         && accumulatedTailTokens + tokens > Math.max(1, targetTokens)) {
@@ -173,7 +177,7 @@ export class SnipEngine {
     const dangling = Array.from(toolCallIds).filter((id) => !toolResultIds.has(id));
 
     return {
-      messages: ensureTrailingUserMessage(cleaned),
+      messages: options.continueTask === false ? cleaned : ensureTrailingUserMessage(cleaned),
       applied: true,
       turnsSnipped,
       danglingToolCallIds: dangling,

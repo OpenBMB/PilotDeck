@@ -86,6 +86,12 @@ export async function preparePython({ platform = process.platform, arch = proces
     if (!bootstrapOnly) {
       const requirements = join(stage, 'requirements.txt'); writeFileSync(requirements, lock);
       run(uv, ['pip', 'install', '--python', python, '--system', '--require-hashes', '--only-binary', ':all:', '--index-url', 'https://pypi.org/simple', '-r', requirements], buildEnv);
+      if (platform === 'win32') {
+        // PyMuPDF imports the original DLL name. Keep NumPy's private copy intact.
+        const dll = `msvcp140-${target.msvcp140Sha256.slice(0, 32)}.dll`;
+        copyFileSync(join(dirname(python), 'Lib', 'site-packages', 'numpy.libs', dll), join(dirname(python), 'msvcp140.dll'));
+        verifier.verifyWindowsPythonRuntime(stage, arch);
+      }
       const versions = JSON.parse(run(python, ['-I', '-B', '-c',
         `import json,importlib,ssl,sqlite3; from importlib.metadata import version; packages=json.loads(${JSON.stringify(JSON.stringify(packages))}); [importlib.import_module(m) for m in packages.values()]; print(json.dumps({p:version(p) for p in packages}))`], buildEnv, true));
       writeFileSync(join(stage, 'manifest.json'), JSON.stringify({ schemaVersion: 1, id, platform, arch,

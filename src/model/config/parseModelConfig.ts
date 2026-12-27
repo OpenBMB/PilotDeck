@@ -1,4 +1,5 @@
 import { sanitizeProviderBody } from "../request/sanitizeProviderBody.js";
+import { parseCacheAffinity } from "../cache/CacheAffinity.js";
 import { parseThinkingSettings } from "../thinking/settings.js";
 import { ANTHROPIC_DEFAULT_CAPABILITIES } from "../providers/anthropic/defaults.js";
 import { OPENAI_DEFAULT_CAPABILITIES } from "../providers/openai/defaults.js";
@@ -104,6 +105,8 @@ function parseProvider(providerId: string, rawProvider: unknown, env?: Credentia
     models[modelId] = parseModelDefinition(modelId, protocol, rawModel, providerId);
   }
 
+  const headers = readStringRecord(provider.headers, "headers");
+  const cacheAffinity = parseCacheAffinity(provider.cacheAffinity, providerId, protocol, headers);
   return {
     id: providerId,
     protocol,
@@ -115,18 +118,13 @@ function parseProvider(providerId: string, rawProvider: unknown, env?: Credentia
       resolveCatalogProviderApiKeyEnvVar(providerId, protocol, rawUrl),
     ),
     timeoutMs: readOptionalPositiveNumber(provider.timeoutMs, "timeoutMs"),
-    headers: readStringRecord(provider.headers, "headers"),
-    requestHeadersMode: parseRequestHeadersMode(provider.requestHeadersMode),
+    headers,
+    ...(cacheAffinity && { cacheAffinity }),
     extraBody: isRecord(provider.extraBody) ? sanitizeProviderBody(provider.extraBody as Record<string, unknown>) : undefined,
     speedMapping: parseSpeedMapping(provider.speedMapping, providerId, protocol, catalogProvider !== undefined),
     retry: parseRetryConfig(provider.retry),
     models,
   };
-}
-
-function parseRequestHeadersMode(value: unknown): "full" | "basic" | "off" | undefined {
-  if (value === undefined || value === "full" || value === "basic" || value === "off") return value;
-  throw new ModelConfigError("invalid_config_value", "requestHeadersMode must be full, basic, or off.");
 }
 
 function parseSpeedMapping(
@@ -259,6 +257,16 @@ function parseCapabilities(
 
   const capabilities = rawCapabilities as RawCapabilities;
   const overrides: Partial<ModelCapabilities> = {};
+  const loading = capabilities.toolLoading;
+  if (loading !== undefined) {
+    if (loading === "incremental"
+      || (protocol === "openai-responses" && (loading === "additional_tools" || loading === "tool_search"))
+      || (protocol === "anthropic" && (loading === "tool_addition" || loading === "tool_reference"))) {
+      overrides.toolLoading = loading;
+    } else {
+      throw new ModelConfigError("invalid_capabilities", "Capability toolLoading must match the provider protocol.");
+    }
+  }
 
   for (const key of [
     "supportsToolUse",

@@ -7,7 +7,18 @@ export type TokenMode = 'stored' | 'new' | 'none';
 export type FolderSuggestion = {
   name: string;
   path: string;
-  type?: 'directory' | 'drive';
+  type?: 'directory' | 'drive' | 'file' | 'other';
+  size?: number;
+};
+
+export type FolderPreview = { name: string; path: string; size: number; kind: 'text' | 'image' | 'unavailable'; content?: string; truncated?: boolean };
+export type FolderBrowserSource = {
+  key: string;
+  label: string;
+  browse(path: string, offset?: number): Promise<{ path: string; suggestions: FolderSuggestion[]; rootsPath?: string; nextOffset?: number }>;
+  /** Returns the created directory path, or null for a name conflict. */
+  createFolder(path: string): Promise<string | null>;
+  preview(path: string): Promise<FolderPreview>;
 };
 
 export type GithubTokenCredential = {
@@ -44,6 +55,7 @@ export type CreateFolderResponse = {
 export type CreateWorkspacePayload = {
   workspaceType: WorkspaceType;
   path: string;
+  displayName?: string;
 };
 
 export type CreateWorkspaceResponse = {

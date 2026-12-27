@@ -1,3 +1,4 @@
+import { readLayoutItem, savePanelPreference } from "../../../lib/desktopLayout";
 import { createFrameBatcher } from '../../../utils/frameBatcher';
 import React, {
   Suspense,
@@ -46,7 +47,6 @@ const AlwaysOnPanel = React.lazy(() => import("../../always-on/view/AlwaysOnPane
 const CronPanel = React.lazy(() => import("../../cron/view/CronPanel"));
 const FilesPanel = React.lazy(() => import("../../file-tree/view/FilesPanel"));
 const ShellWorkspace = React.lazy(() => import("../../shell/view/ShellWorkspace"));
-const GitWorkspace = React.lazy(() => import("../../git-panel/view/GitWorkspace"));
 const Dashboard = React.lazy(
   () => import("../../dashboard/view/Dashboard"),
 );
@@ -96,7 +96,7 @@ type FilesDockEdge = "top" | "right" | "bottom" | "left";
 
 function readStoredFilesPanelLayout(): FilesPanelLayout {
   try {
-    return localStorage.getItem(FILES_PANEL_LAYOUT_STORAGE_KEY) === "horizontal"
+    return readLayoutItem(FILES_PANEL_LAYOUT_STORAGE_KEY) === "horizontal"
       ? "horizontal"
       : "vertical";
   } catch {
@@ -106,7 +106,7 @@ function readStoredFilesPanelLayout(): FilesPanelLayout {
 
 function readStoredFilesPanelOrder(): FilesPanelOrder {
   try {
-    return localStorage.getItem(FILES_PANEL_ORDER_STORAGE_KEY) ===
+    return readLayoutItem(FILES_PANEL_ORDER_STORAGE_KEY) ===
       "assistant-first"
       ? "assistant-first"
       : "explorer-first";
@@ -174,13 +174,22 @@ const DASHBOARD_PANEL_META: Record<
   "always-on": { labelKey: "tabs.alwaysOn", icon: Radio },
 };
 
+function useLayoutPreference(key: string, value: string, resizing = false) {
+  const previous = useRef(value);
+  useEffect(() => {
+    if (resizing || previous.current === value) return;
+    previous.current = value;
+    savePanelPreference(key, value);
+  }, [key, value, resizing]);
+}
+
 function readStoredFilesAssistantWidth(): number {
   try {
-    const stored = Number(localStorage.getItem(FILES_ASSISTANT_STORAGE_KEY));
+    const stored = Number(readLayoutItem(FILES_ASSISTANT_STORAGE_KEY));
     return Number.isFinite(stored) && stored > 0
       ? Math.min(
           Math.max(stored, FILES_ASSISTANT_MIN_WIDTH),
-          FILES_ASSISTANT_MAX_WIDTH,
+          FILES_ASSISTANT_HORIZONTAL_MAX_WIDTH,
         )
       : FILES_ASSISTANT_DEFAULT_WIDTH;
   } catch {
@@ -190,7 +199,7 @@ function readStoredFilesAssistantWidth(): number {
 
 function readStoredToolPanelWidth(): number {
   try {
-    const stored = Number(localStorage.getItem(TOOL_PANEL_STORAGE_KEY));
+    const stored = Number(readLayoutItem(TOOL_PANEL_STORAGE_KEY));
     return Number.isFinite(stored) && stored > 0
       ? stored
       : TOOL_PANEL_DEFAULT_WIDTH;
@@ -214,6 +223,7 @@ function MainContent({
   selectedSession,
   activeTab,
   reviewOpenRequest,
+  filesOpenRequest,
   setActiveTab,
   alwaysOnSubTab = "dashboard",
   onAlwaysOnSubTabChange,
@@ -554,6 +564,7 @@ function MainContent({
           selectedSession={selectedSession}
           activeTab={activeTab}
           reviewOpenRequest={reviewOpenRequest}
+          filesOpenRequest={filesOpenRequest}
           shouldShowTasksTab={shouldShowTasksTab}
           tasksEnabled={tasksEnabled}
           setActiveTab={setActiveTab}
@@ -639,6 +650,7 @@ type SplitBodyProps = {
   selectedSession: ProjectSession | null;
   activeTab: AppTab;
   reviewOpenRequest?: MainContentProps['reviewOpenRequest'];
+  filesOpenRequest?: MainContentProps['filesOpenRequest'];
   shouldShowTasksTab: boolean;
   tasksEnabled: boolean;
   setActiveTab: (tab: any) => void;
@@ -704,6 +716,7 @@ function SplitBody(props: SplitBodyProps) {
     selectedSession,
     activeTab,
     reviewOpenRequest,
+    filesOpenRequest,
     shouldShowTasksTab,
     tasksEnabled,
     setActiveTab,
@@ -767,7 +780,7 @@ function SplitBody(props: SplitBodyProps) {
   const filesSplitContainerRef = useRef<HTMLDivElement | null>(null);
   const filesSidePanelRef = useRef<HTMLDivElement | null>(null);
   const dockDragSourceRef = useRef<FilesDockPanel | null>(null);
-  const [filesAssistantWidth, setFilesAssistantWidth] = useState(
+  const [preferredFilesAssistantWidth, setFilesAssistantWidth] = useState(
     readStoredFilesAssistantWidth,
   );
   const [filesResizeTarget, setFilesResizeTarget] = useState<
@@ -791,7 +804,7 @@ function SplitBody(props: SplitBodyProps) {
   const [workbenchWidth, setWorkbenchWidth] = useState(0);
   const [workbenchHeight, setWorkbenchHeight] = useState(0);
   const [activeDockPanel, setActiveDockPanel] = useState<FilesDockPanel>("assistant");
-  const [toolPanelWidth, setToolPanelWidth] = useState(
+  const [preferredToolPanelWidth, setToolPanelWidth] = useState(
     readStoredToolPanelWidth,
   );
   const [toolPanelResizing, setToolPanelResizing] = useState(false);
@@ -815,6 +828,17 @@ function SplitBody(props: SplitBodyProps) {
     setAssistantOverlayOpen(false);
   }, [isFiles]);
 
+  const openedFilesRequest = useRef<number>();
+  const toggleEditorExpand = editorSidebarProps.onToggleEditorExpand;
+  useEffect(() => {
+    if (!isFiles || filesOpenRequest?.projectName !== selectedProject?.name || openedFilesRequest.current === filesOpenRequest?.sequence) return;
+    openedFilesRequest.current = filesOpenRequest?.sequence;
+    if (editorExpanded) toggleEditorExpand?.();
+    setExplorerCollapsed(false);
+    setActiveDockPanel("explorer");
+    setAssistantOverlayOpen(true);
+  }, [isFiles, selectedProject?.name, filesOpenRequest, editorExpanded, toggleEditorExpand]);
+
   useEffect(() => {
     const container = filesSplitContainerRef.current;
     if (!container) return undefined;
@@ -830,48 +854,16 @@ function SplitBody(props: SplitBodyProps) {
     return () => observer.disconnect();
   }, []);
 
-  useEffect(() => {
-    setToolPanelWidth((width) =>
-      Math.min(Math.max(width, TOOL_PANEL_MIN_WIDTH), toolPanelMaxWidth),
-    );
-  }, [toolPanelMaxWidth]);
-
-  useEffect(() => {
-    if (toolPanelResizing) return;
-    try {
-      localStorage.setItem(
-        TOOL_PANEL_STORAGE_KEY,
-        String(Math.round(toolPanelWidth)),
-      );
-    } catch {
-      // The panel remains usable when localStorage is unavailable.
-    }
-  }, [toolPanelWidth, toolPanelResizing]);
+  // Constrain only the rendered widths. A smaller screen must not replace the user's preference.
+  const toolPanelWidth = Math.min(Math.max(preferredToolPanelWidth, TOOL_PANEL_MIN_WIDTH), toolPanelMaxWidth);
+  useLayoutPreference(TOOL_PANEL_STORAGE_KEY, String(Math.round(preferredToolPanelWidth)), toolPanelResizing);
+  useLayoutPreference(FILES_ASSISTANT_STORAGE_KEY, String(Math.round(preferredFilesAssistantWidth)), !!filesResizeTarget);
+  useLayoutPreference(FILES_PANEL_LAYOUT_STORAGE_KEY, filesPanelLayout);
+  useLayoutPreference(FILES_PANEL_ORDER_STORAGE_KEY, filesPanelOrder);
 
   useEffect(() => {
     if (!isNarrowWorkbench) setAssistantOverlayOpen(false);
   }, [isNarrowWorkbench]);
-
-  useEffect(() => {
-    if (filesResizeTarget) return;
-    try {
-      localStorage.setItem(
-        FILES_ASSISTANT_STORAGE_KEY,
-        String(Math.round(filesAssistantWidth)),
-      );
-    } catch {
-      // Resizing remains available when persistent storage is unavailable.
-    }
-  }, [filesAssistantWidth, filesResizeTarget]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(FILES_PANEL_LAYOUT_STORAGE_KEY, filesPanelLayout);
-      localStorage.setItem(FILES_PANEL_ORDER_STORAGE_KEY, filesPanelOrder);
-    } catch {
-      // Layout remains usable when persistent storage is unavailable.
-    }
-  }, [filesPanelLayout, filesPanelOrder]);
 
   const dockedHorizontally =
     filesPanelLayout === "horizontal" &&
@@ -900,15 +892,13 @@ function SplitBody(props: SplitBodyProps) {
   const handleFilesAssistantResizeBy = useCallback(
     (delta: number) => {
       setFilesAssistantWidth((width) =>
-        clampFilesAssistantWidth(width + delta),
+        clampFilesAssistantWidth(clampFilesAssistantWidth(width) + delta),
       );
     },
     [clampFilesAssistantWidth],
   );
 
-  useEffect(() => {
-    setFilesAssistantWidth((width) => clampFilesAssistantWidth(width));
-  }, [clampFilesAssistantWidth]);
+  const filesAssistantWidth = clampFilesAssistantWidth(preferredFilesAssistantWidth);
 
   const handleFilesResizeStart = useCallback(
     (target: "assistant", event: React.MouseEvent<HTMLDivElement>) => {
@@ -1048,7 +1038,7 @@ function SplitBody(props: SplitBodyProps) {
 
   const handleToolPanelResizeBy = useCallback(
     (delta: number) => {
-      setToolPanelWidth((width) => clampToolPanelWidth(width + delta));
+      setToolPanelWidth((width) => clampToolPanelWidth(clampToolPanelWidth(width) + delta));
     },
     [clampToolPanelWidth],
   );
@@ -1087,11 +1077,6 @@ function SplitBody(props: SplitBodyProps) {
           selectedSession={selectedSession}
           isActive
         />
-      );
-    }
-    if (activeTab === "git") {
-      return (
-        <GitWorkspace selectedProject={selectedProject} onFileOpen={handleFileOpen} />
       );
     }
     if (activeTab === "always-on") {
@@ -1142,6 +1127,7 @@ function SplitBody(props: SplitBodyProps) {
   const showFullScreenTool =
     isFullScreenTool && (activeTab !== "tasks" || shouldShowTasksTab);
   const showChat = !showFullScreenTool;
+  const editorVisible = isFiles && showChat;
   const singlePanelMode = !dockedHorizontally && workbenchHeight > 0
     && workbenchHeight < FILES_PANEL_SECTION_MIN_HEIGHT * 2 + FILES_PANEL_SPLITTER_HEIGHT;
   const explorerVisible =
@@ -1290,7 +1276,7 @@ function SplitBody(props: SplitBodyProps) {
       ref={filesSplitContainerRef}
       className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden"
     >
-      {/* Legacy full-screen surfaces (Shell, Git, Tasks, plugin tabs). */}
+      {/* Full-screen surfaces (Shell, Cron, Tasks, plugin tabs). */}
       {showFullScreenTool && (
         <div className="flex h-full w-full min-w-0 flex-col overflow-hidden">
           <Suspense fallback={<TabSkeleton />}>{renderTool()}</Suspense>
@@ -1315,11 +1301,14 @@ function SplitBody(props: SplitBodyProps) {
         </div>
       ) : null}
 
-      {/* Artifact canvas — the visual center and primary surface in Files. */}
-      {isFiles && showChat && (hasEditor || !isMobile) ? (
-        <div className="flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden bg-neutral-50/40 dark:bg-neutral-950">
+      {/* The editor owns unsaved buffers. Keep its place across workbench switches. */}
+      {hasEditor || (editorVisible && !isMobile) ? (
+        <div
+          aria-hidden={!editorVisible}
+          className={editorVisible ? "flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden bg-neutral-50/40 dark:bg-neutral-950" : "hidden"}
+        >
           {hasEditor && selectedProject ? (
-            <EditorSidebar {...editorSidebarProps} workspaceMode />
+            <EditorSidebar {...editorSidebarProps} workspaceMode isVisible={editorVisible} />
           ) : (
             <div className="flex h-full flex-col items-center justify-center px-8 text-center">
               <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-xl border border-neutral-200 bg-white text-neutral-400 shadow-sm dark:border-neutral-800 dark:bg-neutral-900 dark:text-neutral-500">

@@ -2,37 +2,57 @@ import type { PilotDeckSettings } from '../types/types';
 import { authenticatedFetch } from '../../../utils/api.js';
 
 export const PILOTDECK_SETTINGS_KEY = 'pilotdeck-settings';
+const DRAFT_PREFIX = 'draft_input_';
 
 export const getDraftInputStorageKey = (
   projectName: string,
   sessionId?: string | null,
-): string => `draft_input_${projectName}:${sessionId || 'new'}`;
+): string => `${DRAFT_PREFIX}${projectName}:${sessionId || 'new'}`;
+
+// Drafts and their :queue-attempt receipts are user data. Keep the last
+// durable copy intact and prefer newer tab-local edits until saved or sent.
+const inMemoryDrafts = new Map<string, string>();
+
+function clearDraftFallback(key: string) {
+  if (!key.startsWith(DRAFT_PREFIX)) return;
+  inMemoryDrafts.delete(key);
+  try {
+    sessionStorage.removeItem(key);
+  } catch {
+    // Session storage can be disabled independently of local storage.
+  }
+}
 
 export const safeLocalStorage = {
   setItem: (key: string, value: string) => {
     try {
       localStorage.setItem(key, value);
-    } catch (error: any) {
-      if (error?.name === 'QuotaExceededError') {
-        console.warn('localStorage quota exceeded, clearing old data');
-
-        const keys = Object.keys(localStorage);
-        const draftKeys = keys.filter((k) => k.startsWith('draft_input_'));
-        draftKeys.forEach((k) => {
-          localStorage.removeItem(k);
-        });
-
-        try {
-          localStorage.setItem(key, value);
-        } catch (retryError) {
-          console.error('Failed to save to localStorage even after cleanup:', retryError);
-        }
-      } else {
+    } catch (error) {
+      if (!key.startsWith(DRAFT_PREFIX)) {
         console.error('localStorage error:', error);
+        return;
       }
+      try {
+        sessionStorage.setItem(key, value);
+        inMemoryDrafts.delete(key);
+      } catch {
+        inMemoryDrafts.set(key, value);
+      }
+      return;
     }
+    clearDraftFallback(key);
   },
   getItem: (key: string): string | null => {
+    if (key.startsWith(DRAFT_PREFIX)) {
+      const pending = inMemoryDrafts.get(key);
+      if (pending !== undefined) return pending;
+      try {
+        const saved = sessionStorage.getItem(key);
+        if (saved !== null) return saved;
+      } catch {
+        // A missing tab-local store must not hide the durable draft.
+      }
+    }
     try {
       return localStorage.getItem(key);
     } catch (error) {
@@ -46,6 +66,7 @@ export const safeLocalStorage = {
     } catch (error) {
       console.error('localStorage removeItem error:', error);
     }
+    clearDraftFallback(key);
   },
 };
 
@@ -61,6 +82,7 @@ export function getPilotDeckSettings(): PilotDeckSettings {
     return {
       allowedTools: [],
       askTools: [],
+      reviewTools: [],
       disallowedTools: [],
       skipPermissions: false,
       projectSortOrder: 'date',
@@ -72,6 +94,7 @@ export function getPilotDeckSettings(): PilotDeckSettings {
     return {
       ...parsed,
       allowedTools: Array.isArray(parsed.allowedTools) ? parsed.allowedTools : [],
+      reviewTools: Array.isArray(parsed.reviewTools) ? parsed.reviewTools : [],
       askTools: Array.isArray(parsed.askTools) ? parsed.askTools : [],
       disallowedTools: Array.isArray(parsed.disallowedTools) ? parsed.disallowedTools : [],
       skipPermissions:
@@ -84,6 +107,7 @@ export function getPilotDeckSettings(): PilotDeckSettings {
     return {
       allowedTools: [],
       askTools: [],
+      reviewTools: [],
       disallowedTools: [],
       skipPermissions: false,
       projectSortOrder: 'date',
@@ -97,7 +121,7 @@ export async function fetchPilotDeckPermissionSettings(): Promise<PilotDeckSetti
     throw new Error(`Failed to fetch permission settings: HTTP ${response.status}`);
   }
   const data = await response.json();
-  return mergePermissionSettings(data.permissions);
+  return mergePermissionSettings(data.success === false ? null : data.permissions);
 }
 
 export async function savePilotDeckPermissionSettings(
@@ -111,7 +135,7 @@ export async function savePilotDeckPermissionSettings(
     throw new Error(`Failed to save permission settings: HTTP ${response.status}`);
   }
   const data = await response.json();
-  const next = mergePermissionSettings(data.permissions);
+  const next = mergePermissionSettings(data.success === false ? null : data.permissions);
   safeLocalStorage.setItem(PILOTDECK_SETTINGS_KEY, JSON.stringify({
     ...getPilotDeckSettings(),
     ...next,
@@ -120,25 +144,27 @@ export async function savePilotDeckPermissionSettings(
   return next;
 }
 
-function unionStringArrays(a: string[], b: string[]): string[] {
-  const set = new Set(a);
-  for (const item of b) set.add(item);
-  return [...set];
-}
-
+// Each successful response contains the complete rule lists. Merging them
+// with this browser's previous lists would restore deleted or moved rules.
 function mergePermissionSettings(value: unknown): PilotDeckSettings {
   const current = getPilotDeckSettings();
-  const parsed = value && typeof value === 'object' ? value as Partial<PilotDeckSettings> : {};
-  const backendAllowed = Array.isArray(parsed.allowedTools) ? parsed.allowedTools : [];
-  const backendAsk = Array.isArray(parsed.askTools) ? parsed.askTools : [];
-  const backendDisallowed = Array.isArray(parsed.disallowedTools) ? parsed.disallowedTools : [];
+  const parsed = value as Partial<PilotDeckSettings> | null;
+  const validRules = (rules: unknown): rules is string[] =>
+    Array.isArray(rules) && rules.every(item => typeof item === 'string');
+  if (!parsed || !validRules(parsed.allowedTools) || !validRules(parsed.disallowedTools)
+    || (parsed.reviewTools !== undefined && !validRules(parsed.reviewTools))
+    || (parsed.askTools !== undefined && !validRules(parsed.askTools)) || typeof parsed.skipPermissions !== 'boolean') {
+    throw new Error('Invalid permission settings response.');
+  }
   return {
     ...current,
-    ...parsed,
-    allowedTools: unionStringArrays(current.allowedTools, backendAllowed),
-    askTools: unionStringArrays(current.askTools, backendAsk),
-    disallowedTools: unionStringArrays(current.disallowedTools, backendDisallowed),
-    skipPermissions: typeof parsed.skipPermissions === 'boolean' ? parsed.skipPermissions : current.skipPermissions,
-    projectSortOrder: current.projectSortOrder || 'date',
+    projectRules: parsed.projectRules ?? {},
+    allowedTools: parsed.allowedTools,
+    askTools: parsed.askTools ?? [],
+    reviewTools: parsed.reviewTools ?? [],
+    disallowedTools: parsed.disallowedTools,
+    mode: parsed.mode === 'autoReview' ? 'autoReview' : parsed.skipPermissions ? 'bypassPermissions' : 'default',
+    skipPermissions: parsed.skipPermissions,
+    lastUpdated: parsed.lastUpdated,
   };
 }

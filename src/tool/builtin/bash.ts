@@ -3,6 +3,7 @@ import type { PilotDeckToolDefinition } from "../protocol/types.js";
 import { PilotDeckToolRuntimeError } from "../protocol/errors.js";
 import { NodeShellCommandRunner, type PilotDeckCommandRunner } from "./bash/commandRunner.js";
 import { classifyBashPermission, isReadOnlyShellCommand } from "./bash/permissions.js";
+import { diagnoseTempPathFailure } from "../../runtime/tempPathDiagnostic.js";
 
 export type BashInput = {
   command: string;
@@ -47,6 +48,7 @@ Usage:
 - Use \`timeout\` to override the command timeout in milliseconds. When omitted, the default is 30000ms. Values above 600000ms are rejected; lower the foreground timeout to 600000 or less, or use task_create followed by task_wait for background work that should finish.
 - Use \`description\` to provide a short, clear label for logs and audits. Prefer 3-10 words that say what the command does.
 - Use this tool for short shell commands, simple pipelines, and running saved workspace scripts.
+- Each bash call starts a fresh shell. Use terminal (when available) for persistent SSH, REPLs and interactive shells; reuse its terminal_id across calls.
 - Use task_create for long-running work such as dev servers, watchers, builds, test suites, deploys, CI pollers, or commands that need more than the maximum foreground timeout. For background work that should finish, call task_wait after task_create. Use task_output for progress checks and task_stop for long-lived processes.
 - For non-trivial code or anything you will debug/rerun with changed parameters, first create or edit a script file with write_file/edit_file, then run that file. Avoid large inline heredocs, \`python - <<...\`, long \`python -c\`, or long \`node -e\` programs when a saved script would be reusable.
 - Do not use shell-level backgrounding (\`nohup\`, \`disown\`, \`setsid\`, trailing \`&\`) in bash. Use task_create so PilotDeck can track lifecycle and output.
@@ -139,8 +141,9 @@ export function createBashTool(options?: CreateBashToolOptions): PilotDeckToolDe
             }
           }
         : undefined;
+      const env = context.resolveCommandEnv ? await context.resolveCommandEnv() : context.env;
       const run = () => runner.run(command, {
-        cwd: context.cwd, env: context.env, timeoutMs, signal: context.abortSignal,
+        cwd: context.cwd, env, timeoutMs, signal: context.abortSignal,
         onStdout: emitProgress?.("stdout"), onStderr: emitProgress?.("stderr"),
       });
       const result = isReadOnlyShellCommand(command) ? await run() : await withCommandMutation(context, run);
@@ -150,8 +153,11 @@ export function createBashTool(options?: CreateBashToolOptions): PilotDeckToolDe
       }
 
       if (result.exitCode !== 0) {
-        const summary = formatShellFailure(command, result);
-        const diagnostic = formatShellFailureDiagnostic(result);
+        const pathDiagnostic = await diagnoseTempPathFailure(result.stderr, { cwd: context.cwd, env });
+        const summary = formatShellFailure(command, result) +
+          (pathDiagnostic ? `\n\n${pathDiagnostic.message}` : "");
+        const diagnostic = formatShellFailureDiagnostic(result) +
+          (pathDiagnostic ? `\n- windows_temp_path: ${JSON.stringify(pathDiagnostic)}` : "");
         throw new PilotDeckToolRuntimeError("tool_execution_failed", summary, {
           command,
           exitCode: result.exitCode,
@@ -160,6 +166,7 @@ export function createBashTool(options?: CreateBashToolOptions): PilotDeckToolDe
           stderr: result.stderr,
           timedOut: result.timedOut,
           durationMs: result.durationMs,
+          ...(pathDiagnostic ? { pathDiagnostic } : {}),
         });
       }
 

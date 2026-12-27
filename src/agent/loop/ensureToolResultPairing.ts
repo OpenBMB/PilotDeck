@@ -41,10 +41,11 @@ export function createMissingToolResult(
   now: () => Date = () => new Date(),
   message = "Tool execution did not produce a result.",
   recoveryContext?: MissingToolResultRecoveryContext,
+  code: "tool_execution_failed" | "tool_aborted" = "tool_execution_failed",
 ): PilotDeckToolErrorResult {
   const timestamp = now().toISOString();
   const recovery = buildToolErrorRecovery({
-    code: "tool_execution_failed",
+    code,
     toolName: call.name,
     message,
     cwd: recoveryContext?.cwd ?? ".",
@@ -55,7 +56,7 @@ export function createMissingToolResult(
     toolCallId: call.id,
     toolName: call.name,
     error: {
-      code: "tool_execution_failed",
+      code,
       message,
     },
     content: [{ type: "text", text: recovery.message }],

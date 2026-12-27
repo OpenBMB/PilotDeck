@@ -1,8 +1,9 @@
+import { useTaskReminders } from '../cron/useTaskReminders';
 import { useDesktopCommands } from '../desktop/useDesktopCommands';
 import { useAuth } from '../auth/context/AuthContext';
 import { SessionViewReadyContext, useSessionIndicators } from './useSessionIndicators';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMatch, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import ReactDOM from 'react-dom';
@@ -28,16 +29,17 @@ import {
   type AppTab,
   type Project,
   type ProjectSession,
-  type SessionProvider,
 } from '../../types/app';
 import { api } from '../../utils/api';
 import { useRejectExternalFileDropOutsideTargets } from '../../utils/externalFileDrop';
 import { resolveMarkdownFileHref } from '../chat/utils/resolveMarkdownFileHref';
+import { useCompanionEnabled } from '../desktop/useCompanionEnabled';
 import type { SessionNavigationOptions } from '../main-content/types/types';
 import { getSettingsPathFromTab } from '../settings/navigation';
 import { ConnectionBanner } from '../ui/ConnectionBanner';
 import Sidebar from './Sidebar';
 import MainArea from './MainArea';
+import { CronSidebarProvider } from '../cron/CronSidebarContext';
 import GlobalSearchDialog from '../global-search/GlobalSearchDialog';
 import { GlobalSearchProvider, useGlobalSearch, type GlobalSearchResult } from '../global-search/GlobalSearchContext';
 import { useWorkspaceUpload } from '../file-tree/hooks/useWorkspaceUpload';
@@ -52,6 +54,8 @@ import {
   SKILLS_PATH,
   useSettingsRouteMatch,
 } from './appRoutes';
+
+const DesktopCompanion = lazy(() => import('../desktop/DesktopCompanion'));
 
 type TypedSettingsProps = {
   onClose: () => void;
@@ -75,6 +79,7 @@ export default function AppShell() {
 function AppShellContent() {
   const globalSearch = useGlobalSearch();
   useRejectExternalFileDropOutsideTargets();
+  useTaskReminders();
   const navigate = useNavigate();
   const [skillConversationRequest, setSkillConversationRequest] =
     useState<SkillConversationRequest | null>(null);
@@ -99,12 +104,19 @@ function AppShellContent() {
   const isDedicatedRoute = dedicatedTab !== null || isSettingsRoute;
   const projectNameParam =
     matchProjectChat?.params.projectName ?? matchProject?.params.projectName ?? undefined;
-  const sessionId =
+  const requestedSessionId =
     matchProjectChat?.params.sessionId ?? matchLegacySession?.params.sessionId ?? undefined;
+  const sessionId = requestedSessionId?.startsWith('cron:') ? undefined : requestedSessionId;
+  useEffect(() => {
+    if (requestedSessionId?.startsWith('cron:')) {
+      navigate(`${SCHEDULED_TASKS_PATH}?taskId=${encodeURIComponent(requestedSessionId.split(':')[1])}`, { replace: true });
+    }
+  }, [requestedSessionId, navigate]);
   const { t } = useTranslation('common');
 
   const { isMobile } = useDeviceSettings({ trackPWA: false });
   const [desktopSidebarOpen, setDesktopSidebarOpen] = useState(true);
+  const [filesOpenRequest, setFilesOpenRequest] = useState<{ projectName: string; sequence: number }>();
   const { ws, sendMessage, isConnected, subscribe } = useWebSocket();
   const wasConnectedRef = useRef(false);
   const { user } = useAuth();
@@ -177,12 +189,15 @@ function AppShellContent() {
   const shellActiveTab = dedicatedTab ?? workspaceTab;
   const notificationSessionNames = useMemo(() => Object.fromEntries(sidebarSharedProps.projects.flatMap(project =>
     (project.sessions ?? []).map(session => [session.id, sessionDisplayTitle(session)]))), [sidebarSharedProps.projects]);
-  const { processingSessions: remoteProcessingSessions, waitingSessions, unreadSessionIds, markRead, acknowledge, selectSession: acknowledgeNavigation } = useSessionIndicators({
+  const companionEnabled = useCompanionEnabled();
+  const indicators = useSessionIndicators({
+    companion: Boolean(companionEnabled),
     scope: String(user?.id ?? 'local'),
     viewedSessionId: !isSettingsRoute && shellActiveTab === 'chat' && selectedSession?.id === readySessionId ? readySessionId : null,
     subscribe, sendMessage, isConnected,
     sessionNames: notificationSessionNames,
   });
+  const { processingSessions: remoteProcessingSessions, waitingSessions, unreadSessionIds, markRead, acknowledge, selectSession: acknowledgeNavigation } = indicators;
   // Composer callbacks cover the interval before the server sees a new send.
   const processingSessions = useMemo(() => new Set([...localProcessingSessions, ...remoteProcessingSessions]), [localProcessingSessions, remoteProcessingSessions]);
   useEffect(() => subscribe(message => {
@@ -356,6 +371,11 @@ function AppShellContent() {
       // Provider hint from notifications is no longer stored; all sessions
       // go through the unified pilotdeck gateway.
 
+      if (message.kind === 'reminder' && typeof message.taskId === 'string') {
+        setSidebarOpen(false);
+        navigate(`/cron?taskId=${encodeURIComponent(message.taskId)}`);
+        return;
+      }
       setActiveTab('chat');
       setSidebarOpen(false);
       void refreshProjectsSilently();
@@ -408,6 +428,7 @@ function AppShellContent() {
     navigate(target);
   }, [navigate, selectedProject, selectedSession]);
   const onMenuClick = useCallback(() => setSidebarOpen(true), [setSidebarOpen]);
+  const onCronTaskSelected = useCallback(() => { if (isMobile) setSidebarOpen(false); }, [isMobile, setSidebarOpen]);
   const onCollapseSidebar = useCallback(() => {
     if (isMobile) {
       setSidebarOpen(false);
@@ -726,6 +747,13 @@ function AppShellContent() {
       processingSessions={processingSessions}
       waitingSessions={waitingSessions}
       unreadSessionIds={unreadSessionIds}
+      onBrowseRemoteFiles={(project, session) => {
+        if (session) handleSelectSession(project, session.id, session, { preserveActiveTab: true });
+        else if (project.name !== selectedProject?.name) handleSelectProject(project);
+        else if (isDedicatedRoute) navigate(workspacePath);
+        setActiveTab('files');
+        setFilesOpenRequest(previous => ({ projectName: project.name, sequence: (previous?.sequence ?? 0) + 1 }));
+      }}
       onSelectProject={handleSelectProject}
       onSelectSession={handleSelectSession}
       onStartNewSession={handleStartNewSession}
@@ -746,9 +774,16 @@ function AppShellContent() {
   );
 
   return (
+    <CronSidebarProvider onSelect={onCronTaskSelected}>
     <SessionViewReadyContext.Provider value={setReadySessionId}>
     <div className="app-root fixed inset-0 flex flex-col font-sans text-neutral-900 dark:text-neutral-100">
       <ConnectionBanner />
+      {companionEnabled && (
+        <Suspense fallback={null}>
+          <DesktopCompanion scope={String(user?.id ?? 'local')} indicators={indicators}
+            projects={sidebarSharedProps.projects} names={notificationSessionNames} />
+        </Suspense>
+      )}
       {isSettingsRoute ? (
         <SettingsComponent
           onClose={onCloseSettings}
@@ -799,6 +834,7 @@ function AppShellContent() {
           value={{ request: skillConversationRequest, consume: consumeSkillConversation }}
         >
           <MainArea
+            filesOpenRequest={filesOpenRequest}
             onSkillsProjectChange={handleSkillsProjectChange}
             onUseSkill={handleUseSkill}
             workspaceUpload={workspaceUpload}
@@ -903,6 +939,7 @@ function AppShellContent() {
 	        : null}
 	    </div>
     </SessionViewReadyContext.Provider>
+    </CronSidebarProvider>
 	  );
 	}
 

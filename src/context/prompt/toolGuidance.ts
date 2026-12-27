@@ -21,5 +21,9 @@ export function toolGuidance(tools: CanonicalToolSchema[]): string[] {
       "For substantial or repeatable code, use write_file to save a workspace script, then run it with bash. Prefer explicit arguments or a small configuration section over large inline programs. Inspect the output before reporting success." +
       (names.has("edit_file") ? " Use edit_file to adjust the existing script for subsequent runs." : ""));
   }
+  if (names.has("terminal")) {
+    parts.push("", "Persistent terminal workflow:",
+      "Use terminal for SSH, REPLs and interactive shells that need input or state across calls. Open once, then reuse terminal_id for input or output; an empty command only reads. A running terminal is not a failed command and should not be restarted after an observation wait. For SSH, request explicit remote exit-status markers when verifying commands; terminal exitCode describes the SSH process. Close the terminal when finished. Use bash for short independent commands and task_create/task_wait for noninteractive jobs when available.");
+  }
   return parts;
 }

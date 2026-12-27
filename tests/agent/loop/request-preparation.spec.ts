@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -10,6 +10,7 @@ import { buildCachePlan } from "../../../src/context/cache/CachePlan.js";
 import type { CanonicalMessage } from "../../../src/model/index.js";
 import { createDefaultPermissionContext } from "../../../src/permission/index.js";
 import { ToolRegistry, type PilotDeckToolDefinition } from "../../../src/tool/index.js";
+import { recoveryTranscriptPath } from "../../../src/session/transcript/RecoveryTranscript.js";
 
 const message = (text: string): CanonicalMessage => ({ role: "user", content: [{ type: "text", text }] });
 const project = (input: AgentContextPrepareInput): AgentPreparedContext => ({
@@ -35,6 +36,30 @@ function fixture(configPatch: Partial<ModelRequestConfig> = {}, dependencies: Pa
     },
   };
 }
+
+test("request cwd and additional directories match the configured permission scope", async () => {
+  let captured: AgentContextPrepareInput | undefined;
+  const f = fixture({}, {
+    context: { prepareForModel: async input => { captured = input; return project(input); } },
+  });
+  await f.prepare();
+  assert.equal(captured?.cwd, f.config.cwd);
+  assert.deepEqual(captured?.additionalWorkingDirectories, f.config.permissionContext.additionalWorkingDirectories);
+});
+
+test("ordinary turns defer recovery copies until history is compacted", async t => {
+  const root = await mkdtemp(join(tmpdir(), "request-recovery-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const transcriptPath = join(root, "chat.jsonl");
+  const f = fixture({ transcriptPath });
+  for (let turn = 0; turn < 3; turn++) {
+    await writeFile(transcriptPath, JSON.stringify({ sequence: turn, type: "accepted_input", messages: [message("request")] }));
+    await f.prepare();
+    await assert.rejects(stat(recoveryTranscriptPath(transcriptPath)), { code: "ENOENT" });
+  }
+  await f.prepare({ messages: [message("<compact-boundary />"), message("continue")] });
+  assert.ok((await stat(recoveryTranscriptPath(transcriptPath))).isFile());
+});
 
 test("request projection preserves Python capability, overrides, cancellation and preview settings", async () => {
   let captured: AgentContextPrepareInput | undefined;
@@ -159,6 +184,15 @@ test("legacy breakpoints are retained normally and cleared when a plan reminder 
   assert.deepEqual((await f.prepare()).cacheBreakpoints, [0]);
   f.config.permissionMode = "plan";
   assert.equal((await f.prepare()).cacheBreakpoints, undefined);
+});
+
+test("appending Todo guidance preserves valid legacy history cache indices", async () => {
+  const f = fixture({}, { getTodoReminder: () => "Update the Todo list",
+    context: { prepareForModel: async (input) => ({ ...project(input), cacheBreakpoints: [0] }) },
+  });
+  const request = await f.prepare();
+  assert.deepEqual(request.cacheBreakpoints, [0]);
+  assert.equal(request.messages.at(-1)?.metadata?.purpose, "todo_reminder");
 });
 
 test("new preparations see tool replacement and removal without mutating earlier requests", async () => {

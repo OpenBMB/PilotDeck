@@ -5,7 +5,7 @@ import { WEB_SEARCH_ENDPOINTS, isWebSearchProvider, isSerpApiEngine } from "../.
 import { getWebSearchProviderConfig, migrateWebSearchProviderConfigs, resolveWebSearchConfig } from "../../../src/pilot/config/webSearchConfig.js";
 import { additionalSearchRequest, additionalSearchResults, isAdditionalSearchProvider, redactSearchError } from "../../../src/tool/builtin/additionalWebSearch.js";
 import express from 'express';
-import { mergeRequestHeaders, requestContextHeaders } from '../../../src/network/requestContext.js';
+import { providerHeaders } from '../../../src/network/httpHeaders.js';
 import { createConnectionTestTasks } from '../services/connectionTestTasks.js';
 import fsPromises from 'fs/promises';
 import path from 'path';
@@ -38,8 +38,8 @@ import {
 } from '../../../src/model/providerEndpoint.js';
 import { lookupCatalogProvider, PROVIDER_CATALOG } from '../../../src/model/catalog/index.js';
 import { NetworkFetchError, networkFetch } from '../../../src/network/fetch.js';
-import { lookupCatalogModel } from '../../../src/model/catalog/lookup.js';
 import { probeModelConnection } from '../services/modelConnectionProbe.js';
+import { resolveCatalogImageSupport } from '../services/modelConnectionCapabilities.js';
 import {
   configuredModelIds,
   findModelReferences,
@@ -72,12 +72,49 @@ async function notifyGatewayConfigReload() {
 
 const router = express.Router();
 
+router.get('/permission-catalog', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  try {
+    const gateway = await getPilotDeckGateway();
+    const project = typeof req.query.projectKey === 'string' ? req.query.projectKey : undefined;
+    res.json(await gateway.getPermissionCatalog(project));
+  } catch {
+    res.status(503).json({ error: 'Permission catalog unavailable' });
+  }
+});
+
 router.get('/python-runtime', async (_req, res) => {
   try {
     const gateway = await getPilotDeckGateway();
     if (!gateway?.getPythonRuntimeStatus) return res.status(503).json({ error: 'Python runtime status is unavailable' });
-    res.json(await gateway.getPythonRuntimeStatus());
+    res.json(await gateway.getPythonRuntimeStatus({ initialize: false }));
   } catch { res.status(503).json({ error: 'Python runtime status is unavailable' }); }
+});
+
+router.post('/python-runtime/check', async (req, res) => {
+  let timer;
+  try {
+    const gateway = await getPilotDeckGateway();
+    if (!gateway?.getPythonRuntimeStatus) return res.status(503).json({ error: 'Python runtime status is unavailable' });
+    const check = gateway.getPythonRuntimeStatus();
+    if (req.get('Prefer') !== 'respond-async') return res.json(await check);
+    // Keep the full check running in the Gateway. Only hand off to metadata
+    // reads once the host confirms it has started verification.
+    const progress = new Promise(resolve => { timer = setTimeout(resolve, 2000); })
+      .then(() => gateway.getPythonRuntimeStatus({ initialize: false }))
+      .then(status => status.state === 'initializing' ? status : check);
+    const status = await Promise.race([check, progress]);
+    res.status(status.state === 'initializing' ? 202 : 200).json(status);
+  } catch { res.status(503).json({ error: 'Python runtime status is unavailable' }); }
+  finally { clearTimeout(timer); }
+});
+
+router.get('/git-runtime', async (_req, res) => {
+  try {
+    const gateway = await getPilotDeckGateway();
+    if (!gateway?.getGitRuntimeStatus) return res.status(503).json({ error: 'Git runtime status is unavailable' });
+    res.json(await gateway.getGitRuntimeStatus());
+  } catch { res.status(503).json({ error: 'Git runtime status is unavailable' }); }
 });
 
 const MASKED_SECRET = '********';
@@ -177,15 +214,6 @@ function resolveProviderRequestApiKey({
     };
   }
   return { apiKey: environmentApiKey };
-}
-
-function catalogImageSupport(providerId, modelId) {
-  const provider = String(providerId || '').trim();
-  const model = String(modelId || '').trim();
-  if (!provider || !model) return null;
-  const result = lookupCatalogModel(provider, model);
-  if (!result.model) return null;
-  return Array.isArray(result.model.multimodal?.input) && result.model.multimodal.input.includes('image');
 }
 
 function imageSupportResultFromCatalog(supported) {
@@ -696,7 +724,7 @@ function isNetworkTimeout(error) {
 async function fetchWithEndpointFallback(urls, options, isExpectedOkBody = null) {
   let lastResult = null;
   for (const url of urls) {
-    const response = await networkFetch(url, { ...options, headers: mergeRequestHeaders(requestContextHeaders({ purpose: 'model-discovery' }), options.headers) }, {
+    const response = await networkFetch(url, { ...options, headers: providerHeaders(options.headers) }, {
       signal: options?.signal,
       fetchImpl: fetch,
       retry: {
@@ -1312,7 +1340,7 @@ router.post('/test-connection', async (req, res) => {
         imageCheckSource: null,
       });
     }
-    const catalogSupport = catalogImageSupport(normalizedProviderId, model);
+    const catalogSupport = resolveCatalogImageSupport({ providerId: normalizedProviderId, protocol, endpoint: probe.endpointUrl || normalizedBaseUrl, modelId: model });
     if (catalogSupport !== null) {
       const imageSupport = imageSupportResultFromCatalog(catalogSupport);
       return res.json({

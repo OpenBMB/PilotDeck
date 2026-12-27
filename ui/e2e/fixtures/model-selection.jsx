@@ -9,6 +9,7 @@ import { startSessionCommand, createUserTurnRunId } from '../../src/components/c
 import { globalModelSelectionStore } from '../../src/components/chat/utils/globalModelSelection';
 import i18n from '../../src/i18n/config';
 import '../../src/index.css';
+import '../../src/light-appearance.css';
 i18n.changeLanguage('en');
 const noop = () => {};
 const props = {
@@ -56,7 +57,7 @@ function App() {
       <FileTypeIcon filename="example.ts" className="h-6 w-6" />
       <FileTypeIcon filename="example.png" className="h-6 w-6" />
     </div>
-    {frame ? <div data-testid="response-fixture"><MessageRow message={{ id: 'fixture-answer', type: 'assistant', content: 'Response fixture', timestamp: '2026-09-05T12:58:00Z', model: frame.options.modelSelection.mode === 'auto' ? 'configured' : frame.options.modelSelection.model }} prevMessage={null} provider="pilotdeck" selectedProject={null} createDiff={() => []} /></div> : null}
+    {frame ? <div data-testid="response-fixture"><MessageRow message={{ id: 'fixture-answer', type: 'assistant', content: 'Response fixture', timestamp: '2026-09-05T12:58:00Z', model: frame.options.modelSelection.mode === 'auto' ? 'configured' : frame.options.modelSelection.model }} prevMessageType={null} provider="pilotdeck" selectedProject={null} createDiff={() => []} /></div> : null}
     <Composer {...props} {...model} input={input} isLoading={loading} canAbortSession
       projectKey={projectKey} textareaRef={textareaRef} inputHighlightRef={highlightRef}
       onInputChange={(e) => setInput(e.target.value)} onSubmit={send}

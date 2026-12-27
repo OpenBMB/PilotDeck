@@ -1,8 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+function completeUnicodePrefix(text: string, length: number): string {
+  let end = Math.min(length, text.length);
+  const last = text.charCodeAt(end - 1);
+  // A stream update or animation frame may end between UTF-16 surrogates.
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return text.slice(0, end);
+}
+
 /** Reveal text at the same pace on 60/120 Hz displays, draining the final tail. */
-export function useTypewriter(fullText: string, isStreaming: boolean, baseCharsPerFrame = 3, animateOnMount = false, restoreOnMount = false): string {
-  const [displayLen, setDisplayLen] = useState(!restoreOnMount && (isStreaming || animateOnMount) ? 0 : fullText.length);
+export function useTypewriter(fullText: string, isStreaming: boolean, baseCharsPerFrame = 3, {
+  enabled = true, animateOnMount = false, restoreOnMount = false,
+}: { enabled?: boolean; animateOnMount?: boolean; restoreOnMount?: boolean } = {}): string {
+  const [displayLen, setDisplayLen] = useState(enabled && !restoreOnMount && (isStreaming || animateOnMount) ? 0 : fullText.length);
   const lengthRef = useRef(displayLen);
   const hasStreamedRef = useRef(isStreaming || animateOnMount);
   const targetRef = useRef({ fullText, isStreaming, baseCharsPerFrame });
@@ -43,7 +53,11 @@ export function useTypewriter(fullText: string, isStreaming: boolean, baseCharsP
 
   useEffect(() => {
     if (isStreaming) hasStreamedRef.current = true;
-    if (!hasStreamedRef.current) {
+    if (!enabled || !hasStreamedRef.current) {
+      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+      frameRef.current = null;
+      lastTimeRef.current = null;
+      budgetRef.current = 0;
       lengthRef.current = fullText.length;
       setDisplayLen(fullText.length);
       return;
@@ -56,7 +70,7 @@ export function useTypewriter(fullText: string, isStreaming: boolean, baseCharsP
       lastTimeRef.current = performance.now();
       frameRef.current = requestAnimationFrame(pump);
     }
-  }, [fullText, isStreaming, pump]);
+  }, [enabled, fullText, isStreaming, pump]);
 
   useEffect(() => () => {
     if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
@@ -64,5 +78,7 @@ export function useTypewriter(fullText: string, isStreaming: boolean, baseCharsP
     lastTimeRef.current = null;
   }, []);
 
-  return !hasStreamedRef.current && !isStreaming ? fullText : fullText.slice(0, displayLen);
+  return !enabled || (!hasStreamedRef.current && !isStreaming)
+    ? fullText
+    : completeUnicodePrefix(fullText, displayLen);
 }

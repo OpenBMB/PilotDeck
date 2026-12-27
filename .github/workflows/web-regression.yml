@@ -60,6 +60,12 @@ jobs:
       - name: Install Web/Gateway dependencies only
         run: pnpm install --frozen-lockfile --filter pilotdeck --filter pilotdeck-ui
 
+      - name: Prepare native terminal for Web integration tests
+        # A restored pnpm store can contain node-pty without its native build.
+        run: |
+          pnpm rebuild node-pty
+          node -e "require('node-pty')"
+
       - name: Build Gateway and Web UI
         run: pnpm run build:web
 
@@ -71,42 +77,13 @@ jobs:
       - name: Test CI and release workflow boundaries
         run: node --test apps/desktop/scripts/workflow-boundaries.test.mjs
 
-      - name: Test context inspection and runtime activity boundaries
-        run: >-
-          node --test --test-timeout 60000
-          dist/tests/session/model-context-snapshot.spec.js
-          dist/tests/agent/loop/context-cap.spec.js
-          dist/tests/context/token-accounting-runtime.spec.js
-          dist/tests/gateway/gateway-server-port.spec.js
-          dist/tests/gateway/background-runtime-reload.spec.js
-          dist/tests/gateway/extension-runtime-reload.spec.js
-          dist/tests/gateway/session-runtime-invalidation.spec.js
-          dist/tests/gateway/turn-ownership.spec.js
-          dist/tests/gateway/transport-ownership.spec.js
-          dist/tests/agent/runtime-lease.spec.js
-
-      - name: Test tool, prompt and extension contracts
+      - name: Run all compiled backend suites, including Python contracts
         env:
-          PILOT_HOME: ${{ runner.temp }}/pilotdeck-contract-tests
-        run: >-
-          node --test --test-timeout 60000
-          dist/tests/tool/execution-contracts.spec.js
-          dist/tests/tool/scheduler-ordering.spec.js
-          dist/tests/context/prompt-preparation-contracts.spec.js
-          dist/tests/context/cache-runtime.spec.js
-          dist/tests/context/python-awareness.spec.js
-          dist/tests/extension/plugins/prompt-contributions.spec.js
-          dist/tests/agent/loop/request-preparation.spec.js
-          dist/tests/agent/loop/request-attempt.spec.js
-          dist/tests/model/request/media-preparation.spec.js
-          dist/tests/agent/sub/SubAgentSession.spec.js
-          dist/tests/mcp/live-catalog.spec.js
-          dist/tests/mcp/client/McpClient.spec.js
-          dist/tests/mcp/runtime/McpRuntime.spec.js
-          dist/tests/agent/loop/tool-failure-propagation.spec.js
-          dist/tests/router/cache-plan-routing.spec.js
-          dist/tests/router/tokenSaver.spec.js
-          dist/tests/router/scenario/subagentDetector.spec.js
+          PILOT_HOME: ${{ runner.temp }}/pilotdeck-backend-tests
+        run: pnpm run test:backend
+
+      - name: Test history fork through Web and Gateway
+        run: node --import tsx --test ui/e2e/history-fork.test.mjs
 
       - name: Test Web UI and server
         # Vitest projects collect only src/ and server/ tests; browser E2E has
@@ -119,24 +96,38 @@ jobs:
           --exclude 'server/services/desktopAutoUpdate.test.ts'
           --exclude 'server/services/jsonReleaseProvider.test.ts'
 
-      - name: Install Chromium for chat scrolling regressions
+      - name: Install Chromium and its headless shell
         if: github.event_name != 'pull_request' || needs.changes.outputs.browser == 'true'
-        run: pnpm --dir ui exec playwright install --with-deps chromium
+        # The hosted Ubuntu image has the runtime libraries. Refreshing all
+        # APT sources here makes browser tests depend on unrelated mirrors.
+        # The standalone PWA test also needs the full Chromium executable.
+        run: pnpm --dir ui exec playwright install chromium
 
-      - name: Test chat scrolling, history, search, media and settings
+      - name: Test chat, search, editor tabs, model selection and settings
         if: github.event_name != 'pull_request' || needs.changes.outputs.browser == 'true'
         run: pnpm --dir ui exec playwright test -c e2e/streaming-scroll.config.mjs
+
+      - name: Test Chinese shell output in chat
+        if: github.event_name != 'pull_request' || needs.changes.outputs.browser == 'true'
+        run: pnpm --dir ui exec playwright test -c e2e/bash-encoding.config.mjs
 
       - name: Test production editor loading and state
         if: github.event_name != 'pull_request' || needs.changes.outputs.browser == 'true'
         run: pnpm --dir ui exec playwright test -c e2e/editor-loading.config.mjs
 
-      - name: Upload chat scrolling failure evidence
+      - name: Test chat Mermaid rendering
+        if: github.event_name != 'pull_request' || needs.changes.outputs.browser == 'true'
+        run: pnpm --dir ui exec playwright test -c e2e/mermaid.config.mjs
+
+      - name: Upload chat scrolling and diagram failure evidence
         if: failure()
         uses: actions/upload-artifact@v7
         with:
           name: chat-scrolling-failure
-          path: artifacts/stream-playwright
+          path: |
+            artifacts/bash-encoding/playwright
+            artifacts/stream-playwright
+            artifacts/mermaid/playwright
           if-no-files-found: ignore
 
       - name: Upload editor loading failure evidence
@@ -167,6 +158,10 @@ jobs:
         run: >-
           docker run --rm --entrypoint node pilotdeck:web-regression
           --import tsx --input-type=module -e
-          "import { classifyRuntimeError } from '@pilotdeck/config';
+          "import { existsSync, readdirSync } from 'node:fs';
+          import { classifyRuntimeError } from '@pilotdeck/config';
           import './ui/server/runtimeBootstrap.js';
+          if (existsSync('packages/config/tests') || existsSync('ui/server/test-support') ||
+          readdirSync('ui/server', { recursive: true }).some(path => /[.](test|spec)[.][jt]s$/.test(path)))
+          throw new Error('Web image includes test files');
           if (classifyRuntimeError({code:'ENOENT'}) !== 'PD_RESOURCE_NOT_FOUND') process.exit(1);"

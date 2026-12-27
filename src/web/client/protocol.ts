@@ -15,6 +15,7 @@ export const PILOTDECK_GATEWAY_PROTOCOL_VERSION_WEB = "1.1";
 export type WebGatewayMode =
   | "default"
   | "plan"
+  | "autoReview"
   | "bypassPermissions";
 
 export type WebAgentRunMode =
@@ -62,6 +63,7 @@ export type WebGatewayEvent = WebGatewayEventMetadata & (
     }
   | {
       type: "tool_call_finished";
+      autoApproved?: boolean;
       toolCallId: string;
       ok: boolean;
       resultPreview?: string;
@@ -85,6 +87,8 @@ export type WebGatewayEvent = WebGatewayEventMetadata & (
   | { type: "tool_result_detail_available"; toolCallId: string; resultPath?: string; fullText?: string }
   | {
       type: "permission_request";
+      reviewReason?: string;
+      proposedRules?: string[];
       requestId: string;
       toolName: string;
       payload: unknown;
@@ -105,7 +109,7 @@ export type WebGatewayEvent = WebGatewayEventMetadata & (
   | { type: "worktree_created"; runId: string; cwd: string }
   | { type: "worktree_removed"; cwd: string }
   | { type: "agent_status"; event: string; detail?: Record<string, unknown> }
-  | { type: "turn_completed"; usage: Record<string, number>; finishReason: string; startedAt?: string; completedAt?: string }
+  | { type: "turn_completed"; usage: Record<string, number>; finishReason: string; turns?: number; startedAt?: string; completedAt?: string }
   | {
       type: "error";
       message: string;
@@ -322,6 +326,7 @@ export type WebPermissionDecision = {
   requestId: string;
   decision: "allow" | "deny";
   remember?: boolean;
+  saveRules?: boolean;
   reason?: string;
 };
 
@@ -356,6 +361,14 @@ export type WebReadSessionMessagesResult = {
   nextCursor?: string;
   total?: number;
   tokenUsage?: Record<string, unknown>;
+  /** Provider-reported usage of the latest completed turn with non-empty usage. */
+  lastTurnUsage?: {
+    turnId: string;
+    completedAt: string;
+    /** Recorded model-loop iterations, excluding transport retries. */
+    calls?: number;
+    usage: import('../../model/index.js').CanonicalUsage;
+  };
   session: WebSessionInfo;
 };
 

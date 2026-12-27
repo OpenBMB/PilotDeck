@@ -6,6 +6,7 @@ import type {
   CanonicalToolCallBlock,
   CanonicalUsage,
 } from "../../protocol/canonical.js";
+import { ModelProviderError } from "../../protocol/errors.js";
 
 export function parseGoogleResponse(raw: unknown, provider = "google"): CanonicalModelResponse {
   const response = asRecord(raw);
@@ -17,7 +18,7 @@ export function parseGoogleResponse(raw: unknown, provider = "google"): Canonica
     role: "assistant",
     content: parts.flatMap((part, index) => toCanonicalContentBlock(part, provider, idState, index)),
     usage: normalizeGoogleUsage(response.usageMetadata),
-    finishReason: normalizeGoogleFinishReason(candidate.finishReason),
+    finishReason: isGooglePromptBlocked(response.promptFeedback) ? "content_filter" : normalizeGoogleFinishReason(candidate.finishReason, provider),
     raw,
   };
 }
@@ -42,7 +43,12 @@ export function normalizeGoogleUsage(raw: unknown): CanonicalUsage | undefined {
   return Object.values(result).some((value) => value !== undefined) ? result : undefined;
 }
 
-export function normalizeGoogleFinishReason(reason: unknown): CanonicalFinishReason {
+export function isGooglePromptBlocked(feedback: unknown): boolean {
+  const reason = asRecord(feedback).blockReason;
+  return typeof reason === "string" && reason !== "" && reason !== "BLOCKED_REASON_UNSPECIFIED";
+}
+
+export function normalizeGoogleFinishReason(reason: unknown, provider = "google"): CanonicalFinishReason {
   switch (typeof reason === "string" ? reason.toUpperCase() : reason) {
     case "STOP":
       return "stop";
@@ -50,13 +56,18 @@ export function normalizeGoogleFinishReason(reason: unknown): CanonicalFinishRea
       return "length";
     case "MALFORMED_FUNCTION_CALL":
     case "UNEXPECTED_TOOL_CALL":
-      return "tool_call";
+      throw new ModelProviderError({
+        provider, protocol: "google", code: "invalid_tool_arguments", retryable: true,
+        message: `Google rejected the generated tool call (${reason}).`,
+      });
     case "SAFETY":
     case "RECITATION":
     case "BLOCKLIST":
     case "PROHIBITED_CONTENT":
     case "SPII":
     case "IMAGE_SAFETY":
+    case "IMAGE_PROHIBITED_CONTENT":
+    case "IMAGE_RECITATION":
       return "content_filter";
     default:
       return "unknown";

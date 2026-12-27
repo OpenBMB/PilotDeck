@@ -43,6 +43,21 @@ it('drops an older page if a newer authoritative refresh replaced its window', a
   expect(store.getMessages('s').map(message => message.id)).toEqual(['replaced']);
 });
 
+it('ignores a superseded cursor reset while the new foreground history is in flight', async () => {
+  const store = await setup();
+  const older = deferred(), revisit = deferred();
+  vi.mocked(authenticatedFetch).mockReturnValueOnce(older.promise).mockReturnValueOnce(revisit.promise);
+  const previousPage = store.fetchMore('s');
+  const nextWindow = store.fetchFromServer('s', { direction: 'backward' });
+  await act(async () => {
+    older.resolve(response([message('old-window')], undefined, { historyReset: true }));
+    await previousPage;
+  });
+  expect(store.getMessages('s').map(message => message.id)).toEqual(['new']);
+  await act(async () => { revisit.resolve(response([message('current')])); await nextWindow; });
+  expect(store.getMessages('s').map(message => message.id)).toEqual(['current']);
+});
+
 it('replaces the window after a missing anchor and stops a cursor that makes no progress', async () => {
   const store = await setup();
   vi.mocked(authenticatedFetch).mockResolvedValueOnce(response([message('reset')], 'before:reset', { historyReset: true }));

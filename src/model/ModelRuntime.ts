@@ -22,7 +22,7 @@ export interface ModelRuntime {
 
 export function createModelRuntime(
   config: ModelConfig,
-  options: ModelRuntimeOptions = {},
+  options: Omit<ModelRuntimeOptions, "cacheAffinity"> = {},
 ): ModelRuntime {
   const getModel = (providerId: string, modelId: string) => {
     const provider = config.providers[providerId];
@@ -41,13 +41,11 @@ export function createModelRuntime(
     return model;
   };
 
-  const mergeOptions = (callOptions?: ModelRuntimeOptions): ModelRuntimeOptions => ({
-    ...options, ...callOptions,
-    requestContext: { ...options.requestContext, ...callOptions?.requestContext },
-  });
+  // The runtime is shared. Only a caller can grant a route for an individual request.
+  const forCall = (call?: ModelRuntimeOptions) => ({ ...options, ...call, cacheAffinity: call?.cacheAffinity });
   return {
-    stream: (request, callOptions) => streamModel(request, config, mergeOptions(callOptions)),
-    complete: (request, callOptions) => complete(request, config, mergeOptions(callOptions)),
+    stream: (request, callOptions) => streamModel(request, config, forCall(callOptions)),
+    complete: (request, callOptions) => complete(request, config, forCall(callOptions)),
     getCapabilities: (providerId, modelId) => getModel(providerId, modelId).capabilities,
     getMultimodal: (providerId, modelId) => getModel(providerId, modelId).multimodal,
     getProviderProtocol: (providerId) => config.providers[providerId]?.protocol,

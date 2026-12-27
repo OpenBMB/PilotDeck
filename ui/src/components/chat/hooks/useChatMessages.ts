@@ -15,8 +15,17 @@ import { mergeUserAttachments, parseUserAttachmentNote } from '../utils/attachme
 // memo(MessageRow) for every message in the session.
 const msgConversionCache = new WeakMap<NormalizedMessage, ChatMessage | null>();
 
+// The store replaces changed frames. A call can outlive its result (e.g. a
+// late resultPath), so both identities must match before reusing the view.
+const toolConversionCache = new WeakMap<NormalizedMessage, {
+  result: NormalizedMessage | NonNullable<NormalizedMessage['toolResult']>;
+  message: ChatMessage;
+}>();
+
 type ConvertSingleMessageOptions = {
   preserveEmptyAssistantShell?: boolean;
+  pairedResult?: NormalizedMessage;
+  subagentLinks?: Map<string, { subagentId: string; subagentType: string }>;
 };
 
 function normalizeAssistantText(content: string): string {
@@ -74,9 +83,7 @@ function shouldPreserveEmptyAssistantShell(
 
 function convertSingleMessage(
   msg: NormalizedMessage,
-  toolResultMap: Map<string, NormalizedMessage>,
-  subagentLinks?: Map<string, { subagentId: string; subagentType: string }>,
-  options: ConvertSingleMessageOptions = {},
+  options: ConvertSingleMessageOptions,
 ): ChatMessage | null {
   const turnIdentity = {
     ...(msg.turnTiming ? { turnTiming: msg.turnTiming } : {}),
@@ -150,9 +157,14 @@ function convertSingleMessage(
       return null;
 
     case 'tool_use': {
-      const tr = msg.toolResult || (msg.toolId ? toolResultMap.get(msg.toolId) : null);
+      const tr = msg.toolResult || options.pairedResult;
       const normalizedToolName = String(msg.toolName || '').toLowerCase();
       const isSubagentContainer = normalizedToolName === 'task' || normalizedToolName === 'agent';
+      // Child links and progress can change independently of both frames.
+      if (tr && !isSubagentContainer) {
+        const cached = toolConversionCache.get(msg);
+        if (cached?.result === tr) return cached.message;
+      }
 
       const childTools: SubagentChildTool[] = [];
       if (isSubagentContainer && msg.subagentTools && Array.isArray(msg.subagentTools)) {
@@ -182,6 +194,7 @@ function convertSingleMessage(
             isError: Boolean(tr.isError),
             toolUseResult: tr.toolUseResult,
             errorCode: (tr as any).errorCode,
+            ...('autoApproved' in tr && tr.autoApproved === true ? { autoApproved: true } : {}),
             resultPath: (tr as any).resultPath,
             ...(toolResultImages && toolResultImages.length > 0 ? { images: toolResultImages } : {}),
             ...((tr as any).planFilePath ? {
@@ -193,11 +206,11 @@ function convertSingleMessage(
         : null;
 
       const subagentLink = isSubagentContainer && msg.toolId
-        ? subagentLinks?.get(msg.toolId)
+        ? options.subagentLinks?.get(msg.toolId)
         : undefined;
       const msgSubagentId = msg.subagentId;
 
-      return {
+      const message: ChatMessage = {
         id: msg.id,
         type: 'assistant',
         content: '',
@@ -221,6 +234,8 @@ function convertSingleMessage(
             }
           : undefined,
       };
+      if (tr && !isSubagentContainer) toolConversionCache.set(msg, { result: tr, message });
+      return message;
     }
 
     case 'thinking': {
@@ -281,6 +296,7 @@ function convertSingleMessage(
     case 'interrupted':
       return {
         id: msg.id,
+        ...turnIdentity,
         type: 'system',
         content: msg.content || '[Request interrupted by user]',
         timestamp: msg.timestamp,
@@ -305,6 +321,8 @@ function convertSingleMessage(
         compactLevel: msg.compactLevel,
         compactStage: msg.compactStage,
         compactStageLabel: msg.compactStageLabel,
+        compactFailure: (msg.compactMetadata as { failureReason?: string } | undefined)?.failureReason,
+        compactCooldownSeconds: (msg.compactMetadata as { cooldownSeconds?: number } | undefined)?.cooldownSeconds,
       };
 
     case 'agent_activity':
@@ -371,18 +389,38 @@ function convertSingleMessage(
       }
       return null;
 
+    case 'agent_notice':
+      return {
+        id: msg.id,
+        ...turnIdentity,
+        type: 'system',
+        content: msg.content,
+        contentI18n: msg.contentI18n,
+        timestamp: msg.timestamp,
+        isAgentNotice: true,
+      };
+
+    case 'status':
     case 'complete': {
       const timing = msg.turnTiming;
-      if (!timing) return null;
+      // History may stamp execution bounds on an otherwise invisible status
+      // before the accepted user input. Retain those bounds as a turn summary.
+      if (msg.kind === 'status' && !timing) return null;
+      const reason = String(msg.finishReason || timing?.finishReason || 'completed');
+      const interrupted = reason.startsWith('aborted') ? {
+        id: msg.id, ...turnIdentity, type: 'system' as const, content: '', timestamp: msg.timestamp, isInterruptedNotice: true,
+      } : null;
+      // A user stop is meaningful even when the run ended before timing was
+      // recorded. Do not discard it with non-renderable completion frames.
+      if (!timing) return interrupted;
       const durationMs = Date.parse(timing.completedAt) - Date.parse(timing.startedAt);
-      if (!Number.isFinite(durationMs) || durationMs < 0) return null;
-      const reason = String(msg.finishReason || timing.finishReason || 'completed');
-      return { id: msg.id, ...turnIdentity, type: 'system', content: '', timestamp: timing.completedAt,
+      if (!Number.isFinite(durationMs) || durationMs < 0) return interrupted;
+      const { turnTiming: _timing, ...summaryIdentity } = turnIdentity;
+      return { id: msg.id, ...summaryIdentity, type: 'system', content: '', timestamp: timing.completedAt,
         isAgentActivitySummary: true, startedAt: timing.startedAt, endedAt: timing.completedAt, durationMs,
         state: reason === 'completed' ? 'completed' : reason.startsWith('aborted') ? 'cancelled' : 'failed' };
     }
     case 'stream_end':
-    case 'status':
     case 'permission_request':
     case 'permission_cancelled':
     case 'session_created':
@@ -410,19 +448,12 @@ function convertNormalizedMessages(
       else toolResultQueues.set(msg.toolId, [msg]);
     }
   }
-  const toolResultMap = new Map<string, NormalizedMessage>();
-
   for (let index = 0; index < messages.length; index += 1) {
     const msg = messages[index];
-    // tool_use messages depend on toolResultMap + subagentLinks (external state) so skip cache
     if (msg.kind === 'tool_use') {
-      if (msg.toolId && !msg.toolResult) {
-        const queue = toolResultQueues.get(msg.toolId);
-        const next = queue?.shift();
-        if (next) toolResultMap.set(msg.toolId, next);
-        else toolResultMap.delete(msg.toolId);
-      }
-      const result = convertSingleMessage(msg, toolResultMap, subagentLinks);
+      // Consume the correct occurrence even if the conversion is cached.
+      const pairedResult = msg.toolId && !msg.toolResult ? toolResultQueues.get(msg.toolId)?.shift() : undefined;
+      const result = convertSingleMessage(msg, { pairedResult, subagentLinks });
       if (result) converted.push(result);
       continue;
     }
@@ -437,7 +468,7 @@ function convertNormalizedMessages(
       continue;
     }
 
-    const result = convertSingleMessage(msg, toolResultMap, undefined, { preserveEmptyAssistantShell });
+    const result = convertSingleMessage(msg, { preserveEmptyAssistantShell });
     if (!skipCache) {
       msgConversionCache.set(msg, result);
     }
@@ -500,6 +531,9 @@ function convertNormalizedMessages(
 
   return converted.flatMap((message, index) => {
     if (anchoredArtifactIndexes.has(index)) return [];
+    const next = converted[index + 1];
+    if (message.compactFailure === 'cooldown' && next?.compactFailure === 'cooldown'
+      && turnKey(message) && turnKey(message) === turnKey(next)) return [];
     const attachedArtifacts = artifactsByAnchor.get(index);
     if (!attachedArtifacts) return [message];
     return [{
