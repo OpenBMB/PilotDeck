@@ -1,6 +1,3 @@
-import type {
-  CanonicalToolCall,
-} from "../../model/index.js";
 import type { PilotDeckToolResult } from "../../tool/index.js";
 
 export type LargeFileRepairDecision =
@@ -15,7 +12,6 @@ export type LargeFileRepairToolContext = {
 
 const MAX_PRE_DRAFT_REPAIR_ATTEMPTS = 5;
 const MAX_POST_DRAFT_REPAIR_ATTEMPTS = 5;
-const MAX_TRUNCATION_RECOVERIES = 10;
 const LARGE_FILE_OUTPUT_RETRY_TOKENS = 16_384;
 const FILE_WRITE_TOOLS = new Set(["write_file", "edit_file"]);
 const INTERNAL_RECOVERY_HINT = "INTERNAL RECOVERY HINT - not a user request. Continue the original task.";
@@ -23,7 +19,6 @@ const INTERNAL_RECOVERY_HINT = "INTERNAL RECOVERY HINT - not a user request. Con
 export class LargeFileRepair {
   private preDraftAttempts = 0;
   private postDraftAttempts = 0;
-  private truncationRecoveries = 0;
   private wroteFile = false;
   private pendingLargeFileRepair = false;
   private recentFilePaths: string[] = [];
@@ -82,39 +77,12 @@ export class LargeFileRepair {
     return undefined;
   }
 
-  recoverFromRepairedTruncation(toolCalls: CanonicalToolCall[]): LargeFileRepairDecision | undefined {
-    if (!toolCalls.some((call) => FILE_WRITE_TOOLS.has(call.name))) {
-      return undefined;
-    }
-    if (this.truncationRecoveries >= MAX_TRUNCATION_RECOVERIES) {
-      return undefined;
-    }
-    this.truncationRecoveries++;
+  recoverFromRepairedTruncation(toolNames: string[], attempt: number, limit: number): { purpose: string; prompt: string } | undefined {
+    if (!toolNames.some(name => FILE_WRITE_TOOLS.has(name))) return undefined;
     this.pendingLargeFileRepair = true;
-    if (this.wroteFile) {
-      return this.truncationRecovery("large_file_repaired_truncation_after_write", "post");
-    }
-    return this.truncationRecovery("large_file_repaired_truncation", "pre");
-  }
-
-  private truncationRecovery(
-    purpose: string,
-    phase: "pre" | "post",
-  ): LargeFileRepairDecision {
-    if (phase === "post") {
-      return {
-        type: "continue",
-        purpose,
-        strip: "assistant" as const,
-        prompt: postDraftPrompt(this.recentFilePaths, this.postDraftAttempts),
-      };
-    }
-    return {
-      type: "continue",
-      purpose,
-      strip: "assistant" as const,
-      prompt: preDraftPrompt(this.preDraftAttempts + 1),
-    };
+    return this.wroteFile
+      ? { purpose: "large_file_repaired_truncation_after_write", prompt: postDraftPrompt(this.recentFilePaths, attempt, limit) }
+      : { purpose: "large_file_repaired_truncation", prompt: preDraftPrompt(attempt, limit) };
   }
 
   private tryPreDraft(purpose: string, strip: "assistant" | "error_pair"): LargeFileRepairDecision {
@@ -167,13 +135,13 @@ export class LargeFileRepair {
   }
 }
 
-function preDraftPrompt(attempt: number): string {
-  const lastAttempt = attempt >= MAX_PRE_DRAFT_REPAIR_ATTEMPTS;
+function preDraftPrompt(attempt: number, limit = MAX_PRE_DRAFT_REPAIR_ATTEMPTS): string {
+  const lastAttempt = attempt >= limit;
   const maxLines = attempt <= 2 ? 80 : attempt <= 4 ? 40 : 20;
   return [
     INTERNAL_RECOVERY_HINT,
     "",
-    `The previous file write/edit attempt appears incomplete or invalid, likely because the model output was truncated. Recovery attempt ${attempt}/${MAX_PRE_DRAFT_REPAIR_ATTEMPTS}.`,
+    `The previous file write/edit attempt appears incomplete or invalid, likely because the model output was truncated. Recovery attempt ${attempt}/${limit}.`,
     `Use one small direct file tool call. Keep write_file content under ${maxLines} lines.`,
     "",
     "Recovery guidance:",
@@ -191,17 +159,17 @@ function preDraftPrompt(attempt: number): string {
   ].filter(Boolean).join("\n");
 }
 
-function postDraftPrompt(filePaths: string[], attempt: number): string {
+function postDraftPrompt(filePaths: string[], attempt: number, limit = MAX_POST_DRAFT_REPAIR_ATTEMPTS): string {
   const fileText = filePaths.length > 0
     ? `Recent file path context for orientation only: ${filePaths.join(", ")}.`
     : "A workspace draft already exists.";
-  const lastAttempt = attempt >= MAX_POST_DRAFT_REPAIR_ATTEMPTS;
+  const lastAttempt = attempt >= limit;
   return [
     INTERNAL_RECOVERY_HINT,
     "",
     fileText,
     "",
-    `Post-draft recovery attempt ${attempt}/${MAX_POST_DRAFT_REPAIR_ATTEMPTS}: continue the original task from the current workspace state.`,
+    `Post-draft recovery attempt ${attempt}/${limit}: continue the original task from the current workspace state.`,
     "",
     "Recovery guidance:",
     "1. If current content matters, inspect the file first with read_file.",

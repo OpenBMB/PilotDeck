@@ -11,6 +11,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import fileCopy from './copy-files.cjs';
+import { includeRuntimeEntry } from './build-inputs.mjs';
 import { dirname, relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -250,26 +251,35 @@ function prepareRuntimeTree(installEnv = process.env) {
     // node-pty ships no Linux prebuilds; do not rely on cached install side effects.
     runPnpm(["rebuild", "node-pty", "--ignore-workspace", "--config.node-linker=hoisted"],
       installRoot, withBundledPlaywrightEnv(installEnv));
+  } else if (process.platform === "darwin") {
+    // --ignore-workspace skips the root and UI postinstall hooks. Repair the
+    // staged dependency before copying and signing the app.
+    if (!existsSync(resolve(installRoot, "node_modules", "node-pty", "package.json"))) {
+      throw new Error("Missing node-pty in the desktop runtime install");
+    }
+    runRuntimeNode([resolve(repoRoot, "ui", "scripts", "fix-node-pty.js")], installRoot, withBundledNodeEnv(installEnv));
   }
   rmSync(runtimeRoot, { recursive: true, force: true });
   mkdirSync(dirname(runtimeRoot), { recursive: true });
   renameSync(installRoot, runtimeRoot);
   rmSync(resolve(runtimeRoot, "pnpm-lock.yaml"), { force: true });
-  copyFiltered(resolve(repoRoot, "dist"), resolve(runtimeRoot, "dist"), skipBuildArtifact);
+  copyFiltered(resolve(repoRoot, "dist"), resolve(runtimeRoot, "dist"), rel => includeRuntimeEntry(`dist/${rel}`));
+  run(process.execPath, [resolve(repoRoot, "scripts/build-remote-worker.mjs"), "--verify"], repoRoot);
+  cpSync(resolve(repoRoot, "resources/remote-worker"), resolve(runtimeRoot, "resources/remote-worker"), { recursive: true });
   copyFiltered(resolve(repoRoot, "skills"), resolve(runtimeRoot, "skills"), skipBuildArtifact);
   copyFiltered(
     resolve(repoRoot, "src", "context", "memory", "edgeclaw-memory-core"),
     resolve(runtimeRoot, "src", "context", "memory", "edgeclaw-memory-core"),
     skipBuildArtifact,
   );
-  copyFiltered(resolve(repoRoot, "ui", "server"), resolve(runtimeRoot, "ui", "server"), skipBuildArtifact);
+  copyFiltered(resolve(repoRoot, "ui", "server"), resolve(runtimeRoot, "ui", "server"), rel => includeRuntimeEntry(`ui/server/${rel}`));
   if (process.platform === "win32") {
     const require = createRequire(import.meta.url);
     const helper = require(resolve(repoRoot, "ui/server/utils/nativeProcessHost.cjs")).nativeProcessHost();
     if (!helper) throw new Error("Windows desktop builds require the native process host compiler.");
     cpSync(helper, resolve(runtimeRoot, "ui/server/utils", helper.split(/[\\/]/).pop()));
   }
-  copyFiltered(resolve(repoRoot, "ui", "shared"), resolve(runtimeRoot, "ui", "shared"), skipBuildArtifact);
+  copyFiltered(resolve(repoRoot, "ui", "shared"), resolve(runtimeRoot, "ui", "shared"), rel => includeRuntimeEntry(`ui/shared/${rel}`));
   copyFiltered(resolve(repoRoot, "ui", "public"), resolve(runtimeRoot, "ui", "public"), () => true);
   copyFiltered(resolve(repoRoot, "ui", "dist"), resolve(runtimeRoot, "ui", "dist"), () => true);
   cpSync(resolve(repoRoot, "resources", "cua-driver"), resolve(runtimeRoot, "resources", "cua-driver"), {
@@ -519,11 +529,17 @@ if (process.platform === "win32") {
 
 if (process.env.PILOTDECK_DESKTOP_SKIP_RUNTIME_BUILD !== "1") {
   runPnpm(["--dir", repoRoot, "run", "build"]);
-  runPnpm(
-    ["--dir", repoRoot, "--filter", "pilotdeck-ui", "run", "build"],
-    repoRoot,
-    { ...process.env, VITE_PILOTDECK_DESKTOP_BUILD: DESKTOP_BUILD },
-  );
+  if (process.env.PILOTDECK_DESKTOP_PREBUILT_UI === "true") {
+    // Cross-platform CI already verified the renderer for this SHA and version.
+    // The Gateway, computer use driver and native modules still build locally.
+    run(process.execPath, [resolve(repoRoot, "scripts/check-ui-build-graph.mjs")], repoRoot);
+  } else {
+    runPnpm(
+      ["--dir", repoRoot, "--filter", "pilotdeck-ui", "run", "build"],
+      repoRoot,
+      { ...process.env, VITE_PILOTDECK_DESKTOP_BUILD: DESKTOP_BUILD },
+    );
+  }
 }
 
 const sourceRequired = [
@@ -584,6 +600,10 @@ function verifyRuntime(root, label = "runtime", runtimeArch = targetRuntimeArch)
     throw new Error(`Desktop ${label} preinstall mode did not stage a Playwright Chromium browser.`);
   }
 
+  for (const dir of ["dist/tests", "ui/server/test-support"]) {
+    if (existsSync(resolve(runtimeRoot, dir))) throw new Error(`Desktop ${label} includes test files at ${dir}`);
+  }
+
   if (existsSync(resolve(runtimeRoot, "src"))) {
     throw new Error(`Desktop ${label} should not include source tree: ${resolve(runtimeRoot, "src")}`);
   }
@@ -593,7 +613,7 @@ function verifyRuntime(root, label = "runtime", runtimeArch = targetRuntimeArch)
   }
 
   verifyRuntimeNativeModule("better-sqlite3", label, runtimeArch);
-  if (process.platform === "linux") {
+  if (process.platform === "linux" || process.platform === "darwin") {
     const ptyCheck = spawnRuntimeNodeSync(
       [resolve(desktopRoot, "scripts", "verify-runtime-pty.cjs"), runtimeRoot],
       { cwd: runtimeRoot, encoding: "utf8", timeout: 15_000, env: withBundledNodeEnv() },

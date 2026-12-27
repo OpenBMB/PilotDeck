@@ -2,11 +2,14 @@
 import { webRuntimeLogging } from './runtimeBootstrap.js';
 // Configure paths before evaluating services with persistent storage.
 import { assertRequiredPilotDeckEnv } from './load-env.js';
+import { connectRemoteShell } from "./services/remoteShell.js";
+import { remoteWorkspaceFor } from "../../src/runtime/workspace/SshWorkspace.js";
+import remoteWorkspaceRoutes from './routes/remoteWorkspaces.js';
 import { createErrorDiagnostics, handleUnexpectedError } from './middleware/errorDiagnostics.js';
 import { createWorkspaceFileUploadHandler, createWorkspaceUploadCheckHandler } from './services/workspaceFileUpload.js';
-import { createBackgroundSessionForwarder, createSessionActivityRegistry } from './session-activity.js';
+import { backgroundChatWriter, createBackgroundSessionForwarder, createSessionActivityRegistry, sessionActivityForClient } from './session-activity.js';
 import { createSessionNotificationRegistry } from './session-notifications.js';
-import { notifySessionAttention } from './services/notification-orchestrator.js';
+import { notifySessionAttention, notifyTaskReminder } from './services/notification-orchestrator.js';
 import '../../scripts/check-node-runtime.mjs';
 // Install global fetch proxy (PILOTDECK_PROXY / HTTPS_PROXY) before any network calls
 import { installGlobalProxy } from './utils/proxy.js';
@@ -51,12 +54,10 @@ assertRequiredPilotDeckEnv();
 console.log('SERVER_PORT from runtime config:', process.env.SERVER_PORT);
 
 import express from 'express';
-import { authenticatedRequestContext, createRequestContextMiddleware } from './middleware/requestContext.js';
 import { requestLimiters } from './middleware/rateLimits.js';
 import searchRoutes from './routes/search.js';
 import { rateLimit } from 'express-rate-limit';
 import { WebSocketServer, WebSocket } from 'ws';
-import bcrypt from 'bcrypt';
 import os from 'os';
 import http from 'http';
 import cors from 'cors';
@@ -75,6 +76,7 @@ import { getOpenUrlSpawnCommand } from './utils/processSpawn.js';
 import { createProjectUpdateScheduler } from './projectUpdateScheduler.js';
 
 import { getProjectsSnapshot, getProjectCronJobsOverview, getSessions, renameProject, deleteSession, deleteProject, addProjectManually, extractProjectDirectory, clearProjectDirectoryCache, searchConversations } from './projects.js';
+import { readSessionTokenBudget } from './services/sessionTokenBudget.js';
 import {
     runChatViaGateway,
     replaceLastTurnViaGateway,
@@ -91,13 +93,14 @@ import {
     getPilotDeckGateway,
     isGatewayUnavailableError,
     registerAlwaysOnNotificationForwarding,
+    registerCronNotificationForwarding,
+    registerCronReminderForwarding,
     registerSessionInputNotificationForwarding,
     getSessionTokenBudget,
     getInputQueueStateViaGateway,
     enqueueInputViaGateway,
     deleteQueuedInputViaGateway,
     moveQueuedInputToFrontViaGateway,
-    pauseInputQueueViaGateway,
     resumeInputQueueViaGateway,
     steerQueuedInputViaGateway,
 } from './pilotdeck-bridge.js';
@@ -105,6 +108,7 @@ import sessionManager from './sessionManager.js';
 import { createComputerUseService } from './services/computerUse.js';
 import { createComputerUseRouter } from './routes/computer-use.js';
 import { configureTrustedProxy } from './utils/trustedProxy.js';
+import { createCronReminderRoutes } from './routes/cron-reminders.js';
 import gitRoutes from './routes/git.js';
 import checkpointRoutes from './routes/checkpoints.js';
 import authRoutes from './routes/auth.js';
@@ -122,7 +126,14 @@ import settingsRoutes from './routes/settings.js';
 import { createUsageRouter } from './routes/usage.js';
 import configRoutes from './routes/config.js';
 import gatewayRoutes from './routes/gateway.js';
-import { createCronUpdateHandler } from './routes/cron-jobs.js';
+import { createCronDeleteHandler, createCronUpdateHandler } from './routes/cron-jobs.js';
+import { cronTaskOverview } from './services/cronOverview.js';
+import { createCronWorkspaceResolver } from './services/cronWorkspace.js';
+import { projectFileIndex } from './services/projectFileIndex.js';
+import { ensureGeneralWorkspaceDirectory } from './utils/generalWorkspace.js';
+import { resolvePilotHome } from './utils/pilotPaths.js';
+import { normalizeSchedule } from '../../src/cron/runtime/CronRuntime.js';
+import { previewCronSchedule } from '../../src/cron/runtime/CronSchedule.js';
 import {
     OFFICE_PREVIEW_SERVICE_BUILTIN,
     OFFICE_PREVIEW_SERVICE_LIBREOFFICE,
@@ -154,7 +165,7 @@ import { initializeDatabase, sessionNamesDb, applyCustomSessionNames, userDb } f
 import { configureWebPush } from './services/vapid-keys.js';
 import { runtimeCoordination } from './services/runtimeCoordination.js';
 
-import { runServerStartupBeforeListen, startServerAfterStartup } from './services/server-startup.js';
+import { createLocalUserIfNeeded, runServerStartupBeforeListen, startServerAfterStartup } from './services/server-startup.js';
 import { validateApiKey, authenticateToken, authenticateWebSocket } from './middleware/auth.js';
 import { DISABLE_LOCAL_AUTH, IS_PLATFORM } from './constants/config.js';
 import { getConnectableHost } from '../shared/networkHosts.js';
@@ -167,7 +178,9 @@ import { createProjectFilesystemMiddleware } from './middleware/projectFilesyste
 // cursor-cli, openai-codex, gemini-cli) has been removed.
 const VALID_PROVIDERS = ['pilotdeck'];
 
-const requireRealProjectFilesystem = createProjectFilesystemMiddleware();
+const requireRealProjectFilesystem = createProjectFilesystemMiddleware({
+    resolveTaskWorkspace: createCronWorkspaceResolver({ getGateway: getPilotDeckGateway }),
+});
 
 // File-system watchers for the chat transcript root maintained by
 // PilotDeck. Provider-specific watchers (.pilotdeck) were dropped along with the four provider adapters.
@@ -204,11 +217,16 @@ function broadcastSessionActivity(frame, userId) {
         catch { /* A notification lookup must not interrupt the chat stream. */ }
     }
     if (!activity && !notification) return;
-    const payload = activity ? JSON.stringify({type: 'session-activity', activity}) : null;
+    const summary = sessionActivityForClient(activity, false);
+    const payload = summary ? JSON.stringify({type: 'session-activity', activity: summary}) : null;
+    let detail;
     const reminder = notification ? JSON.stringify({type: 'session-notification', notification}) : null;
     for (const client of connectedClients) {
         if (client.readyState === WebSocket.OPEN && (client.__pilotdeckUserId ?? null) === userId) {
-            if (payload) client.send(payload);
+            if (client.__picoProgress && activity?.progress) {
+                detail ??= JSON.stringify({type: 'session-activity', activity: sessionActivityForClient(activity, true)});
+                client.send(detail);
+            } else if (payload) client.send(payload);
             if (reminder) client.send(reminder);
         }
     }
@@ -218,13 +236,32 @@ function broadcastSessionActivity(frame, userId) {
     }
 }
 const sessionWatchRegistry = createSessionWatchRegistry();
-registerAlwaysOnNotificationForwarding(connectedClients, createBackgroundSessionForwarder({
-    // This installation is single-user (including authenticated OSS mode).
-    // Resolve its persisted owner, never the set of currently connected watchers.
+const forwardBackgroundFrame = createBackgroundSessionForwarder({
     getUserId: () => userDb.getFirstUser()?.id,
     broadcastActivity: broadcastSessionActivity,
     forwardToWatchers: broadcastToSessionWatchers,
-}));
+});
+registerAlwaysOnNotificationForwarding(connectedClients, (sessionId, frame) => {
+    if (sessionId.startsWith('cron:')) broadcastToSessionWatchers(sessionId, frame, userDb.getFirstUser()?.id);
+    else forwardBackgroundFrame(sessionId, frame);
+});
+registerCronReminderForwarding(change => {
+    for (const client of connectedClients) {
+        const scope = String(client.__pilotdeckUserId ?? 'local');
+        if (client.readyState === WebSocket.OPEN && (!change.dismissedScope || change.dismissedScope === scope)) {
+            client.send(JSON.stringify({ type: 'cron-reminder-changed', ...change, scope }));
+        }
+    }
+    if (change.reminder) notifyTaskReminder(userDb.getFirstUser()?.id, change.reminder);
+});
+registerCronNotificationForwarding(change => {
+    const userId = userDb.getFirstUser()?.id;
+    const frame = JSON.stringify({ type: 'cron-task-changed', taskId: change.taskId, projectKey: change.projectKey,
+        job: change.task ? cronTaskOverview(change.task) : null });
+    for (const client of connectedClients) {
+        if (client.readyState === WebSocket.OPEN && (client.__pilotdeckUserId ?? null) === userId) client.send(frame);
+    }
+});
 
 function normalizeSessionId(value) {
     if (typeof value !== 'string') return null;
@@ -516,7 +553,7 @@ const wss = new WebSocketServer({
 // Make WebSocket server available to routes
 app.locals.wss = wss;
 
-app.use(cors({ exposedHeaders: ['X-Refreshed-Token', 'x-pilotdeck-request-id', 'x-pilotdeck-version', 'x-pilotdeck-user-id', 'x-pilotdeck-project-id', 'x-pilotdeck-session-id', 'x-pilotdeck-request-headers-mode', 'Retry-After', 'RateLimit', 'RateLimit-Policy'] }));
+app.use(cors({ exposedHeaders: ['X-Refreshed-Token', 'Retry-After', 'RateLimit', 'RateLimit-Policy'] }));
 app.use('/api', createErrorDiagnostics(webRuntimeLogging.logPath));
 app.use('/api', requestLimiters.ingress);
 // Keep the dashboard's guard and protected routes in one mounted chain.
@@ -534,7 +571,6 @@ app.use(express.json({
     }
 }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
-app.use('/api', createRequestContextMiddleware(extractProjectDirectory));
 
 // Public health check endpoint (no authentication required)
 app.get('/health', (req, res) => {
@@ -599,6 +635,7 @@ app.get('/api/projects/files', authenticateToken, async (req, res) => {
 });
 
 // Projects API Routes (protected)
+app.use('/api/remote', authenticateToken, remoteWorkspaceRoutes);
 app.use('/api/projects', authenticateToken, projectsRoutes);
 app.use('/api/search', authenticateToken, searchRoutes);
 // SearchWorkerClient starts on the first search. Warming here scans every
@@ -687,7 +724,7 @@ app.get('/api/agents/runtime-config', authenticateToken, (_req, res) => {
         pilotdeck: { provider: 'pilotdeck' },
         permissions: {
             skipPermissions: permSettings.skipPermissions,
-            effectiveMode: permSettings.skipPermissions ? 'bypassPermissions' : 'default',
+            effectiveMode: permSettings.mode,
         },
     });
 });
@@ -733,6 +770,8 @@ app.get('/api/always-on/events', authenticateToken, async (req, res) => {
     }
 });
 
+app.use('/api/always-on/cron-reminders', authenticateToken, createCronReminderRoutes({ getGateway: getPilotDeckGateway }));
+
 app.get('/api/always-on/cron-jobs', authenticateToken, async (_req, res) => {
     try {
         const result = await getProjectCronJobsOverview();
@@ -768,16 +807,59 @@ app.post('/api/always-on/cron-jobs', authenticateToken, async (req, res) => {
         const gateway = await getPilotDeckGateway();
         const result = await gateway.cronCreate({
             message,
+            generateInstructions: true,
             projectKey,
             schedule,
             timezone,
             channelKey: 'web',
+            name: req.body?.name,
+            workspaceCwd: projectKey === resolvePilotHome(process.env) ? await ensureGeneralWorkspaceDirectory(process.env) : req.body?.workspaceCwd,
+            sessionKey: req.body?.sessionKey,
+            notificationPolicy: req.body?.notificationPolicy,
+            mode: req.body?.mode,
+            workspaceMode: req.body?.workspaceMode,
+            modelSelection: req.body?.modelSelection,
         });
         res.json(result);
     } catch (error) {
         console.error('[always-on-cron-create] failed:', error);
-        res.status(500).json({ error: error?.message || 'cron create failed' });
+        const projectUnavailable = error?.code === 'cron_project_unavailable';
+        res.status(projectUnavailable || /^(Invalid Cron|Cron |One-time Cron)/i.test(error?.message || '') ? 400 : 500).json({
+            error: error?.message || 'cron create failed',
+            ...(projectUnavailable ? { code: 'cron_project_unavailable' } : {}),
+        });
     }
+});
+
+app.get('/api/always-on/cron-options', authenticateToken, async (req, res) => {
+    try {
+        const gateway = await getPilotDeckGateway();
+        const models = await gateway.modelCatalogList?.({ projectKey: req.query.projectKey });
+        res.json({ models: models?.items || [] });
+    } catch (error) { res.status(500).json({ error: error?.message || 'Failed to load task execution options.' }); }
+});
+
+app.post('/api/always-on/cron-preview', authenticateToken, async (req, res) => {
+    try {
+        const now = new Date();
+        const timezone = req.body?.timezone || 'UTC';
+        const schedule = normalizeSchedule(req.body, timezone, now);
+        const nextRuns = previewCronSchedule(schedule, now, timezone);
+        if (!nextRuns.length) return res.status(400).json({ error: 'The schedule has no future occurrence.' });
+        res.json({ schedule, timezone, nextRuns });
+    } catch (error) { res.status(400).json({ error: error?.message || 'Invalid schedule.' }); }
+});
+
+app.get('/api/always-on/cron-jobs/:taskId', authenticateToken, async (req, res) => {
+    try {
+        const gateway = await getPilotDeckGateway();
+        const result = await gateway.cronList({ taskId: req.params.taskId, projectKey: req.query.projectKey || undefined,
+            includeHistory: true, limit: 20, beforeRunId: req.query.beforeRunId || undefined });
+        const task = result.tasks[0];
+        if (!task) return res.status(404).json({ error: 'Scheduled task was not found.' });
+        res.json({ task, runs: result.recentRuns || [], nextBeforeRunId: result.nextBeforeRunId,
+            nextRuns: task.enabled !== false && task.status === 'scheduled' ? previewCronSchedule(task.schedule, new Date(), task.timezone) : [] });
+    } catch (error) { res.status(500).json({ error: error?.message || 'Failed to load scheduled task.' }); }
 });
 
 app.patch('/api/always-on/cron-jobs/:taskId', authenticateToken, createCronUpdateHandler({ getGateway: getPilotDeckGateway }));
@@ -788,6 +870,7 @@ app.post('/api/always-on/cron-jobs/:taskId/run-now', authenticateToken, requestL
         const result = await gateway.cronRunNow({
             taskId: req.params.taskId,
             projectKey: req.body?.projectKey || req.query?.projectKey || undefined,
+            retryDeliveryRunId: req.body?.retryDeliveryRunId,
         });
         res.json(result);
     } catch (error) {
@@ -810,20 +893,7 @@ app.post('/api/always-on/cron-jobs/:taskId/stop', authenticateToken, async (req,
     }
 });
 
-app.delete('/api/always-on/cron-jobs/:taskId', authenticateToken, async (req, res) => {
-    try {
-        const gateway = await getPilotDeckGateway();
-        const result = await gateway.cronDelete({
-            taskId: req.params.taskId,
-            projectKey: req.body?.projectKey || req.query?.projectKey || undefined,
-            stopRunning: true,
-        });
-        res.json(result);
-    } catch (error) {
-        console.error('[always-on-cron-delete] failed:', error);
-        res.status(500).json({ error: error?.message || 'cron delete failed' });
-    }
-});
+app.delete('/api/always-on/cron-jobs/:taskId', authenticateToken, createCronDeleteHandler({ getGateway: getPilotDeckGateway }));
 
 app.get('/api/ccr/health', authenticateToken, (_req, res) => {
     res.json({
@@ -907,6 +977,12 @@ memoryDashboardRouter.use(authenticateToken, express.static(MEMORY_DASHBOARD_DIR
 memoryDashboardRouter.use((_req, res) => {
     res.status(404).type('text/plain').send('Not found in memory-dashboard.');
 });
+
+// Prefer the built worker and manifest with the same icon revision as the UI.
+// These stable URLs must revalidate instead of inheriting immutable JS caching.
+app.get(['/sw.js', '/manifest.json'], express.static(path.join(__dirname, '../dist'), {
+    setHeaders: res => res.setHeader('Cache-Control', 'no-cache'),
+}));
 
 // Serve public files (like api-docs.html)
 app.use(express.static(path.join(__dirname, '../public')));
@@ -1434,7 +1510,7 @@ app.get('/api/browse-filesystem', authenticateToken, async (req, res) => {
             return res.status(404).json({ error: 'Directory not accessible' });
         }
 
-        const directories = await browseDirectories(resolvedPath, req.query.showHidden === 'true');
+        const directories = await browseDirectories(resolvedPath, req.query.showHidden === 'true', req.query.includeFiles === 'true');
 
         // Add common directories if browsing home directory
         const suggestions = [];
@@ -1987,6 +2063,8 @@ app.put('/api/projects/:projectName/file', authenticateToken, requireRealProject
     }
 });
 
+app.get('/api/projects/:projectName/files/index', authenticateToken, requireRealProjectFilesystem, projectFileIndex);
+
 app.get('/api/projects/:projectName/files', authenticateToken, requireRealProjectFilesystem, async (req, res) => {
     try {
 
@@ -2397,18 +2475,11 @@ function handleChatConnection(ws, request) {
         try {
             const data = JSON.parse(message);
 
-            // Browser WebSockets cannot set custom HTTP headers. Carry the same
-            // diagnostic context per frame; derive user identity from authenticated ws.
-            const requestContext = authenticatedRequestContext(userId, data.requestContext);
-            if (data.type?.endsWith('-command')) {
-                data.options = { ...data.options, requestContext };
-            } else if (data.type === 'queue-input') {
-                data.item = { ...data.item, options: { ...data.item?.options, requestContext } };
-            }
-
             if (data.type === 'ping') return;
             if (data.type === 'get-session-activity') {
-                writer.send({type: 'session-activity-snapshot', scope: String(userId ?? 'local'), activities: sessionActivityRegistry.snapshot(userId)});
+                ws.__picoProgress = data.companion === true;
+                writer.send({type: 'session-activity-snapshot', scope: String(userId ?? 'local'),
+                    companionProgress: true, activities: sessionActivityRegistry.snapshot(userId, ws.__picoProgress)});
                 return;
             }
             const requestSessionId = normalizeSessionId(data.sessionId);
@@ -2463,7 +2534,12 @@ function handleChatConnection(ws, request) {
                     }
                 }
                 const providerHint = data.options?.providerHint || data.type.replace('-command', '');
-                await runChatViaGateway(data.command, data.options, streamWriter, providerHint);
+                // A new background conversation must not replace the visible
+                // composer's temporary session or stream into unrelated tabs.
+                const destination = data.background === true && !commandSessionId && data.type === 'pilotdeck-command'
+                    ? backgroundChatWriter(userId, writer, broadcastSessionActivity, broadcastToSessionWatchers)
+                    : streamWriter;
+                await runChatViaGateway(data.command, data.options, destination, providerHint);
             } else if (data.type === 'get-input-queue') {
                 const queueState = await getInputQueueStateViaGateway(requestSessionId, data.options || {});
                 if (queueState) writer.send(queueState);
@@ -2563,16 +2639,21 @@ function handleChatConnection(ws, request) {
             } else if (data.type === 'abort-session') {
                 console.log('[DEBUG] Abort session request:', data.sessionId);
                 const provider = data.provider || 'pilotdeck';
-                pauseInputQueueViaGateway(data.sessionId, streamWriter, 'user_stopped');
-                const success = await abortViaGateway(data.sessionId, provider);
-                writer.send(createNormalizedMessage({ kind: 'complete', exitCode: success ? 0 : 1, aborted: true, success, sessionId: data.sessionId, provider }));
+                const requestedRunId = typeof data.runId === 'string' ? data.runId : undefined;
+                const { status, runId } = await abortViaGateway(data.sessionId, requestedRunId, streamWriter);
+                // A pending stop owns the turn until the stream delivers completion.
+                if (status === 'completed') {
+                    writer.send(createNormalizedMessage({ kind: 'complete', exitCode: 0, aborted: true, success: true, sessionId: data.sessionId, provider, runId }));
+                } else if (status === 'failed') {
+                    writer.send({ type: 'abort-session-failed', sessionId: data.sessionId, runId });
+                }
             } else if (data.type === 'permission-response') {
                 if (data.requestId) {
                     await decidePermissionViaGateway(
                         data.requestId,
                         data.allow ? 'allow' : 'deny',
                         {
-                            remember: Boolean(data.rememberEntry),
+                            saveRules: data.saveRules === true,
                             reason: data.message,
                         },
                     );
@@ -2693,6 +2774,8 @@ function handleChatConnection(ws, request) {
 // Handle shell WebSocket connections
 function handleShellConnection(ws) {
     console.log('🐚 Shell client connected');
+    let remoteShell;
+    let remoteInit;
     let shellProcess = null;
     let ptySessionKey = null;
     let urlDetectionBuffer = '';
@@ -2702,6 +2785,16 @@ function handleShellConnection(ws) {
         try {
             const data = JSON.parse(message);
             console.log('📨 Shell message received:', data.type);
+            if (remoteInit) await remoteInit;
+            if (remoteShell) { await remoteShell(data); return; }
+            if (data.type === 'init' && data.projectPath) {
+                const remote = remoteWorkspaceFor(data.projectPath, resolvePilotHome(process.env));
+                if (remote) {
+                    remoteInit = connectRemoteShell(ws, data);
+                    try { remoteShell = await remoteInit; } finally { remoteInit = undefined; }
+                    return;
+                }
+            }
 
             if (data.type === 'init') {
                 const projectPath = data.projectPath || process.cwd();
@@ -3161,8 +3254,12 @@ app.post('/api/projects/:projectName/upload-attachments', authenticateToken, asy
         }
 
         let attachmentDir = null;
+        let releaseRemote;
         try {
             const projectRoot = await extractProjectDirectory(req.params.projectName);
+            const remote = remoteWorkspaceFor(projectRoot, resolvePilotHome(process.env));
+            // Retain one stream across local staging and every file in this batch.
+            releaseRemote = remote?.connection.retain();
             const targetDir = path.join(projectRoot, '.tmp', 'chat-attachments', `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`);
             const validation = validatePathInProject(projectRoot, targetDir);
             if (!validation.valid) {
@@ -3195,6 +3292,15 @@ app.post('/api/projects/:projectName/upload-attachments', authenticateToken, asy
                 await fsPromises.rm(attachmentDir, { recursive: true, force: true }).catch(() => { });
             }
 
+            if (remote) {
+                for (const item of [...images, ...files]) {
+                    const bytes = await fsPromises.readFile(item.path);
+                    const remotePath = path.relative(projectRoot, item.path).split(path.sep).join('/');
+                    await remote.mkdir(path.posix.dirname(remotePath)); await remote.write(remotePath, bytes, null);
+                    item.path = path.posix.join(remote.location.rootPath, remotePath);
+                }
+                await fsPromises.rm(attachmentDir, { recursive: true, force: true }); attachmentDir = null;
+            }
             res.json({ images, files });
         } catch (error) {
             console.error('Error processing attachments:', error);
@@ -3203,6 +3309,8 @@ app.post('/api/projects/:projectName/upload-attachments', authenticateToken, asy
                 await fsPromises.rm(attachmentDir, { recursive: true, force: true }).catch(() => { });
             }
             res.status(500).json({ error: 'Failed to process attachments' });
+        } finally {
+            releaseRemote?.();
         }
     });
 });
@@ -3302,7 +3410,7 @@ app.get('/api/projects/:projectName/sessions/:sessionId/token-usage', authentica
         // PilotDeck sessions use `web:s_<uuid>` keys; Windows-safe sessions
         // may use `web-s_<uuid>` because ':' is illegal in Windows filenames.
         if (provider === 'pilotdeck' || /^web[:_-]s_/.test(sessionId)) {
-            return res.json(getSessionTokenBudget(sessionId));
+            return res.json(await readSessionTokenBudget(projectName, sessionId));
         }
 
         // Allow only safe characters in sessionId
@@ -3660,11 +3768,8 @@ function listenWithPortFallback(srv, preferredPort, host) {
 }
 
 async function ensureLocalUserWhenAuthDisabled() {
-    if ((!IS_PLATFORM && !DISABLE_LOCAL_AUTH) || userDb.hasUsers()) {
-        return;
-    }
-    const passwordHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12);
-    userDb.createUser('local', passwordHash);
+    const created = await createLocalUserIfNeeded({ isPlatform: IS_PLATFORM, disableLocalAuth: DISABLE_LOCAL_AUTH, userDb });
+    if (!created) return;
     console.log(`${c.info('[INFO]')} Web UI login is disabled. Using built-in user. Set PILOTDECK_DISABLE_LOCAL_AUTH=0 to require username/password.`);
 }
 

@@ -3,6 +3,7 @@ import type { CanonicalMessage } from "../../model/index.js";
 export type AgentSteerMessage = {
   itemId: string;
   message: CanonicalMessage;
+  interactiveRequest?: string;
   allowedReadFiles?: string[];
 };
 

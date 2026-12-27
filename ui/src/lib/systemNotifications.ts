@@ -1,6 +1,19 @@
 import type { SystemNotification } from '../../shared/notifications';
 
+// Page-created notifications are invisible to serviceWorker.getNotifications().
+const pageReminders = new Set<Notification>();
+
 export async function notificationWorkerMessage(type: string, value: unknown) {
+  if (type === 'notification:task-reconcile' || type === 'notification:task-dismiss') {
+    const { scope, id, ids } = value as { scope: string; id?: string; ids?: string[] };
+    const pending = ids && new Set(ids);
+    for (const notification of pageReminders) {
+      const data = notification.data;
+      if (data.scope !== scope || (pending ? pending.has(data.reminderId) : data.reminderId !== id)) continue;
+      pageReminders.delete(notification);
+      notification.close();
+    }
+  }
   if (window.pilotdeckDesktop || !('serviceWorker' in navigator)) return undefined;
   let registration;
   try { registration = await navigator.serviceWorker.getRegistration(); } catch { return undefined; }
@@ -21,9 +34,17 @@ export async function showSystemNotification(payload: SystemNotification) {
   const handled = await notificationWorkerMessage('notification:show', payload);
   if (handled !== undefined) return handled;
   const notification = new Notification(payload.title, { body: payload.body, silent: payload.silent,
-    tag: `${payload.data.scope}:${payload.data.sessionId}`, data: payload.data });
+    icon: `/logo-256.png?v=${import.meta.env.VITE_PILOTDECK_ICONS}`,
+    badge: `/icons/badge.png?v=${import.meta.env.VITE_PILOTDECK_ICONS}`,
+    tag: payload.data.reminderId ? `${payload.data.scope}:reminder:${payload.data.reminderId}` : `${payload.data.scope}:${payload.data.sessionId}`,
+    requireInteraction: payload.persistent === true, data: payload.data });
+  if (payload.data.kind === 'reminder') {
+    pageReminders.add(notification);
+    notification.onclose = () => { pageReminders.delete(notification); };
+  }
   notification.onclick = () => {
-    notification.close(); window.focus();
+    if (payload.data.kind !== 'reminder') notification.close();
+    window.focus();
     window.dispatchEvent(new CustomEvent('pilotdeck:notification-navigate', { detail: payload.data }));
   };
   return true;

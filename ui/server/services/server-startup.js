@@ -1,3 +1,13 @@
+import crypto from 'node:crypto';
+import bcrypt from 'bcrypt';
+
+export async function createLocalUserIfNeeded({ isPlatform, disableLocalAuth, userDb }) {
+  if ((!isPlatform && !disableLocalAuth) || userDb.hasUsers()) return false;
+  const passwordHash = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12);
+  userDb.createUser('local', passwordHash);
+  return true;
+}
+
 export async function runServerStartupBeforeListen({
   initializeDatabaseFn,
   ensureLocalUserWhenAuthDisabledFn,

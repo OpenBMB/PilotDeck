@@ -7,6 +7,8 @@ import type { PilotDeckToolResultContent, PilotDeckToolSupplementalMessage } fro
 
 export type PilotDeckToolSuccessResult = {
   type: "success";
+  /** Set only by the runtime, outside tool-supplied metadata. */
+  approvalReview?: import("../../permission/review/ApprovalReviewer.js").ReviewRecord;
   toolCallId: string;
   toolName: string;
   content: PilotDeckToolResultContent[];

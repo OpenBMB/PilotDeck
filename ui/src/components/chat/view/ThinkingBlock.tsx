@@ -5,12 +5,13 @@ import { AnimatedDisclosure } from '../../ui/AnimatedDisclosure';
 import { Markdown } from './subcomponents/Markdown';
 import { StreamingScrollViewport } from './StreamingScrollViewport';
 
-export function ThinkingBlock({ content, isStreaming, startedAt, durationMs, inline, projectName, onFileOpen }: {
+export function ThinkingBlock({ content, isStreaming, startedAt, durationMs, inline, autoScrollToBottom = true, projectName, onFileOpen }: {
   content: string;
   isStreaming: boolean;
   startedAt?: string;
   durationMs?: number | null;
   inline?: boolean;
+  autoScrollToBottom?: boolean;
   projectName?: string;
   onFileOpen?: (path: string) => void;
 }) {
@@ -38,7 +39,7 @@ export function ThinkingBlock({ content, isStreaming, startedAt, durationMs, inl
   const elapsed = !isStreaming && typeof durationMs === 'number' && Number.isFinite(durationMs)
     ? Math.max(0, durationMs)
     : start !== undefined && end !== undefined ? Math.max(0, end - start) : undefined;
-  const seconds = elapsed === undefined ? undefined : Math.floor(elapsed / 1000);
+  const seconds = elapsed === undefined ? undefined : Math.max(1, Math.floor(elapsed / 1000));
   const contentId = useId();
   const { t } = useTranslation('chat');
   const label = seconds === undefined
@@ -63,7 +64,7 @@ export function ThinkingBlock({ content, isStreaming, startedAt, durationMs, inl
       <AnimatedDisclosure id={contentId} expanded={expanded} keepMounted>
           <StreamingScrollViewport
             label={t('thinking.liveContentLabel', { defaultValue: 'Live thinking content' })}
-            enabled={expanded && isStreaming}
+            enabled={expanded && isStreaming && autoScrollToBottom}
             className={`ml-[22px] mt-2 border-l-2 pl-3 text-[13px] leading-relaxed text-neutral-600 dark:text-neutral-300 ${inline
               ? 'border-[var(--brand)]'
               : 'border-neutral-200 dark:border-neutral-700'}`}

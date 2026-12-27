@@ -9,11 +9,14 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 const require = createRequire(import.meta.url);
 const { cleanupPersonalData } = require('../resources/uninstall-data.cjs');
+// macOS aliases /var to /private/var. Ordinary fixtures must have a canonical
+// parent so the redirected-ancestor guard cannot mask the case under test.
+const temporaryRoot = fs.realpathSync(os.tmpdir());
 const mod = { exports: {} };
 new Function('module','exports', ts.transpileModule(fs.readFileSync(new URL('../src/desktopUninstall.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText)(mod,mod.exports);
 
 test('cleanup removes only named personal data and never traverses a workspace junction', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(),'pilotdeck-uninstall-'));
+  const root = fs.mkdtempSync(path.join(temporaryRoot,'pilotdeck-uninstall-'));
   try {
     const profile = path.join(root,'用户'), pilot = path.join(profile,'.pilotdeck'), appData = path.join(profile,'AppData/Roaming'), localAppData = path.join(profile,'AppData/Local');
     fs.mkdirSync(pilot,{recursive:true});fs.mkdirSync(path.join(appData,'pilotdeck-desktop'),{recursive:true});fs.mkdirSync(path.join(localAppData,'pilotdeck-desktop-updater'),{recursive:true});
@@ -28,7 +31,7 @@ test('cleanup removes only named personal data and never traverses a workspace j
 });
 
 test('cleanup refuses broad custom homes and repositories', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(),'pilotdeck-uninstall-guard-'));
+  const root = fs.mkdtempSync(path.join(temporaryRoot,'pilotdeck-uninstall-guard-'));
   try {
     const profile = path.join(root,'profile');fs.mkdirSync(profile);fs.writeFileSync(path.join(profile,'personal.txt'),'keep');
     const result = cleanupPersonalData({profile,pilotHome:profile});assert.deepEqual(result.removed,[]);assert.ok(result.skipped.includes(profile));
@@ -38,8 +41,23 @@ test('cleanup refuses broad custom homes and repositories', () => {
   } finally { fs.rmSync(root,{recursive:true,force:true}); }
 });
 
+test('cleanup refuses a redirected ancestor of a named client directory', () => {
+  const root = fs.mkdtempSync(path.join(temporaryRoot, 'pilotdeck-uninstall-redirect-'));
+  try {
+    const profile = path.join(root, 'profile'), appData = path.join(profile, 'config');
+    const outside = path.join(root, 'outside'), client = path.join(outside, 'PilotDeck');
+    fs.mkdirSync(profile);
+    fs.mkdirSync(client, { recursive: true });
+    fs.writeFileSync(path.join(client, 'report.md'), 'preserve');
+    fs.symlinkSync(outside, appData, process.platform === 'win32' ? 'junction' : 'dir');
+    const result = cleanupPersonalData({ profile, appData });
+    assert.ok(result.skipped.includes(path.join(appData, 'PilotDeck')));
+    assert.equal(fs.readFileSync(path.join(client, 'report.md'), 'utf8'), 'preserve');
+  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
 test('cleanup preserves a General workspace even when nested inside a client data directory', () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pilotdeck-uninstall-workspace-'));
+  const root = fs.mkdtempSync(path.join(temporaryRoot, 'pilotdeck-uninstall-workspace-'));
   try {
     const profile = path.join(root, 'profile'), appData = path.join(profile, 'AppData', 'Roaming');
     const client = path.join(appData, 'PilotDeck'), workspace = path.join(client, 'custom', 'General');
@@ -50,7 +68,7 @@ test('cleanup preserves a General workspace even when nested inside a client dat
     assert.ok(result.skipped.includes(client));
     assert.equal(fs.readFileSync(path.join(workspace, 'report.md'), 'utf8'), 'user file');
   } finally {
-    assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
+    assert.equal(path.dirname(root), temporaryRoot);
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -90,4 +108,47 @@ test('canceled system authorization restarts the application without deleting da
     stop:async()=>{},restore:async()=>{restored=true;},quit:()=>{},cleanup:()=>{cleaned=true;return {skipped:[]};},notify:async()=>{},
   });
   await assert.rejects(controller.start(),/retained/);assert.equal(restored,true);assert.equal(cleaned,false);
+});
+
+function linuxUninstall(overrides = {}) {
+  const calls = [];
+  const controller = mod.exports.createDesktopUninstaller({
+    platform: 'linux', packaged: true, chinese: () => false, exists: () => true,
+    confirm: async () => ({ response: 1 }),
+    run: async file => { calls.push(file); return { code: 0, stdout: 'install ok installed' }; },
+    stop: async () => { calls.push('stop'); },
+    restore: async () => { calls.push('restore'); },
+    cleanup: () => { calls.push('cleanup'); return { skipped: [] }; },
+    notify: async () => { calls.push('notify'); },
+    quit: () => { calls.push('quit'); },
+    ...overrides,
+  });
+  return { controller, calls };
+}
+
+test('a failed runtime stop cancels removal, restores the application and permits a retry', async () => {
+  let first = true;
+  const { controller, calls } = linuxUninstall({ stop: async () => {
+    calls.push('stop');
+    if (first) { first = false; throw new Error('stop failed'); }
+  } });
+  await assert.rejects(controller.start(), /stop failed/);
+  assert.deepEqual(calls, ['/usr/bin/dpkg-query', 'stop', 'restore']);
+  await controller.start();
+  assert.deepEqual(calls.slice(3), ['/usr/bin/dpkg-query', 'stop', '/usr/bin/pkexec', 'cleanup', 'quit']);
+});
+
+test('after package removal a cleanup exception warns and exits without restoring deleted binaries', async () => {
+  const { controller, calls } = linuxUninstall({ cleanup() { throw new Error('unavailable data directory'); } });
+  assert.equal((await controller.start()).canceled, false);
+  assert.deepEqual(calls, ['/usr/bin/dpkg-query', 'stop', '/usr/bin/pkexec', 'notify', 'quit']);
+});
+
+test('after package removal even a failed warning dialog cannot leave the stopped application running', async () => {
+  const { controller, calls } = linuxUninstall({
+    cleanup: () => ({ skipped: ['/synthetic'] }),
+    notify: async () => { throw new Error('dialog failed'); },
+  });
+  await assert.rejects(controller.start(), /dialog failed/);
+  assert.deepEqual(calls, ['/usr/bin/dpkg-query', 'stop', '/usr/bin/pkexec', 'quit']);
 });

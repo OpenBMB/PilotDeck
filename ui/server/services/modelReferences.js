@@ -1,3 +1,5 @@
+import { forgetModelAffinity } from '../../shared/modelCacheAffinity.js';
+
 function isRecord(value) {
   return value && typeof value === 'object' && !Array.isArray(value);
 }
@@ -26,6 +28,7 @@ function parseModelRef(value) {
 
 function referenceKind(path) {
   if (path.startsWith('router.')) return 'router';
+  if (path.startsWith('approval.')) return 'approval';
   if (path.startsWith('memory.')) return 'memory';
   if (path.startsWith('agent.')) return 'agent';
   return 'model';
@@ -37,7 +40,6 @@ function referenceKind(path) {
 //   remove  — the slot is optional or pure metadata and can be dropped
 export const REFERENCE_ACTIONS = Object.freeze(['replace', 'inherit', 'remove', 'clear']);
 
-const REMOVED = Symbol('removed-reference');
 
 // Walk every model reference in the config exactly once. Each slot carries the
 // default repair action and small mutators bound to its container, so callers
@@ -68,6 +70,12 @@ function collectReferenceSlots(config) {
   add('agent.subagents.default', agent?.subagents?.default, 'inherit', {
     inherit: () => { agent.subagents.default = 'inherit'; },
   });
+  const approval = config?.approval;
+  add('approval.model', approval?.model, 'replace', {
+    set: (next) => { approval.model = next; },
+    // Missing reviewer means manual confirmation until the user selects a replacement.
+    clear: () => { approval.model = ''; },
+  });
   const memory = config?.memory;
   add('memory.model', memory?.model, 'inherit', {
     // Memory inherits by omitting its override; unlike subagents, the runtime
@@ -85,17 +93,6 @@ function collectReferenceSlots(config) {
         router: true,
         set: (next) => { scenarios[name] = next; },
         remove: () => { delete scenarios[name]; },
-      });
-    }
-  }
-  if (isRecord(router?.fallback)) {
-    for (const [name, values] of Object.entries(router.fallback)) {
-      if (!Array.isArray(values)) continue;
-      values.forEach((value, index) => {
-        add(`router.fallback.${name}.${index}`, value, 'remove', {
-          fallbackKey: name,
-          remove: () => { values[index] = REMOVED; },
-        });
       });
     }
   }
@@ -218,7 +215,7 @@ export function planModelRemoval(config, { providerId = '', modelId = '' } = {},
     if (action === 'replace' && !chosen && options.length === 0) {
       // Nothing left to switch to. An empty agent model is allowed (onboarding
       // state); router slots that are not active can simply be dropped.
-      if (slot.path === 'agent.model') action = 'clear';
+      if (slot.path === 'agent.model' || slot.path === 'approval.model') action = 'clear';
       else if (!slotIsActive(slot)) action = 'remove';
     }
     slot.finalAction = action;
@@ -248,23 +245,11 @@ export function planModelRemoval(config, { providerId = '', modelId = '' } = {},
     else slot.remove();
   }
 
-  // Remove only entries that reference the deleted model/provider. Dynamic
-  // routes can select another tier or subagent model and fall back to the main
-  // model, so matching agent.model does not make a configured backup redundant.
-  // The runtime deduplicates attempts against its actual selection.
-  const touchedFallbacks = new Set(slots.map(slot => slot.fallbackKey).filter(Boolean));
-  if (isRecord(router?.fallback)) {
-    for (const name of touchedFallbacks) {
-      const values = router.fallback[name];
-      if (!Array.isArray(values)) continue;
-      const kept = values.filter(value => value !== REMOVED);
-      if (kept.length) router.fallback[name] = kept;
-      else delete router.fallback[name];
-    }
-  }
-
-  if (target.modelId) delete next.model.providers[target.providerId].models[target.modelId];
-  else delete next.model.providers[target.providerId];
+  if (target.modelId) {
+    const provider = next.model.providers[target.providerId];
+    delete provider.models[target.modelId];
+    if (provider.cacheAffinity) provider.cacheAffinity = forgetModelAffinity(provider.cacheAffinity, target.modelId);
+  } else delete next.model.providers[target.providerId];
 
   return { ...plan, blocked: null, config: next };
 }
@@ -286,24 +271,26 @@ function renameRef(value, providerRenames, modelRenames) {
 }
 
 export function rewriteModelReferences(config, { providerRenames = new Map(), modelRenames = new Map() } = {}) {
+  // The provider map already uses the destination ID, but the allowlist
+  // still contains bare source model IDs (which may themselves contain '/').
+  for (const [source, target] of modelRenames) {
+    const affinity = config?.model?.providers?.[target.providerId]?.cacheAffinity;
+    const oldId = parseModelRef(source)?.modelId;
+    if (!oldId || !Array.isArray(affinity?.models) || !affinity.models.includes(oldId)) continue;
+    affinity.models = [...new Set(affinity.models.map(id => id === oldId ? target.modelId : id))];
+  }
   const agent = config?.agent;
   if (agent) {
     agent.model = renameRef(agent.model, providerRenames, modelRenames);
     if (agent.subagents) agent.subagents.default = renameRef(agent.subagents.default, providerRenames, modelRenames);
   }
+  if (config?.approval) config.approval.model = renameRef(config.approval.model, providerRenames, modelRenames);
   if (config?.memory) config.memory.model = renameRef(config.memory.model, providerRenames, modelRenames);
 
   const router = config?.router;
   if (isRecord(router?.scenarios)) {
     for (const [name, value] of Object.entries(router.scenarios)) {
       router.scenarios[name] = renameRef(value, providerRenames, modelRenames);
-    }
-  }
-  if (isRecord(router?.fallback)) {
-    for (const [name, values] of Object.entries(router.fallback)) {
-      if (Array.isArray(values)) {
-        router.fallback[name] = values.map((value) => renameRef(value, providerRenames, modelRenames));
-      }
     }
   }
   if (router?.tokenSaver) {

@@ -21,7 +21,7 @@ async function fixture(t: test.TestContext) {
     const history = new WorkspaceCheckpoints(workspace, home); histories.push(history);
     await history.beginTurn(id, `turn-${id}`, []);
     const context: PilotDeckToolRuntimeContext = { cwd: workspace, env: process.env, sessionId: id, turnId: `turn-${id}`, fileHistory: history,
-      readFileState: new Map(), writeSnapshots: new Map(), permissionMode: "bypassPermissions",
+      readFileState: new Map(), writeSnapshots: new Map(), writeSnapshotPolicy: "strict", permissionMode: "bypassPermissions",
       permissionContext: { mode: "bypassPermissions", cwd: workspace, additionalWorkingDirectories: [], canPrompt: false, bypassAvailable: true, rules: { allow: [], deny: [], ask: [] } } };
     return { history, context,
       read: (file_path = "shared.txt") => createReadFileTool().execute({ file_path }, context),

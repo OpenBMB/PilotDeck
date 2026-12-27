@@ -91,11 +91,6 @@ export function buildOpenAIRequest(
       : undefined,
     stream: request.stream,
     stream_options: request.stream ? { include_usage: true } : undefined,
-    metadata: request.metadata
-      ? Object.fromEntries(
-          Object.entries(request.metadata).map(([k, v]) => [k, String(v)]),
-        )
-      : undefined,
   };
 
   if (request.outputSchema) {

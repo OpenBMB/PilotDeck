@@ -99,6 +99,7 @@ export class AgentSession {
       maxTurns: submitOptions.maxTurns,
       runMode: submitOptions.runMode,
       permissionMode: submitOptions.permissionMode,
+      interactiveRequest: submitOptions.interactiveRequest,
       allowedReadFiles: submitOptions.allowedReadFiles,
       basePermissionMode: submitOptions.basePermissionMode,
       allowPlanModeTools: submitOptions.allowPlanModeTools,
@@ -157,6 +158,7 @@ export class AgentSession {
     turnId: string;
     itemId: string;
     message: CanonicalMessage;
+    interactiveRequest?: string;
     allowedReadFiles?: string[];
   }): AgentSteerResult {
     if (this.state.status !== "running" || !this.state.currentTurnId) {
@@ -165,6 +167,7 @@ export class AgentSession {
     return this.steerMailbox.enqueue(input.turnId, {
       itemId: input.itemId,
       message: input.message,
+      interactiveRequest: input.interactiveRequest,
       allowedReadFiles: input.allowedReadFiles,
     });
   }

@@ -2,6 +2,12 @@
 
 Stores transcripts, restores history and manages workspace checkpoints and file artifacts.
 
+Closing a transcript drains records already accepted by the writer before returning. Later writes cannot recreate a deleted transcript. Session previews ignore malformed JSONL records, merge metadata patches in order and treat explicit snapshots as replacements.
+
+History search loads titles only for files with returned matches. The scan count covers files actually visited, and truncation means that at least one match was omitted. Session filtering also applies to cross-project searches.
+
+[SessionCacheAffinity](storage/SessionCacheAffinity.ts) lazily stores per-target UUIDs in a private `<transcript>.affinity` directory. The store shares initialization within a session and publishes each file by exclusive hard link across processes. Unavailable storage falls back to in-memory routing for that open session. Session deletion removes the directory. Forks start with separate storage.
+
 Entry points: [index.ts](index.ts), [WorkspaceCheckpoints.ts](checkpoints/WorkspaceCheckpoints.ts), [ProjectSessionStorage.ts](storage/ProjectSessionStorage.ts).
 
 Checkpoint restoration must preview conflicts and preserve later edits. Internal checkpoints do not create user Git commits.

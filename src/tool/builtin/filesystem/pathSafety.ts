@@ -136,8 +136,8 @@ export function isPathWithinRoot(candidate: string, root: string): boolean {
 /**
  * Resolves the path a write to `absolutePath` would land on after the OS
  * follows symlinks. Handles targets that do not exist yet (including dangling
- * symlinks). Resolve each component before processing subsequent `..`
- * components, matching the OS's traversal of symlink targets.
+ * symlinks). Windows normalizes dot segments in link targets first.
+ * POSIX follows each symlink before traversing a subsequent `..`.
  * Returns undefined when the symlink hop limit is exceeded.
  */
 export function resolveRealWritePath(absolutePath: string): string | undefined {
@@ -214,7 +214,8 @@ function safeRealpath(value: string): string | undefined {
 
 function safeReadlink(value: string): string | undefined {
   try {
-    return readlinkSync(value);
+    const target = readlinkSync(value);
+    return process.platform === "win32" ? path.win32.normalize(target) : target;
   } catch {
     return undefined;
   }

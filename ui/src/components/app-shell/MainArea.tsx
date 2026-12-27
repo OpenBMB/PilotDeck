@@ -1,4 +1,6 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
+import RemoteWorkspaceControls from './RemoteWorkspaceControls';
+import WorkspaceProjectLabel from './WorkspaceProjectLabel';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   BarChart3,
@@ -37,46 +39,6 @@ import { isGeneralProject } from './appShellSelection';
 const CronPanel = lazy(() => import('../cron/view/CronPanel'));
 const SkillsPanel = lazy(() => import('../skills/view/SkillsPanel'));
 
-function DedicatedWorkspacePage({
-  title,
-  isSidebarCollapsed,
-  onOpenSidebar,
-  children,
-}: {
-  title: string;
-  isSidebarCollapsed?: boolean;
-  onOpenSidebar?: () => void;
-  children: ReactNode;
-}) {
-  const { t } = useTranslation();
-
-  return (
-    <div className="pd-workspace-content flex h-full min-w-0 flex-col bg-white text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
-      <header className="workspace-header relative z-[80] shrink-0 overflow-visible">
-        {isSidebarCollapsed ? (
-          <button
-            type="button"
-            onClick={onOpenSidebar}
-            aria-label={t('sidebar:tooltips.showSidebar', { defaultValue: 'Show sidebar' }) as string}
-            title={t('sidebar:tooltips.showSidebar', { defaultValue: 'Show sidebar' }) as string}
-            className="mr-4 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800 dark:hover:text-neutral-100"
-          >
-            <PanelLeftOpen className="h-4 w-4" strokeWidth={1.75} />
-          </button>
-        ) : null}
-        <div className="workspace-title flex-1">
-          <h1 className="min-w-0 truncate text-[15px] font-semibold leading-5 text-neutral-950 dark:text-neutral-50">
-            {title}
-          </h1>
-        </div>
-      </header>
-      <div className="relative z-0 min-h-0 flex-1 overflow-hidden">
-        {children}
-      </div>
-    </div>
-  );
-}
-
 function PageFallback() {
   return (
     <div className="flex h-full w-full items-center justify-center">
@@ -88,23 +50,15 @@ function PageFallback() {
 function ScheduledTasksArea({
   isSidebarCollapsed,
   onOpenSidebar,
+  projects,
+  active,
 }: {
   isSidebarCollapsed?: boolean;
   onOpenSidebar?: () => void;
+  projects: Project[];
+  active: boolean;
 }) {
-  const { t } = useTranslation();
-
-  return (
-    <DedicatedWorkspacePage
-      title={t('sidebar:quickActions.scheduledTasks', { defaultValue: 'Scheduled Tasks' })}
-      isSidebarCollapsed={isSidebarCollapsed}
-      onOpenSidebar={onOpenSidebar}
-    >
-      <Suspense fallback={<PageFallback />}>
-        <CronPanel />
-      </Suspense>
-    </DedicatedWorkspacePage>
-  );
+  return <Suspense fallback={<PageFallback />}><CronPanel isSidebarCollapsed={isSidebarCollapsed} onOpenSidebar={onOpenSidebar} projects={projects} active={active} /></Suspense>;
 }
 
 function SkillsArea({
@@ -149,9 +103,6 @@ const DASHBOARD_TABS: Tab[] = [
   { id: 'memory',    labelKey: 'tabs.memory',    icon: Database },
   { id: 'always-on', labelKey: 'tabs.alwaysOn',  icon: Radio },
 ];
-
-const ACTIVE_TOOL_BUTTON_CLASS =
-  'bg-[var(--pd-accent-soft,#dbeafe)] text-[var(--pd-accent-strong,#1d4ed8)] hover:bg-[var(--pd-accent-hover,#bfdbfe)] dark:bg-[var(--pd-accent-selected,#172554)] dark:text-[var(--pd-accent-strong,#bfdbfe)] dark:hover:bg-[var(--pd-accent-hover,#1e3a8a)]';
 
 const ALWAYS_ON_EVENT_BADGE_POLL_INTERVAL_MS = 15_000;
 const ALWAYS_ON_LAST_VIEWED_MARKER_KEY = 'pilotdeck:always-on-last-viewed-marker';
@@ -412,20 +363,11 @@ function MainAreaContent(props: MainAreaProps) {
               {headerTitle}
             </h1>
           )}
-          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] leading-4 text-[var(--pd-muted,#687080)]">
-            <svg aria-hidden="true" className="icon" fill="none" height="13" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.8" viewBox="0 0 24 24" width="13">
-              <path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z" />
-              <path d="M8 10v4" />
-              <path d="M12 10v2" />
-              <path d="M16 10v6" />
-            </svg>
-            <span className="min-w-0 max-w-[24rem] truncate" title={projectName}>
-              {projectName}
-            </span>
-          </span>
+          <WorkspaceProjectLabel label={projectName} host={selectedProject?.executionHost} title={selectedProject?.remoteLabel || selectedProject?.workspaceCwd || selectedProject?.fullPath} />
         </div>
 
         <div className="workspace-actions ml-4 h-9 shrink-0" aria-label={t('common:uiText.tools')}>
+          {selectedProject?.location?.kind === 'ssh' && <RemoteWorkspaceControls key={selectedProject.name} project={selectedProject} />}
           {projectFilesEnabled ? (
             <button
               type="button"
@@ -534,31 +476,17 @@ function MainAreaContent(props: MainAreaProps) {
 }
 
 export default function MainArea(props: MainAreaProps) {
-  if (props.activeTab === 'cron') {
-    return (
-      <ScheduledTasksArea
-        isSidebarCollapsed={props.isSidebarCollapsed}
-        onOpenSidebar={props.onOpenSidebar}
-      />
-    );
-  }
-
-  if (props.activeTab === 'skills') {
-    return (
-      <SkillsArea
-        onSkillsProjectChange={props.onSkillsProjectChange}
-        onUseSkill={props.onUseSkill}
-        isSidebarCollapsed={props.isSidebarCollapsed}
-        onOpenSidebar={props.onOpenSidebar}
-        selectedProject={props.selectedProject}
-        projects={props.projects}
-      />
-    );
-  }
-
-  return (
-    <ChatHistorySearchControllerProvider>
-      <MainAreaContent {...props} />
-    </ChatHistorySearchControllerProvider>
-  );
+  const cronActive = props.activeTab === 'cron';
+  const [cronVisited, setCronVisited] = useState(cronActive);
+  useEffect(() => { if (cronActive) setCronVisited(true); }, [cronActive]);
+  return <>
+    {(cronVisited || cronActive) && <div hidden={!cronActive} className={cronActive ? 'h-full min-h-0 flex-1' : 'hidden'}>
+      <ScheduledTasksArea isSidebarCollapsed={props.isSidebarCollapsed} onOpenSidebar={props.onOpenSidebar} projects={props.projects} active={cronActive} />
+    </div>}
+    {!cronActive && (props.activeTab === 'skills' ? <SkillsArea
+      onSkillsProjectChange={props.onSkillsProjectChange} onUseSkill={props.onUseSkill}
+      isSidebarCollapsed={props.isSidebarCollapsed} onOpenSidebar={props.onOpenSidebar}
+      selectedProject={props.selectedProject} projects={props.projects} />
+      : <ChatHistorySearchControllerProvider><MainAreaContent {...props} /></ChatHistorySearchControllerProvider>)}
+  </>;
 }

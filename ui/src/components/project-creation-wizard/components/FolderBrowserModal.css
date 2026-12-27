@@ -105,6 +105,22 @@
 .folder-picker-actions button { padding: 8px 16px; background: var(--fp-field); border: 1px solid var(--fp-line); }
 .folder-picker-actions button.folder-picker-confirm { background: var(--pd-accent, #6558df); color: #fff; border-color: var(--pd-accent, #6558df); }
 .folder-picker-actions button.folder-picker-confirm:hover:not(:disabled) { background: var(--pd-button-hover, #7568e9); }
+.folder-picker-remote { width: min(1100px, 100%); }
+.folder-picker-header h2 small { display: inline-block; margin-left: 12px; color: var(--fp-muted); font-size: 12px; font-weight: 400; }
+.folder-picker-preview { display: flex; flex-direction: column; flex: 0 0 280px; min-width: 0; border-left: 1px solid var(--fp-line); padding: 16px; overflow: auto; background: var(--fp-field); }
+.folder-picker-preview header { display: flex; gap: 8px; align-items: center; font-weight: 500; }
+.folder-picker-preview header span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.folder-picker-preview > small { color: var(--fp-muted); margin: 8px 0; font-size: 11px; }
+.folder-picker-preview pre { flex: 1; min-height: 0; overflow: auto; font: 12px/1.7 ui-monospace, SFMono-Regular, Menlo, monospace; margin-top: 12px; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; }
+.folder-picker-preview img { object-fit: contain; max-width: 100%; min-height: 0; margin: auto 0; }
+.folder-picker-preview-placeholder { flex: 1; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 14px; color: var(--fp-muted); text-align: center; font-size: 12px; line-height: 1.7; }
+.folder-picker-preview-placeholder > svg { opacity: .45; }
+@media (max-width: 850px) {
+  .folder-picker-remote .folder-picker-shortcuts { width: 120px; }
+  .folder-picker-remote .folder-picker-column:not(.is-current) { display: none; }
+  .folder-picker-remote .folder-picker-column.is-current { flex: 1; }
+  .folder-picker-preview { flex-basis: 240px; }
+}
 @media (max-width: 640px) {
   .folder-picker-overlay { padding: 12px; }
   .folder-picker { height: min(640px, 90dvh); }
@@ -117,4 +133,6 @@
   .folder-picker-column.is-current { flex: 1; }
   .folder-picker-header { padding: 12px; }
   .folder-picker-entries button { padding: 9px 5px; gap: 5px; }
+  .folder-picker-remote .folder-picker-shortcuts { display: none; }
+  .folder-picker-preview { flex-basis: 43%; padding: 10px; }
 }

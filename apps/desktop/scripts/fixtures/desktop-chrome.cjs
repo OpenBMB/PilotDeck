@@ -5,9 +5,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const { isRendererEditingShortcut, windowChromeOptions, windowPalette, WINDOWS_CAPTION_HEIGHT } = require('../../dist/windowChrome');
 const { buildApplicationMenu } = require('../../dist/applicationMenu');
+const { saveAppearancePatch } = require('../../dist/appearanceStorage');
+const { normalizeLayout } = require('../../dist/layoutPreferences');
 const { WindowsCaptionMenu } = require('../../dist/windowsCaptionMenu');
 const { normalizeMenuState, emptyMenuState, commandEnabled } = require('../../dist/desktopCommands');
 const { desktopAboutInfo, presentDesktopAbout } = require('../../dist/desktopAbout');
+const { createDesktopCompanion } = require('../../dist/desktopCompanion');
 const profile = process.env.PILOTDECK_CHROME_PROFILE || fs.mkdtempSync(path.join(os.tmpdir(), 'pilotdeck-chrome-'));
 app.setPath('userData', profile);
 app.setName('PilotDeck Chrome Test');
@@ -15,6 +18,7 @@ let window;
 let loaded = false;
 let state = { ...emptyMenuState };
 let appearance = { language: 'en', themeMode: 'dark' };
+let layout = {};
 let checks = 0;
 let menuRequests = [];
 const openedDirectories = [];
@@ -51,7 +55,14 @@ function publish() {
 }
 ipcMain.on('pilotdeck:get-appearance', e => { e.returnValue = appearance; });
 ipcMain.on('pilotdeck:get-window-state', e => { e.returnValue = { fullscreen: window.isFullScreen(), dark: nativeTheme.shouldUseDarkColors, palette: windowPalette(nativeTheme.shouldUseDarkColors, process.platform, appearance.lightAppearance) }; });
-ipcMain.handle('pilotdeck:set-appearance', (_e, value) => { appearance = value; nativeTheme.themeSource = value.themeMode; publish(); refresh(); });
+ipcMain.handle('pilotdeck:get-layout', () => layout);
+ipcMain.handle('pilotdeck:set-layout', (_e, patch) => { Object.assign(layout, normalizeLayout(patch)); });
+ipcMain.handle('pilotdeck:set-appearance', (_e, value) => {
+  appearance = saveAppearancePatch(profile, appearance, value, app.getLocale());
+  nativeTheme.themeSource = appearance.themeMode;
+  publish();
+  refresh();
+});
 ipcMain.handle('pilotdeck:menu-state', (_e, value) => {
   const next = normalizeMenuState(value);
   // Match production: unchanged renderer state must not rebuild native menus.
@@ -60,6 +71,7 @@ ipcMain.handle('pilotdeck:menu-state', (_e, value) => {
   refresh();
 });
 ipcMain.handle('pilotdeck:get-runtime-info', () => null);
+ipcMain.handle('pilotdeck:notification-scope', () => null);
 ipcMain.handle('pilotdeck:notification-status', () => ({ supported: false, permission: 'unknown',
   preferences: { enabled: false, sound: false, badge: false, preview: false } }));
 // Record native folder requests without launching the user's file manager.
@@ -83,6 +95,7 @@ ipcMain.handle('pilotdeck:show-menu', (_e, request) => {
 ipcMain.handle('pilotdeck:chrome-close-menu', () => captionMenu?.close());
 nativeTheme.on('updated', publish);
 global.chromeTest = { loaded: () => loaded, state: () => state, checks: () => checks, menuRequests: () => menuRequests,
+  hideMain: () => window.hide(), mainVisible: () => window.isVisible(),
   refreshMenu: refresh, openedDirectories: () => openedDirectories,
   about: () => ({ dialogs: aboutDialogs, copiedVersion, openedWebsite }) };
 app.whenReady().then(async () => {
@@ -98,6 +111,15 @@ app.whenReady().then(async () => {
   window.webContents.on('before-input-event', (_event, input) => {
     window.webContents.setIgnoreMenuShortcuts(isRendererEditingShortcut(process.platform, input));
   });
+  const companion = createDesktopCompanion({
+    main: () => window, appearance: () => appearance, refreshTray() {},
+    authorize(event) { if (event.sender !== window.webContents) throw new Error('Unexpected sender'); },
+    async navigate(sessionId, scope) {
+      window.show();
+      window.webContents.send('pilotdeck:notification-navigate', { sessionId, scope });
+    },
+  });
+  window.on('closed', () => companion.dispose());
   refresh();
   await window.loadURL('about:blank');
   loaded = true;

@@ -1,3 +1,5 @@
+import { projectComputerUse } from "../../mcp/runtime/computerUseDirectory.js";
+import { projectCompletedWrites } from "../../context/projection/projectCompletedWrites.js";
 import {
   cloneMessages,
   materializeMediaReferences,
@@ -17,10 +19,11 @@ import { ASK_MODE_DESCRIPTION_SUFFIX, isAskModeAllowedTool } from "../../tool/as
 import { buildAskModeAgentToolSchema } from "../../tool/builtin/agent.js";
 import type { AgentModelOverride } from "../protocol/input.js";
 import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
+import { writeRecoveryTranscript } from "../../session/transcript/RecoveryTranscript.js";
 
 export type ModelRequestConfig = Pick<AgentRuntimeConfig,
-  "provider" | "model" | "cwd" | "permissionMode" | "permissionContext" | "runMode" | "maxContextMessages" |
-  "systemPrompt" | "pythonRuntime" | "toolChoice" | "maxOutputTokens" | "thinking" | "metadata">;
+  "provider" | "model" | "cwd" | "transcriptPath" | "permissionMode" | "permissionContext" | "runMode" | "maxContextMessages" |
+  "systemPrompt" | "pythonLease" | "pythonRuntime" | "toolChoice" | "maxOutputTokens" | "thinking" | "metadata">;
 
 export type ModelRequestPreparationInput = {
   sessionId: string;
@@ -39,6 +42,8 @@ export type ModelRequestPreparationDependencies = {
   getModelProtocol?: (provider: string) => ModelProtocol | undefined;
   getModelSupportsPromptCache?: (provider: string, model: string) => boolean | undefined;
   getPromptAddendum?: () => string | undefined;
+  /** Request-only Todo guidance; never part of the stable system prompt. */
+  getTodoReminder?: () => string | undefined;
   getPlanDirectoryPath?: () => string | undefined;
   /** Omitted by silent budget previews; the caller owns lifecycle delivery. */
   onInstructionsLoaded?: (hasSystemPrompt: boolean) => void;
@@ -51,10 +56,12 @@ export async function prepareModelRequest(
   input: ModelRequestPreparationInput,
 ): Promise<CanonicalModelRequest> {
   input.abortSignal?.throwIfAborted();
+  const todoReminder = dependencies.getTodoReminder?.();
   const contextRuntime = dependencies.context ?? new NullContextRuntime();
   const contextInput = createContextInput(config, dependencies, input);
+  await prepareRecoveryTranscript(contextInput);
   const prepared = await contextRuntime.prepareForModel(contextInput);
-  return finishRequest(config, dependencies, input, contextInput, prepared);
+  return finishRequest(config, dependencies, input, contextInput, prepared, { todoReminder });
 }
 
 export type PreparedModelRequest = {
@@ -69,9 +76,11 @@ export async function prepareModelRequestAttempt(
   input: ModelRequestPreparationInput,
 ): Promise<{ project(target?: Pick<ContextModelTarget, "provider" | "model">): Promise<PreparedModelRequest> }> {
   input.abortSignal?.throwIfAborted();
+  const todoReminder = dependencies.getTodoReminder?.();
   // The staged API defers mutation itself; it projects the eventual committed
   // prompt, including a new compaction date, rather than a legacy preview.
   const contextInput = createContextInput(config, dependencies, { ...input, previewOnly: undefined });
+  await prepareRecoveryTranscript(contextInput);
   const begin = dependencies.context?.prepareForModelAttempt;
   if (!begin) throw new Error("The context runtime does not support staged preparation.");
   const preparation = await begin.call(dependencies.context, contextInput);
@@ -91,7 +100,7 @@ export async function prepareModelRequestAttempt(
             materialized = materializeMediaReferences(prepared.messages, { signal: input.abortSignal });
             media.set(prepared.messages, materialized);
           }
-          const request = await finishRequest(config, { ...dependencies, onInstructionsLoaded: undefined }, input, modelTarget, prepared, materialized);
+          const request = await finishRequest(config, { ...dependencies, onInstructionsLoaded: undefined }, input, modelTarget, prepared, { media: materialized, todoReminder });
           let committed = false;
           let committedFingerprint: string | undefined;
           let generation: number | undefined;
@@ -118,6 +127,13 @@ export async function prepareModelRequestAttempt(
   };
 }
 
+async function prepareRecoveryTranscript(input: ContextPrepareInput): Promise<void> {
+  if (input.transcriptPath && input.messages.some(message => message.role === "user"
+    && message.content.some(block => block.type === "text" && block.text.startsWith("<compact-boundary")))) {
+    input.transcriptPath = await writeRecoveryTranscript(input.transcriptPath);
+  }
+}
+
 function createContextInput(config: ModelRequestConfig, dependencies: ModelRequestPreparationDependencies,
   input: ModelRequestPreparationInput): ContextPrepareInput {
   const canPrompt = input.canPrompt ?? config.permissionContext.canPrompt;
@@ -129,7 +145,9 @@ function createContextInput(config: ModelRequestConfig, dependencies: ModelReque
     );
   }
   const requestMessages = normalizeMessagesForModelRequest(input.messages);
-  const tools = config.runMode === "ask" ? filterAskModeTools(toolDefinitions) : toolDefinitions.map(toolToCanonicalSchema);
+  const ask = config.runMode === "ask";
+  if (ask) toolDefinitions = toolDefinitions.filter(isAskModeAllowedTool);
+  const tools = projectComputerUse(toolDefinitions, requestMessages, ask ? askModeSchema : toolToCanonicalSchema);
   const requestProvider = input.modelOverride?.provider ?? config.provider;
   const requestModel = input.modelOverride?.model ?? config.model;
   return {
@@ -137,6 +155,7 @@ function createContextInput(config: ModelRequestConfig, dependencies: ModelReque
     sessionId: input.sessionId,
     turnId: input.turnId,
     cwd: config.cwd,
+    transcriptPath: config.transcriptPath,
     provider: requestProvider,
     model: requestModel,
     protocol: dependencies.getModelProtocol?.(requestProvider),
@@ -149,19 +168,19 @@ function createContextInput(config: ModelRequestConfig, dependencies: ModelReque
     maxMessages: config.maxContextMessages,
     customSystemPrompt: config.systemPrompt,
     appendSystemPrompt: dependencies.getPromptAddendum?.(),
-    pythonRuntime: config.pythonRuntime,
+    pythonRuntime: config.pythonLease?.current().status ?? config.pythonRuntime,
     abortSignal: input.abortSignal,
   };
 }
 
 async function finishRequest(config: ModelRequestConfig, dependencies: ModelRequestPreparationDependencies,
   input: ModelRequestPreparationInput, target: Pick<ContextModelTarget, "provider" | "model">,
-  prepared: ModelContext, media?: ReturnType<typeof materializeMediaReferences>): Promise<CanonicalModelRequest> {
+  prepared: ModelContext, options: { media?: ReturnType<typeof materializeMediaReferences>; todoReminder?: string } = {}): Promise<CanonicalModelRequest> {
   input.abortSignal?.throwIfAborted();
   const systemPrompt = prepared.systemPrompt ?? config.systemPrompt;
   dependencies.onInstructionsLoaded?.(!!systemPrompt);
 
-  const materialized = await (media ?? materializeMediaReferences(prepared.messages, { signal: input.abortSignal }));
+  const materialized = await (options.media ?? materializeMediaReferences(prepared.messages, { signal: input.abortSignal }));
   input.abortSignal?.throwIfAborted();
   for (const diagnostic of materialized.diagnostics) {
     // eslint-disable-next-line no-console
@@ -170,9 +189,13 @@ async function finishRequest(config: ModelRequestConfig, dependencies: ModelRequ
     );
   }
 
-  const finalMessages = config.permissionMode === "plan"
-    ? appendPlanModeReminder(materialized.messages, dependencies.getPlanDirectoryPath?.())
+  const reminderMessages: CanonicalMessage[] = options.todoReminder?.trim()
+    ? [...materialized.messages, { role: "user", content: [{ type: "text", text: options.todoReminder }],
+      metadata: { synthetic: true, purpose: "todo_reminder" } }]
     : materialized.messages;
+  const finalMessages = config.permissionMode === "plan"
+    ? appendPlanModeReminder(reminderMessages, dependencies.getPlanDirectoryPath?.())
+    : reminderMessages;
   const finalCachePlan = prepared.cachePlan
     ? buildCachePlan({
         provider: target.provider,
@@ -216,18 +239,14 @@ function planModeReminderMessage(planDirectory?: string): string {
   ].join("\n");
 }
 
-function filterAskModeTools(tools: PilotDeckToolDefinition[]): CanonicalToolSchema[] {
-  const agentOverride = buildAskModeAgentToolSchema();
-  return tools
-    .filter(isAskModeAllowedTool)
-    .map((tool) => {
-      if (tool.name === "agent") {
-        return { ...toolToCanonicalSchema(tool), description: agentOverride.description, inputSchema: agentOverride.inputSchema };
-      }
-      const suffix = ASK_MODE_DESCRIPTION_SUFFIX[tool.name];
-      const schema = toolToCanonicalSchema(tool);
-      return suffix ? { ...schema, description: schema.description + suffix } : schema;
-    });
+function askModeSchema(tool: PilotDeckToolDefinition): CanonicalToolSchema {
+  const schema = toolToCanonicalSchema(tool);
+  if (tool.name === "agent") {
+    const agentOverride = buildAskModeAgentToolSchema();
+    return { ...schema, description: agentOverride.description, inputSchema: agentOverride.inputSchema };
+  }
+  const suffix = ASK_MODE_DESCRIPTION_SUFFIX[tool.name];
+  return suffix ? { ...schema, description: schema.description + suffix } : schema;
 }
 
 function toolToCanonicalSchema(tool: PilotDeckToolDefinition): CanonicalToolSchema {
@@ -274,7 +293,7 @@ function normalizeMessagesForModelRequest(messages: CanonicalMessage[]): Canonic
     }
     out.push(message);
   }
-  return out;
+  return projectCompletedWrites(out);
 }
 
 function canMergeAssistantMessages(first: CanonicalMessage, second: CanonicalMessage): boolean {

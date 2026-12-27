@@ -26,7 +26,7 @@ export function observeEventForZeroUsage(
   } else if (event.type === "tool_call_end") {
     state.observedAnyText = true;
   } else if (event.type === "message_end") {
-    state.observedFinish = true;
+    state.observedFinish = event.finishReason !== "content_filter" && event.finishReason !== "error";
   } else if (event.type === "usage") {
     state.observedUsage = event.usage;
   } else if (event.type === "error") {

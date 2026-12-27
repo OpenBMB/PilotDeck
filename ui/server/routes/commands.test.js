@@ -17,6 +17,20 @@ afterEach(() => {
 });
 
 describe('commands routes', () => {
+  it('forwards only an explicit preconnect flag to the Gateway', async () => {
+    const commandsList = vi.fn(async () => ({ builtIn: [], custom: [] }));
+    const { request } = await createCommandsApp(() => ({
+      describeServer: async () => ({ capabilities: ['commands_list'] }), commandsList,
+    }));
+    for (const flag of [true, 'true', false]) {
+      const response = await request('/api/commands/list', {
+        method: 'POST', body: JSON.stringify({ projectKey: 'fixture', preconnect: flag }),
+      });
+      expect(response.status).toBe(200);
+      expect(commandsList.mock.lastCall[0].preconnect).toBe(flag === true ? true : undefined);
+    }
+  });
+
   it('executes user commands discovered under custom PILOT_HOME', async () => {
     const pilotHome = mkdtempSync(join(tmpdir(), 'pilotdeck-commands-route-'));
     tempDirs.push(pilotHome);
@@ -47,9 +61,9 @@ describe('commands routes', () => {
   });
 });
 
-async function createCommandsApp() {
+async function createCommandsApp(gateway) {
   vi.doMock('../pilotdeck-bridge.js', () => ({
-    getPilotDeckGateway: vi.fn(() => { throw new Error('A local Markdown command must not connect to Gateway'); }),
+    getPilotDeckGateway: vi.fn(gateway ?? (() => { throw new Error('A local Markdown command must not connect to Gateway'); })),
   }));
   vi.doMock('../../shared/modelConstants.js', () => ({
     CODEX_MODELS: [],

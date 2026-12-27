@@ -1,6 +1,6 @@
 // Retain the old wrapper name so a run started before the workflow migration
 // can still receive its one allowed retry after this change reaches main.
-const isBuild = job => /^(?:build|Linux|macOS|Windows)(?: \/ |$)/.test(job.name);
+const isBuild = job => /^(?:build|Desktop assets|Linux|macOS|Windows)(?: \/ |$)/.test(job.name);
 const isFailure = job => ['failure', 'timed_out'].includes(job.conclusion);
 
 function eligibleRun(run, repository) {

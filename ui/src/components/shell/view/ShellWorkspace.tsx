@@ -17,7 +17,7 @@ export default function ShellWorkspace({ selectedProject, selectedSession, isAct
     );
   }
 
-  const cwd = selectedProject.fullPath || selectedProject.path || selectedProject.name;
+  const cwd = selectedProject.remoteLabel || selectedProject.fullPath || selectedProject.path || selectedProject.name;
 
   return (
     <div className="flex h-full w-full flex-col" style={{ background: '#0a0a0a', color: '#e5e5e5' }}>
@@ -26,7 +26,7 @@ export default function ShellWorkspace({ selectedProject, selectedSession, isAct
         style={{ borderColor: '#27272a', color: '#a1a1aa' }}
       >
         <Terminal className="h-3.5 w-3.5" strokeWidth={1.75} />
-        <span className="font-mono">zsh · {cwd}</span>
+        <span className="font-mono">{selectedProject.location?.kind === "ssh" ? "SSH" : "Shell"} · {cwd}</span>
       </div>
       <div className="min-h-0 w-full flex-1">
         <Shell

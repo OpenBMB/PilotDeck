@@ -80,3 +80,26 @@ export function createFilePicker(options: {
     } finally { pending = false; }
   };
 }
+
+/** Project directories stay on the desktop. Only their paths cross the bridge. */
+export function createWorkspaceFolderPicker(options: {
+  home: string;
+  showDialog: (owner: BrowserWindow, options: OpenDialogOptions) => Promise<OpenDialogReturnValue>;
+}) {
+  let pending = false;
+  return async (owner: BrowserWindow, initialPath?: unknown): Promise<string | null> => {
+    if (pending) return null;
+    pending = true;
+    try {
+      const input = typeof initialPath === 'string' && !initialPath.includes('\0') ? initialPath : '';
+      const defaultPath = input === '~' || input.startsWith('~/')
+        ? path.join(options.home, input.slice(2))
+        : path.isAbsolute(input) ? input : undefined;
+      const result = await options.showDialog(owner, {
+        defaultPath,
+        properties: ['openDirectory', 'createDirectory'],
+      });
+      return result.canceled || owner.isDestroyed() ? null : result.filePaths[0] ?? null;
+    } finally { pending = false; }
+  };
+}

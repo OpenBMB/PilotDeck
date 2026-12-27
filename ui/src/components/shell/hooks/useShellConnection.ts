@@ -28,11 +28,12 @@ type UseShellConnectionOptions = {
 };
 
 type UseShellConnectionResult = {
+  remoteState?: string;
   isConnected: boolean;
   isConnecting: boolean;
   closeSocket: () => void;
   connectToShell: () => void;
-  disconnectFromShell: () => void;
+  disconnectFromShell: (pauseAutoConnect?: boolean) => void;
 };
 
 export function useShellConnection({
@@ -54,6 +55,10 @@ export function useShellConnection({
   const [isConnected, setIsConnected] = useState(false);
   const [isConnecting, setIsConnecting] = useState(false);
   const connectingRef = useRef(false);
+  const [remoteState, setRemoteState] = useState<string>();
+  const retryAttempts = useRef(0);
+  const manuallyDisconnected = useRef(false);
+  const remoteTerminal = useRef<{ remoteTerminalId?: string; stdoutOffset?: number; stderrOffset?: number }>({});
 
   const handleProcessCompletion = useCallback(
     (output: string) => {
@@ -89,7 +94,14 @@ export function useShellConnection({
         return;
       }
 
+      if (message.type === 'remote_status') {
+        setRemoteState(String(message.state));
+        return;
+      }
+      if (message.type === 'remote_terminal') { remoteTerminal.current.remoteTerminalId = String(message.processId); return; }
       if (message.type === 'output') {
+        if ('stdoutOffset' in message) remoteTerminal.current.stdoutOffset = Number(message.stdoutOffset);
+        if ('stderrOffset' in message) remoteTerminal.current.stderrOffset = Number(message.stderrOffset);
         const output = typeof message.data === 'string' ? message.data : '';
         handleProcessCompletion(output);
         terminalRef.current?.write(output);
@@ -127,12 +139,16 @@ export function useShellConnection({
         wsRef.current = socket;
 
         socket.onopen = () => {
+          if (wsRef.current !== socket) return;
+          retryAttempts.current = 0;
+          setRemoteState(selectedProjectRef.current?.location?.kind === 'ssh' ? 'connecting' : undefined);
           setIsConnected(true);
           setIsConnecting(false);
           connectingRef.current = false;
           setAuthUrl('');
 
           window.setTimeout(() => {
+            if (wsRef.current !== socket) return;
             const currentTerminal = terminalRef.current;
             const currentFitAddon = fitAddonRef.current;
             const currentProject = selectedProjectRef.current;
@@ -144,6 +160,7 @@ export function useShellConnection({
 
             sendSocketMessage(socket, {
               type: 'init',
+              ...remoteTerminal.current,
               projectPath: currentProject.fullPath || currentProject.path || '',
               sessionId: isPlainShellRef.current ? null : selectedSessionRef.current?.id || null,
               hasSession: isPlainShellRef.current ? false : Boolean(selectedSessionRef.current),
@@ -157,23 +174,28 @@ export function useShellConnection({
         };
 
         socket.onmessage = (event) => {
+          if (wsRef.current !== socket) return;
           const rawPayload = typeof event.data === 'string' ? event.data : String(event.data ?? '');
           handleSocketMessage(rawPayload);
         };
 
         socket.onclose = () => {
+          if (wsRef.current !== socket) return;
+          retryAttempts.current++;
+          setRemoteState(selectedProjectRef.current?.location?.kind === 'ssh'
+            ? (manuallyDisconnected.current ? 'disconnected' : 'reconnecting')
+            : undefined);
           setIsConnected(false);
           setIsConnecting(false);
           connectingRef.current = false;
-          clearTerminalScreen();
+          if (!remoteTerminal.current.remoteTerminalId) clearTerminalScreen();
         };
 
         socket.onerror = () => {
-          setIsConnected(false);
-          setIsConnecting(false);
-          connectingRef.current = false;
+          if (wsRef.current === socket) socket.close();
         };
       } catch {
+        retryAttempts.current++;
         setIsConnected(false);
         setIsConnecting(false);
         connectingRef.current = false;
@@ -196,6 +218,7 @@ export function useShellConnection({
   );
 
   const connectToShell = useCallback(() => {
+    manuallyDisconnected.current = false;
     if (!isInitialized || isConnected || isConnecting || connectingRef.current) {
       return;
     }
@@ -205,7 +228,11 @@ export function useShellConnection({
     connectWebSocket(true);
   }, [connectWebSocket, isConnected, isConnecting, isInitialized]);
 
-  const disconnectFromShell = useCallback(() => {
+  const disconnectFromShell = useCallback((pauseAutoConnect = false) => {
+    manuallyDisconnected.current = pauseAutoConnect;
+    retryAttempts.current = 0;
+    remoteTerminal.current = {};
+    setRemoteState(undefined);
     closeSocket();
     clearTerminalScreen();
     setIsConnected(false);
@@ -215,14 +242,16 @@ export function useShellConnection({
   }, [clearTerminalScreen, closeSocket, setAuthUrl]);
 
   useEffect(() => {
-    if (!autoConnect || !isInitialized || isConnecting || isConnected) {
+    if (manuallyDisconnected.current || !autoConnect || !isInitialized || isConnecting || isConnected) {
       return;
     }
 
-    connectToShell();
+    const timer = setTimeout(connectToShell, retryAttempts.current ? Math.min(15000, 1000 * 2 ** Math.min(retryAttempts.current - 1, 4)) : 0);
+    return () => clearTimeout(timer);
   }, [autoConnect, connectToShell, isConnected, isConnecting, isInitialized]);
 
   return {
+    remoteState,
     isConnected,
     isConnecting,
     closeSocket,

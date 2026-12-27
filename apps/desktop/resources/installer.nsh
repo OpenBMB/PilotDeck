@@ -127,7 +127,18 @@ Function PilotDeckAbort
 FunctionEnd
 !endif
 
+; SHCNE_UPDATEITEM + SHCNF_PATHW. Notify Explorer about existing PilotDeck
+; items only, including shortcuts kept across upgrades.
+!macro PilotDeckRefreshIcon file
+  ${If} ${FileExists} "${file}"
+    System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x0005, w "${file}", p 0)'
+  ${EndIf}
+!macroend
+
 !macro customInstall
+  !insertmacro PilotDeckRefreshIcon "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+  !insertmacro PilotDeckRefreshIcon "$newStartMenuLink"
+  !insertmacro PilotDeckRefreshIcon "$DESKTOP\${PRODUCT_NAME}.lnk"
   StrCpy $PilotDeckPhase "done"
   SendMessage $PilotDeckProgress 0x0402 1000 0
   SetDetailsPrint both

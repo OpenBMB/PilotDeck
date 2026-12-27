@@ -1,5 +1,7 @@
 import { test, expect } from '@playwright/test';
 
+test.use({ viewport: { width: 1200, height: 800 } });
+
 test.beforeEach(async ({ page }) => {
   await page.route('**/api/**', route => route.fulfill({
     contentType: 'application/json', body: JSON.stringify({ content: '// File content for editor layout regression.\n' }),

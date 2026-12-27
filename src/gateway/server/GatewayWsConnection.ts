@@ -245,6 +245,10 @@ export class GatewayWsConnection {
         });
       case "cron_create":
         return this.options.gateway.cronCreate(frame.params as never);
+      case "cron_reminder_list":
+        return this.options.gateway.cronReminderList?.(frame.params as never) ?? Promise.reject(new Error("Scheduled reminders are unavailable"));
+      case "cron_reminder_dismiss":
+        return this.options.gateway.cronReminderDismiss?.(frame.params as never) ?? Promise.reject(new Error("Scheduled reminders are unavailable"));
       case "cron_list":
         return this.options.gateway.cronList(frame.params as never);
       case "cron_update":
@@ -284,8 +288,16 @@ export class GatewayWsConnection {
         }
         return Promise.resolve({ reloaded: false, reason: "unsupported" });
       case 'python_runtime_status':
-        return this.options.gateway.getPythonRuntimeStatus?.()
+        return this.options.gateway.getPythonRuntimeStatus?.((frame.params as { initialize?: unknown })?.initialize === false ? { initialize: false } : undefined)
           ?? Promise.resolve({ enabled: true, state: 'unavailable', reason: 'not-installed' });
+      case 'permission_catalog': {
+        const key = (frame.params as { projectKey?: unknown })?.projectKey;
+        if (!this.options.gateway.getPermissionCatalog) throw new Error("Permission catalog unavailable");
+        return this.options.gateway.getPermissionCatalog(typeof key === 'string' && key ? key : undefined);
+      }
+      case 'git_runtime_status':
+        return this.options.gateway.getGitRuntimeStatus?.()
+          ?? Promise.resolve({ state: 'unavailable', source: 'system' });
       case "prepare_weixin_login":
         if (this.options.gateway.prepareWeixinLogin) {
           return this.options.gateway.prepareWeixinLogin();

@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Project, ProjectSession } from '../../types/app';
 import type { ChatFileArtifact } from '../chat/types/types';
+import { renderReview as render } from './reviewTestUtils';
 import { ChatReviewProvider, type CheckpointSummary } from './ChatReviewContext';
 import TurnFileResults from './TurnChangesCard';
 import { mergeTurnFiles } from './turnFiles';
@@ -9,7 +10,6 @@ import { isInternalReviewPath } from './reviewFiles';
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), sha: vi.fn(), download: vi.fn() }));
 vi.mock('../../utils/api', () => ({ authenticatedFetch: mocks.fetch, api: { fileContentSha256: mocks.sha, fileDownloadUrl: mocks.download } }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string, options?: { defaultValue: string }) => options?.defaultValue || key }) }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 const project = { name: 'workspace', fullPath: '/workspace', displayName: 'Workspace' } as Project;
 const artifact = (path: string): ChatFileArtifact => ({ id: path, name: path.split('/').at(-1)!, path, operation: 'created', source: 'tool', status: 'complete', size: 120, sha256: 'hash', createdAt: '2026-10-09T00:00:00Z' });

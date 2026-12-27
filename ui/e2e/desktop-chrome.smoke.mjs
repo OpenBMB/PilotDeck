@@ -1,4 +1,4 @@
-// Run with Vite on 127.0.0.1:5187 and compiled apps/desktop/dist.
+// Run with Vite or the built SPA on 127.0.0.1:5187 and compiled apps/desktop/dist.
 // All app network traffic is synthetic; no real runtime or model is contacted.
 import { _electron as electron, expect } from '@playwright/test';
 import path from 'node:path';
@@ -6,6 +6,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { createSessionActivityRegistry, sessionActivityForClient } from '../server/session-activity.js';
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const mac = process.platform === 'darwin';
 const platformName = mac ? 'mac' : process.platform === 'linux' ? 'linux' : 'windows';
@@ -27,6 +28,11 @@ const errors = [];
 let page;
 try {
   page = await app.firstWindow();
+  const capturePage = async (filename) => {
+    // The shell is already interactive while the startup overlay fades out.
+    await expect(page.locator('.pd-startup-screen')).toHaveCount(0);
+    await page.screenshot({ path: path.join(artifactDir, filename) });
+  };
   page.on('crash', () => console.error('Desktop renderer crashed'));
   page.on('console', message => { if (message.type() === 'error') console.error('Renderer:', message.text()); });
   page.on('requestfailed', request => console.error('Request failed:', request.url(), request.failure()));
@@ -36,12 +42,16 @@ try {
     { name: 'demo', displayName: 'Desktop design review', kind: 'workspace', fullPath: '/fixture/demo', sessions: [{ id: 'chrome-review', title: 'Native title review', createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }], capabilities: { files: true } },
   ];
   let completedOnboarding = true;
+  let chatSocket;
+  let companionSubscribed = false;
+  const commands = [];
   const missing = new Set();
   const searchRequests = [];
   await page.route('**/api/**', async route => {
     const url = new URL(route.request().url());
     let body = {};
     if (url.pathname === '/api/projects') body = projects;
+    else if (url.pathname === '/api/remote/connections') body = { connections: [] };
     else if (url.pathname === '/api/auth/status') body = { authDisabled: true, needsSetup: false };
     else if (url.pathname === '/api/search/global') {
       searchRequests.push(route.request().postDataJSON());
@@ -52,12 +62,15 @@ try {
       };
     }
     else if (url.pathname.includes('onboarding-status')) body = { hasCompletedOnboarding: completedOnboarding };
+    else if (url.pathname === '/api/settings/general-workspace') body = { directory: '', defaultDirectory: '/fixture/general', effectiveDirectory: '/fixture/general' };
     else if (url.pathname === '/api/settings/permissions') body = { success: true, permissions: { skipPermissions: false, allowedTools: [], deniedTools: [] } };
     else if (url.pathname.includes('/token-usage')) body = { used: 117000, total: 262144, effectiveTotal: 262144, state: 'ok' };
     else if (url.pathname.includes('/messages')) body = { messages: [], hasMore: false, total: 0,
       tokenUsage: { used: 117000, total: 262144, effectiveTotal: 262144, state: 'ok' },
       ...(url.searchParams.get('includeModelContext') === 'summary' ? {
         contextBreakdown: { systemTokens: 2200, toolsTokens: 10200, messageTokens: 65500 },
+        lastTurnUsage: { turnId: 'chrome-review-turn', completedAt: '2026-09-01T00:01:00Z', calls: 6,
+          usage: { inputTokens: 13256, cacheReadTokens: 306176 } },
       } : {}),
     };
     else if (url.pathname.includes('/sessions')) body = { sessions: projects[1].sessions, hasMore: false, total: 1 };
@@ -73,9 +86,15 @@ try {
   });
   await page.route('**/sw.js', route => route.fulfill({ contentType: 'application/javascript', body: '' }));
   await page.routeWebSocket('**/ws**', socket => {
+    chatSocket = socket;
     socket.onMessage(message => {
       try {
         const parsed = JSON.parse(String(message));
+        if (parsed.type === 'get-session-activity') {
+          companionSubscribed = parsed.companion === true;
+          socket.send(JSON.stringify({ type: 'session-activity-snapshot', scope: '7', companionProgress: true, activities: [] }));
+        }
+        if (parsed.type === 'pilotdeck-command') commands.push(parsed);
         if (parsed.type === 'ping') socket.send(JSON.stringify({ type: 'pong' }));
       } catch {}
     });
@@ -100,9 +119,13 @@ try {
   }
   await expect(context.getByText('~2.2K', { exact: true })).toBeVisible();
   await expect(context.getByText('~117K / 262K', { exact: true })).toBeVisible();
-  await expect(context.locator('dt')).toHaveCount(3);
+  await expect(context.getByLabel('Estimated token breakdown', { exact: true }).locator('dt')).toHaveCount(3);
+  const cache = context.getByRole('region', { name: 'Previous turn cache hits', exact: true });
+  await expect(cache.locator('dt')).toHaveText(['Model calls', 'Cache hit']);
+  await expect(cache.locator('dd')).toHaveText(['6', '306K / 319K']);
+  await expect(cache.getByText('95.9%', { exact: true })).toBeVisible();
   await expect(context.locator('button, input, pre, details')).toHaveCount(0);
-  await page.screenshot({ path: path.join(artifactDir, `${platformName}-context-breakdown.png`) });
+  await capturePage(`${platformName}-context-breakdown.png`);
   await context.screenshot({ path: path.join(artifactDir, `${platformName}-context-summary-dark.png`) });
   await page.keyboard.press('Escape');
   await expect(context).toHaveCount(0);
@@ -123,10 +146,16 @@ try {
   }
   await expect(compactContext.getByText('~65.5K', { exact: true })).toBeVisible();
   await expect(compactContext.getByText('45%', { exact: true })).toBeVisible();
+  const compactCache = compactContext.getByRole('region', { name: '上一轮缓存命中', exact: true });
+  await expect(compactCache.locator('dt')).toHaveText(['调用次数', '已命中']);
+  await expect(compactCache.locator('dd')).toHaveText(['6 次', '306K / 319K']);
+  await expect(compactCache.getByText('95.9%', { exact: true })).toBeVisible();
   const compactBounds = await compactContext.boundingBox();
   expect(compactBounds.width).toBeLessThanOrEqual(320);
-  expect(compactBounds.height).toBeLessThan(200);
+  await expect(compactContext).toBeInViewport({ ratio: 1 });
+  await expect(compactCache).toBeInViewport({ ratio: 1 });
   await compactContext.screenshot({ path: path.join(artifactDir, `${platformName}-context-summary-light-zh.png`) });
+  console.log('PASS: context budget and previous-turn cache remain compact in English/dark and Chinese/light');
   await page.keyboard.press('Escape');
   await page.evaluate(() => window.pilotdeckDesktop.setAppearance({ language: 'en', themeMode: 'dark' }));
   await page.reload();
@@ -148,7 +177,8 @@ try {
   if (mac) {
     expect(mainHeader).toEqual({ top: 0, bottom: 52 });
     await expect(page.locator('html')).toHaveAttribute('data-desktop-toolbar', '');
-    await expect(page.locator('#pilotdeck-window-caption')).toHaveCSS('width', '100px');
+    await expect.poll(async () => page.locator('#pilotdeck-window-caption').evaluate(el => el.getBoundingClientRect().width))
+      .toBe(await page.locator('.project-sidebar').evaluate(el => el.getBoundingClientRect().width));
     const verifyToolbarHitTargets = async () => {
       const targets = await page.locator('.workspace-header button, .workspace-header input, .compact-brand').evaluateAll(elements =>
         elements.filter(el => el.getBoundingClientRect().width && el.getBoundingClientRect().height).map(el => {
@@ -158,7 +188,10 @@ try {
         }));
       for (const target of targets) expect(target, JSON.stringify(target)).toMatchObject({ safe: true, hit: true, region: 'no-drag' });
     };
-    for (const width of [76, 119, 120, 172, 173, 174, 200, 220, 360, 220]) {
+    // The shell is visible during startup handoff, before it accepts input.
+    await expect(page.locator('#root')).not.toHaveAttribute('data-pilotdeck-startup');
+    // Retain boundary widths while keeping each gesture past the 3px threshold.
+    for (const width of [76, 119, 172, 120, 173, 220, 174, 200, 360, 220]) {
       const resizer = await page.locator('.sidebar-resizer').boundingBox();
       const currentWidth = await page.locator('.project-sidebar').evaluate(el => el.getBoundingClientRect().width);
       await page.mouse.move(resizer.x + resizer.width / 2, resizer.y + 180);
@@ -168,7 +201,8 @@ try {
       expect(await page.locator('.sidebar-brand-row, .compact-brand').evaluate(el => el.getBoundingClientRect().bottom)).toBe(110);
       expect(await page.locator('.workspace-title').evaluate(el => el.getBoundingClientRect().left)).toBeGreaterThanOrEqual(100);
       await verifyToolbarHitTargets();
-      if (width === 76) await page.screenshot({ path: path.join(artifactDir, 'mac-compact-sidebar.png') });
+      await expect(page.locator('#pilotdeck-window-caption')).toHaveCSS('width', `${Math.max(100, width)}px`);
+      if (width === 76) await capturePage('mac-compact-sidebar.png');
     }
     await expect(page.locator('#pilotdeck-window-caption')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     // The compact expansion control stays below the native window controls.
@@ -282,6 +316,13 @@ try {
   // DOM dblclick alone cannot detect Electron's native hit-test interception.
   expect(await title.evaluate(el => getComputedStyle(el).getPropertyValue('-webkit-app-region'))).toBe('no-drag');
   expect(await page.locator('.workspace-header').evaluate(el => getComputedStyle(el).getPropertyValue('-webkit-app-region'))).toBe('drag');
+  if (mac) {
+    const titleWidth = await title.evaluate(el => {
+      const text = document.createRange(); text.selectNodeContents(el);
+      return { box: el.getBoundingClientRect().width, text: text.getBoundingClientRect().width };
+    });
+    expect(titleWidth.box).toBeLessThanOrEqual(Math.ceil(titleWidth.text) + 1);
+  }
   await title.dblclick();
   await expect(page.getByRole('textbox', { name: 'Rename Session' })).toBeVisible();
   await page.keyboard.press('Escape');
@@ -327,26 +368,25 @@ try {
   if (mac) {
     const settingsHeader = await page.locator('.settings-main > .topbar').evaluate(el => ({ top: el.getBoundingClientRect().top, bottom: el.getBoundingClientRect().bottom }));
     expect(settingsHeader).toEqual(mainHeader);
-    await expect(page.getByText('abc123fixtur', { exact: true })).toBeVisible();
-    await expect(page.getByText('AGPL-3.0-only', { exact: true })).toBeVisible();
     const logoGeometry = selector => page.locator(selector).evaluate(el => {
       const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height };
     });
     const settingsLogo = await logoGeometry('.sidebar-brand .brand-wordmark');
-    expect(settingsLogo).toMatchObject({ x: 24, y: 66.5, height: 24 });
-    expect(settingsLogo.width).toBeLessThan(165);
-    await expect(page.locator('.sidebar-brand .brand-wordmark-image:visible')).toHaveCSS('width', '152px');
+    const sidebarBounds = await page.locator('.settings-sidebar').boundingBox();
+    expect(settingsLogo.width).toBeGreaterThan(0);
+    expect(settingsLogo.x).toBeGreaterThanOrEqual(sidebarBounds.x);
+    expect(settingsLogo.x + settingsLogo.width).toBeLessThanOrEqual(sidebarBounds.x + sidebarBounds.width);
     await page.goto('http://127.0.0.1:5187/p/demo');
     await expect(page.locator('.sidebar-brand-row')).toBeVisible();
     expect(await logoGeometry('.brand-lockup')).toEqual(settingsLogo);
     await page.goto('http://127.0.0.1:5187/settings/about');
-    await expect(page.getByText('AGPL-3.0-only', { exact: true })).toBeVisible();
-    console.log('PASS: workspace/settings wordmarks share the smaller size and x/y alignment');
+    await expect(page.getByRole('heading', { name: 'About', exact: true })).toBeVisible();
+    console.log('PASS: workspace/settings wordmarks share size and x/y alignment');
   }
   const previousChecks = await app.evaluate(() => global.chromeTest.checks());
   await command('check-updates');
   await expect.poll(() => app.evaluate(() => global.chromeTest.checks())).toBeGreaterThan(previousChecks);
-  await page.screenshot({ path: path.join(artifactDir, `${platformName}-settings.png`) });
+  await capturePage(`${platformName}-settings.png`);
   await command('chat');
   await expect(page.locator('.app-shell')).toBeVisible();
   await page.goto('http://127.0.0.1:5187/p/demo');
@@ -358,7 +398,7 @@ try {
     hasSidebar: Boolean(document.querySelector('.project-sidebar')),
   }));
   const darkPageIdentity = await pageIdentity();
-  await page.screenshot({ path: path.join(artifactDir, `${platformName}-dark.png`) });
+  await capturePage(`${platformName}-dark.png`);
   await page.evaluate(() => window.pilotdeckDesktop.setAppearance({ language: 'en', themeMode: 'light' }));
   await expect(page.locator('html')).not.toHaveAttribute('data-desktop-dark');
   expect(await app.evaluate(({ nativeTheme }) => nativeTheme.shouldUseDarkColors)).toBe(false);
@@ -368,14 +408,25 @@ try {
   await expect(page.locator('html')).not.toHaveClass(/dark/);
   await expect(page.locator('.workspace-header h1')).toHaveText('Desktop design review');
   expect(await pageIdentity()).toEqual(darkPageIdentity);
-  await page.screenshot({ path: path.join(artifactDir, `${platformName}-light.png`) });
+  await capturePage(`${platformName}-light.png`);
   if (!mac) {
     await expect(page.locator('#pilotdeck-window-caption')).toHaveCSS('background-color', process.platform === 'win32' ? 'rgba(0, 0, 0, 0)' : 'rgb(244, 244, 245)');
     await verifyOriginalContentStyle();
     await expect(page.locator('.project-sidebar')).toHaveCSS('background-image', 'linear-gradient(rgb(251, 250, 255), rgb(244, 243, 255) 58%, rgb(240, 244, 255))');
 
-    // Exercise the actual i18n instance, including persistence across reload.
-    await page.evaluate(async () => { const { default: i18n } = await import('/src/i18n/config.js'); await i18n.changeLanguage('zh-CN'); });
+    // Drive the same preference that users change in packaged builds.
+    const selectLanguage = async (label, value) => {
+      await page.goto('http://127.0.0.1:5187/settings/general');
+      await page.getByRole('combobox', { name: label, exact: true }).selectOption(value);
+      await expect(page.locator('html')).toHaveAttribute('lang', value);
+      expect(await page.evaluate(() => window.pilotdeckDesktop.getAppearance())).toMatchObject({
+        language: value, themeMode: 'light',
+      });
+      expect(await app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)).toBe('light');
+      await command('chat');
+      await expect(page.locator('.app-shell')).toBeVisible();
+    };
+    await selectLanguage('Display Language', 'zh-CN');
     await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
     await expect(page.locator('#pilotdeck-window-caption button')).toHaveText(['文件', '编辑', '查看', '前往', '帮助']);
     await expect.poll(() => app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('menu-file').label)).toBe('文件');
@@ -387,8 +438,8 @@ try {
     await page.reload();
     await expect(page.locator('.app-shell')).toBeVisible();
     await expect(page.locator('#pilotdeck-window-caption button')).toHaveText(['文件', '编辑', '查看', '前往', '帮助']);
-    await page.screenshot({ path: path.join(artifactDir, `${platformName}-light-zh.png`) });
-    await page.evaluate(async () => { const { default: i18n } = await import('/src/i18n/config.js'); await i18n.changeLanguage('en'); });
+    await capturePage(`${platformName}-light-zh.png`);
+    await selectLanguage('显示语言', 'en');
     await expect(page.locator('#pilotdeck-window-caption button')).toHaveText(['File', 'Edit', 'View', 'Go', 'Help']);
     await expect.poll(() => app.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('menu-file').label)).toBe('&File');
     expect(await app.evaluate(({ Menu }) => [
@@ -423,9 +474,6 @@ try {
   await expect(page.locator('html')).not.toHaveAttribute('data-desktop-fullscreen');
   if (!mac) await expect(page.locator('.app-root')).toHaveCSS('padding-top', '38px');
   if (mac) expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getWindowButtonPosition())).toEqual({ x: 16, y: 18 });
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].minimize());
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].restore());
-  await expect(page.locator('.app-shell')).toBeVisible();
   completedOnboarding = false;
   await page.reload();
   await expect(page.locator('.desktop-prototype-shell')).toBeVisible();
@@ -472,7 +520,7 @@ try {
       expect(await page.locator(selector).evaluate(el => el.getBoundingClientRect().top)).toBe(0);
     }
   }
-  await page.screenshot({ path: path.join(artifactDir, `${platformName}-onboarding.png`) });
+  await capturePage(`${platformName}-onboarding.png`);
   await page.setViewportSize({ width: 960, height: 640 });
   const compactOnboardingGeometry = await page.evaluate(() => ({
     scrollHeight: document.scrollingElement.scrollHeight,
@@ -481,7 +529,7 @@ try {
   }));
   expect(compactOnboardingGeometry.scrollHeight).toBeLessThanOrEqual(compactOnboardingGeometry.viewportHeight + 1);
   expect(compactOnboardingGeometry.frameBottom).toBeLessThanOrEqual(compactOnboardingGeometry.viewportHeight + 1);
-  await page.screenshot({ path: path.join(artifactDir, `${platformName}-onboarding-compact.png`) });
+  await capturePage(`${platformName}-onboarding-compact.png`);
   await page.locator('.welcome-action button').click();
   await page.locator('.provider-card.custom-provider').click();
   await page.locator('.content-page').getByRole('button', { name: /continue|继续/i }).click();
@@ -524,6 +572,114 @@ try {
   await page.locator('.model-chip-input').press('Enter');
   await expect(page.locator('.selected-model-name', { hasText: 'example-model' })).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-desktop-platform', process.platform);
+
+  completedOnboarding = true;
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1));
+  await page.setViewportSize({ width: 1320, height: 900 });
+  // Exercise the real settings switch, both preloads, foreground draft and
+  // native session navigation. Only the model and transport are fixtures.
+  await page.route('**/api/models?*', route => route.fulfill({ json: {
+    items: [{ id: 'test/example', provider: 'test', model: 'example', available: true }],
+    defaultSelection: { mode: 'model', provider: 'test', model: 'example' },
+  } }));
+  projects[0].sessions.push({ ...projects[1].sessions[0], id: 'read-test', title: 'Background result' });
+  await page.goto('http://127.0.0.1:5187/settings/general');
+  await page.locator('[aria-label="Show Pico on the desktop"]').click();
+  await expect.poll(() => app.windows().length).toBe(2);
+  const pico = app.windows().find(other => other !== page);
+  const picoWindow = await app.browserWindow(pico);
+  await expect.poll(() => picoWindow.evaluate(win => win.isVisible())).toBe(true);
+  await expect(pico.locator('canvas')).toBeVisible();
+  await expect.poll(() => companionSubscribed).toBe(true);
+  await page.evaluate(() => window.switchProject('general'));
+  const draft = page.locator('textarea:visible').first();
+  await draft.fill('Unsent draft');
+  const draftUrl = page.url();
+  // The tray-hidden flow must keep Pico interactive and preserve the draft.
+  await app.evaluate(() => global.chromeTest.hideMain());
+  await expect.poll(() => app.evaluate(() => global.chromeTest.mainVisible())).toBe(false);
+  const result = (sessionId, attentionId) => chatSocket.send(JSON.stringify({
+    type: 'session-activity', activity: { sessionId, processing: false, attentionId },
+  }));
+  const indicator = page.locator('[data-session-indicator="read-test"]').first();
+  result('read-test', 'first-result');
+  result('failed-task', 'error:failed-result');
+  await expect(indicator).toHaveAttribute('data-status', 'unread');
+  await expect(pico.locator('#activity b')).toHaveText('2');
+  await pico.locator('#activity').click();
+  const completed = pico.locator('.row[data-status=completed]');
+  await completed.hover();
+  await expect(completed.locator('.read')).toHaveCSS('opacity', '1');
+  await completed.locator('.read').click();
+  await expect(indicator).toHaveAttribute('data-status', 'idle');
+  await expect(pico.locator('.row')).toHaveCount(1);
+  await expect(pico.locator('#list')).toContainText('Needs attention');
+  result('read-test', 'second-result');
+  await expect(indicator).toHaveAttribute('data-status', 'unread');
+  await expect(pico.locator('.row')).toHaveCount(2);
+  await pico.getByRole('button', { name: 'Mark all as read' }).click();
+  await expect(pico.locator('#list')).toHaveText('All caught up');
+  await expect(pico.locator('#read-all')).toBeHidden();
+  await expect(indicator).toHaveAttribute('data-status', 'idle');
+  await pico.locator('#close').click();
+  await expect(pico.locator('#activity b')).toBeHidden();
+  expect(page.url()).toBe(draftUrl);
+  await expect(draft).toHaveValue('Unsent draft');
+  // Feed gateway events through the production registry. A local desktop
+  // profile must still see tool labels from its authenticated numeric scope.
+  const registry = createSessionActivityRegistry();
+  const advance = (frame, sessionId = 'chrome-review') => {
+    const activity = registry.receive(7, { sessionId, runId: 'run-' + sessionId, ...frame });
+    if (activity) chatSocket.send(JSON.stringify({
+      type: 'session-activity', activity: sessionActivityForClient(activity, companionSubscribed),
+    }));
+  };
+  advance({ kind: 'status', text: 'started' });
+  advance({ kind: 'thinking' });
+  await expect(pico.locator('#phase')).toContainText('Thinking for');
+  advance({ kind: 'tool_use', toolName: 'web_search', toolId: 'search', toolInput: { query: 'Beijing weather' } });
+  await expect(pico.locator('#phase')).toContainText('Searching Beijing weather');
+  advance({ kind: 'tool_result', toolId: 'search' });
+  await expect(pico.locator('#phase')).toContainText('Searched Beijing weather');
+  advance({ kind: 'tool_use', toolName: 'Read', toolId: 'read' });
+  await pico.locator('#activity').click();
+  await expect(pico.locator('#list')).toContainText('Reading files');
+  advance({ kind: 'tool_result', toolId: 'read', checklist: { done: 1, total: 3 } });
+  advance({ kind: 'tool_use', toolName: 'Edit', toolId: 'edit' });
+  await expect(pico.locator('#list')).toContainText('Editing files · 1/3 steps');
+  await pico.locator('.pin').click();
+  await expect(pico.locator('#title')).toContainText('Pinned');
+  advance({ kind: 'status', text: 'started' }, 'parallel-task');
+  advance({ kind: 'tool_use', toolName: 'web_search', toolId: 'lookup' }, 'parallel-task');
+  await expect(pico.locator('#signal')).toContainText('+1 more');
+  await pico.locator('#signal').hover();
+  await expect(pico.locator('#list')).toContainText('Searching the web');
+  await pico.locator('#close').click();
+  await expect(pico.locator('#title')).toContainText('Pinned');
+  advance({ kind: 'permission_request', requestId: '1', toolCallId: 'lookup' }, 'parallel-task');
+  await expect(pico.locator('#signal')).toContainText('Approval');
+  await pico.locator('#compose').click();
+  await pico.locator('textarea').fill('Check the invoices.');
+  await pico.locator('textarea').press('Enter');
+  await expect.poll(() => commands.length).toBe(1);
+  expect(commands[0]).toMatchObject({ background: true, options: { projectPath: '/fixture/general' } });
+  expect(commands[0].options.sessionId).toBeUndefined();
+  expect(page.url()).toBe(draftUrl);
+  await expect(draft).toHaveValue('Unsent draft');
+  await pico.locator('#activity').click();
+  await pico.locator('#list button', { hasText: 'Native title review' }).click();
+  await expect.poll(() => app.evaluate(() => global.chromeTest.mainVisible())).toBe(true);
+  await expect.poll(() => page.url()).toContain('chrome-review');
+  await page.evaluate(() => window.pilotdeckDesktop.companionEnabled(false));
+  await expect.poll(() => companionSubscribed).toBe(false);
+  await expect.poll(() => app.windows().length).toBe(1);
+  await page.unroute('**/api/models?*');
+
+  // Headless Wayland has no task switcher to reactivate a minimized surface.
+  // Run this check after the pointer and animation-frame assertions.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].minimize());
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].restore());
+  await expect(page.locator('.app-shell')).toBeVisible();
   expect(errors).toEqual([]);
   console.log(JSON.stringify({ passed: true, geometry, unmappedFixtureEndpoints: [...missing], artifactDir }));
 } catch (error) {

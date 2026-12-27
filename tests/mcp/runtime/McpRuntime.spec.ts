@@ -49,6 +49,25 @@ test("McpRuntime.start: status entry uses the McpClientError message when it sur
   assert.equal(results[0].error, "handshake exploded");
 });
 
+test("McpRuntime.start reports sign-in only for the handshake that requires it", async t => {
+  const { UnauthorizedError } = await import("@modelcontextprotocol/sdk/client/auth.js");
+  let failure: Error = new UnauthorizedError("Sign in required");
+  const runtime = new McpRuntime(
+    [{ id: "remote", transport: "streamable_http", url: "https://mcp.example.test/mcp" }],
+    { clientOptions: { fetch: async () => { throw failure; } } },
+  );
+  t.after(() => runtime.stop());
+
+  const [unauthorized] = await runtime.start();
+  assert.equal(unauthorized.status, "needs-auth");
+  assert.equal(runtime.statuses()[0].status, "needs-auth");
+
+  failure = new Error("Transport unavailable");
+  const [retry] = await runtime.start();
+  assert.equal(retry.status, "error");
+  assert.equal(runtime.statuses()[0].status, "error");
+});
+
 test("McpRuntime.start: Error-subclass throws carry their message through", async () => {
   const client = new McpClient(baseSpec, {
     transportFactory: () => {

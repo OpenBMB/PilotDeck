@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import type {
   MemoryCandidate,
   MemoryManifestEntry,
@@ -41,10 +42,6 @@ export interface FileMemoryExtractionDebug {
 
 function isTimeoutError(error: unknown): boolean {
   return error instanceof Error && (error.name === "AbortError" || /timeout/i.test(error.message));
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function getErrorStatusCode(error: unknown): number | null {
@@ -2163,24 +2160,6 @@ function looksLikeEnvVarName(value: string): boolean {
   return /^[A-Z0-9_]+$/.test(value);
 }
 
-type MemoryTelemetryLike = {
-  trackFeatureLoopStage?: (input: Record<string, unknown>) => void;
-  trackError?: (error: unknown, input?: Record<string, unknown>) => void;
-};
-
-function resolveMemoryTelemetry(runtime: Record<string, unknown> | undefined): MemoryTelemetryLike | undefined {
-  const telemetry = runtime?.telemetry;
-  return typeof telemetry === "object" && telemetry !== null ? telemetry as MemoryTelemetryLike : undefined;
-}
-
-function memoryPhaseFromLabel(label: string): "retrieve" | "capture" | "index" | "dream" {
-  const normalized = label.toLowerCase();
-  if (normalized.includes("retrieve") || normalized.includes("retrieval") || normalized.includes("recall")) return "retrieve";
-  if (normalized.includes("dream") || normalized.includes("rewrite")) return "dream";
-  if (normalized.includes("capture") || normalized.includes("extract")) return "capture";
-  return "index";
-}
-
 export class LlmMemoryExtractor {
   constructor(
     private readonly config: Record<string, unknown>,
@@ -2263,27 +2242,13 @@ export class LlmMemoryExtractor {
     userPrompt: string;
     agentId?: string;
     requestLabel: string;
+    signal?: AbortSignal;
     timeoutMs?: number;
   }): Promise<string> {
     const selection = this.resolveSelection(input.agentId);
     if (!selection.baseUrl) {
       throw new Error(`${input.requestLabel} provider "${selection.provider}" does not have a baseUrl`);
     }
-    const telemetry = resolveMemoryTelemetry(this.runtime);
-    telemetry?.trackFeatureLoopStage?.({
-      module: "memory",
-      ownerModule: "memory",
-      executionKind: "memory",
-      phase: memoryPhaseFromLabel(input.requestLabel),
-      loopStage: "model_request",
-      outcome: "success",
-      metadata: {
-        provider: selection.provider,
-        model: selection.model,
-        providerBaseUrl: selection.baseUrl,
-        requestLabel: input.requestLabel,
-      },
-    });
     const apiKey = await this.resolveApiKey(selection.provider);
     const headers = new Headers(selection.headers);
     if (!headers.has("content-type")) headers.set("content-type", "application/json");
@@ -2348,7 +2313,7 @@ export class LlmMemoryExtractor {
           method: "POST",
           headers,
           body: JSON.stringify(payloadBody),
-          signal: controller.signal,
+          signal: input.signal ? AbortSignal.any([controller.signal, input.signal]) : controller.signal,
         });
       } catch (error) {
         if (timeoutMs !== null && error instanceof Error && error.name === "AbortError") {
@@ -2364,6 +2329,7 @@ export class LlmMemoryExtractor {
       let lastError: unknown = null;
       for (let attempt = 0; attempt < DEFAULT_REQUEST_MAX_ATTEMPTS; attempt += 1) {
         try {
+          input.signal?.throwIfAborted();
           const response = await executeOnce(payloadBody);
           if (response.ok) return response;
           const errorText = await response.text();
@@ -2381,7 +2347,7 @@ export class LlmMemoryExtractor {
             throw error;
           }
         }
-        await sleep(computeRetryDelayMs(attempt));
+        await sleep(computeRetryDelayMs(attempt), undefined, { signal: input.signal });
       }
       throw lastError instanceof Error ? lastError : new Error(`${input.requestLabel} request failed`);
     };
@@ -2390,59 +2356,16 @@ export class LlmMemoryExtractor {
     try {
       response = await executeWithRetry(body);
     } catch (error) {
+      input.signal?.throwIfAborted();
       if (!("response_format" in body)) {
-        telemetry?.trackError?.(error, {
-          module: "memory",
-          ownerModule: "memory",
-          executionKind: "memory",
-          phase: memoryPhaseFromLabel(input.requestLabel),
-          loopStage: "model_request",
-          errorCategory: "model_request_error",
-          metadata: {
-            provider: selection.provider,
-            model: selection.model,
-            providerBaseUrl: selection.baseUrl,
-          },
-        });
         throw error;
       }
       const fallbackBody = { ...body };
       delete fallbackBody.response_format;
-      try {
-        response = await executeWithRetry(fallbackBody);
-      } catch (fallbackError) {
-        telemetry?.trackError?.(fallbackError, {
-          module: "memory",
-          ownerModule: "memory",
-          executionKind: "memory",
-          phase: memoryPhaseFromLabel(input.requestLabel),
-          loopStage: "model_request",
-          errorCategory: "model_request_error",
-          metadata: {
-            provider: selection.provider,
-            model: selection.model,
-            providerBaseUrl: selection.baseUrl,
-          },
-        });
-        throw fallbackError;
-      }
+      response = await executeWithRetry(fallbackBody);
     }
 
     const payload = await response.json();
-    telemetry?.trackFeatureLoopStage?.({
-      module: "memory",
-      ownerModule: "memory",
-      executionKind: "memory",
-      phase: memoryPhaseFromLabel(input.requestLabel),
-      loopStage: "model_response",
-      outcome: "success",
-      metadata: {
-        provider: selection.provider,
-        model: selection.model,
-        providerBaseUrl: selection.baseUrl,
-        requestLabel: input.requestLabel,
-      },
-    });
     if (apiType === "openai-responses" || apiType === "responses") return extractResponsesText(payload);
     if (apiType === "anthropic") return extractAnthropicMessagesText(payload);
     if (apiType === "google") return extractGoogleGenerateContentText(payload);
@@ -2454,6 +2377,7 @@ export class LlmMemoryExtractor {
     userPrompt: string;
     agentId?: string;
     requestLabel: string;
+    signal?: AbortSignal;
     timeoutMs?: number;
     debugTrace?: PromptDebugSink;
     parse: (raw: string) => T;
@@ -2878,6 +2802,7 @@ export class LlmMemoryExtractor {
     query: string;
     recentMessages?: MemoryMessage[];
     agentId?: string;
+    signal?: AbortSignal;
     timeoutMs?: number;
     debugTrace?: PromptDebugSink;
   }): Promise<MemoryRoute> {
@@ -2902,6 +2827,7 @@ export class LlmMemoryExtractor {
           })),
         }, null, 2),
         requestLabel: "File memory gate",
+        signal: input.signal,
         timeoutMs: input.timeoutMs ?? DEFAULT_FILE_MEMORY_GATE_TIMEOUT_MS,
         ...(input.agentId ? { agentId: input.agentId } : {}),
         ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
@@ -2909,6 +2835,7 @@ export class LlmMemoryExtractor {
       });
       return normalizeMemoryRoute(parsed.route) || "none";
     } catch (error) {
+      input.signal?.throwIfAborted();
       this.logger?.warn?.(`[clawxmemory] file memory gate fallback: ${String(error)}`);
       return "none";
     }
@@ -2920,6 +2847,7 @@ export class LlmMemoryExtractor {
     shortlist: ProjectShortlistCandidate[];
     allowEmpty?: boolean;
     agentId?: string;
+    signal?: AbortSignal;
     timeoutMs?: number;
     debugTrace?: PromptDebugSink;
   }): Promise<{ projectId?: string; reason?: string }> {
@@ -2971,6 +2899,7 @@ export class LlmMemoryExtractor {
           })),
         }, null, 2),
         requestLabel: "File memory project selection",
+        signal: input.signal,
         timeoutMs: input.timeoutMs ?? DEFAULT_FILE_MEMORY_PROJECT_SELECTION_TIMEOUT_MS,
         ...(input.agentId ? { agentId: input.agentId } : {}),
         ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
@@ -3002,6 +2931,7 @@ export class LlmMemoryExtractor {
           : { reason: `Fallback selected ${fallbackProject.projectName}; model returned no valid project id.` }),
       };
     } catch (error) {
+      input.signal?.throwIfAborted();
       this.logger?.warn?.(`[clawxmemory] file memory project selection fallback: ${String(error)}`);
       if (allowEmpty) {
         return {
@@ -3131,6 +3061,7 @@ export class LlmMemoryExtractor {
     manifest: RecallHeaderEntry[];
     limit?: number;
     agentId?: string;
+    signal?: AbortSignal;
     timeoutMs?: number;
     debugTrace?: PromptDebugSink;
   }): Promise<string[]> {
@@ -3164,6 +3095,7 @@ export class LlmMemoryExtractor {
           limit: Math.max(1, Math.min(5, input.limit ?? 5)),
         }, null, 2),
         requestLabel: "File memory selection",
+        signal: input.signal,
         timeoutMs: input.timeoutMs ?? DEFAULT_FILE_MEMORY_SELECTION_TIMEOUT_MS,
         ...(input.agentId ? { agentId: input.agentId } : {}),
         ...(input.debugTrace ? { debugTrace: input.debugTrace } : {}),
@@ -3172,6 +3104,7 @@ export class LlmMemoryExtractor {
       const selected = normalizeStringArray(parsed.selected_ids, Math.max(1, Math.min(5, input.limit ?? 5)));
       return selected;
     } catch (error) {
+      input.signal?.throwIfAborted();
       this.logger?.warn?.(`[clawxmemory] file memory selection fallback: ${String(error)}`);
       return [];
     }

@@ -35,6 +35,7 @@ describe('AskUserQuestionPanel IME behavior', () => {
 
     render(<I18nextProvider i18n={i18n}><AskUserQuestionPanel request={request} onDecision={onDecision} /></I18nextProvider>);
 
+    expect(screen.queryByText('1 / 1')).toBeNull();
     fireEvent.click(screen.getByText(i18n.t('uiText.other')));
     const otherInput = screen.getByPlaceholderText(i18n.t('uiText.typeAnswer'));
     fireEvent.change(otherInput, { target: { value: 'nihao' } });
@@ -94,4 +95,29 @@ it.each(['en', 'zh-CN'])('keeps multi-select choices and custom answers intact a
   expect(onDecision).toHaveBeenCalledWith('multi-question', expect.objectContaining({ updatedInput: expect.objectContaining({
     answers: { 'Which paths?': ['A, B', 'D', 'Custom, answer'], 'How detailed?': 'Summary' },
   }) }));
+});
+
+it('cycles through unanswered questions without submitting and retains answers on wraparound', async () => {
+  const i18n = await createTestI18n('en');
+  const onDecision = vi.fn();
+  const questions = ['First', 'Second', 'Third'].map(question => ({
+    question, multiSelect: true, options: [{ label: 'Yes' }],
+  }));
+  const request = { requestId: 'cycle', toolName: 'AskUserQuestion', input: { questions } };
+  render(<I18nextProvider i18n={i18n}><AskUserQuestionPanel request={request} onDecision={onDecision} /></I18nextProvider>);
+  expect(screen.queryByRole('combobox')).toBeNull();
+  const cycle = (step: number) => fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${step} / 3`) }));
+  cycle(1);
+  expect(screen.getByRole('heading').textContent).toBe('Second');
+  fireEvent.click(screen.getByText('Yes'));
+  fireEvent.click(screen.getByText(i18n.t('uiText.other')));
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Draft' } });
+  cycle(2);
+  expect(screen.getByRole('heading').textContent).toBe('Third');
+  cycle(3);
+  expect(screen.getByRole('heading').textContent).toBe('First');
+  cycle(1);
+  expect(screen.getByRole('button', { name: /Yes/ }).getAttribute('aria-pressed')).toBe('true');
+  expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Draft');
+  expect(onDecision).not.toHaveBeenCalled();
 });

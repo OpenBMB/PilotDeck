@@ -86,8 +86,7 @@ function attachmentToDocumentReference(attachment: ChatAttachment): ContentRefer
 
 type MessageRowProps = {
   message: ChatMessage;
-  prevMessage: ChatMessage | null;
-  nextMessage?: ChatMessage | null;
+  prevMessageType: ChatMessage['type'] | null;
   beforeProcessAttachments?: ProcessAttachment[];
   afterProcessAttachments?: ProcessAttachment[];
   provider: SessionProvider;
@@ -101,6 +100,7 @@ type MessageRowProps = {
   autoExpandTools?: boolean;
   showThinking?: boolean;
   inlineThinking?: boolean;
+  autoScrollToBottom?: boolean;
   animateTextOnMount?: boolean;
   presentedReplyKeys?: Set<string>;
   isProcessExpanded?: (processKey: string, defaultExpanded?: boolean) => boolean;
@@ -136,7 +136,7 @@ const shouldDelegate = (message: ChatMessage): boolean => {
 
 function MessageRow({
   message,
-  prevMessage,
+  prevMessageType,
   beforeProcessAttachments = [],
   afterProcessAttachments = [],
   provider,
@@ -148,6 +148,7 @@ function MessageRow({
   autoExpandTools,
   showThinking,
   inlineThinking,
+  autoScrollToBottom,
   animateTextOnMount = false,
   presentedReplyKeys,
   isProcessExpanded,
@@ -174,13 +175,16 @@ function MessageRow({
     [message.content],
   );
   const replyKey = getIntrinsicMessageKey(message);
-  const contentDisplayText = useTypewriter(formattedContent, !!message.isStreaming && !message.isThinking, 6,
-    animateTextOnMount, Boolean(replyKey && presentedReplyKeys?.has(replyKey)));
+  const contentDisplayText = useTypewriter(formattedContent, Boolean(message.isStreaming), 6, {
+    enabled: !message.isThinking || Boolean(inlineThinking && message.isStreaming),
+    animateOnMount: animateTextOnMount,
+    restoreOnMount: Boolean(replyKey && presentedReplyKeys?.has(replyKey)),
+  });
   useEffect(() => {
     // Virtual rows may unmount while the run continues. Their next mount must
     // show the available text immediately instead of collapsing and replaying it.
-    if (replyKey && message.type === 'assistant' && !message.isThinking && !delegate) presentedReplyKeys?.add(replyKey);
-  }, [replyKey, message.type, message.isThinking, delegate, presentedReplyKeys]);
+    if (replyKey && message.type === 'assistant' && !delegate) presentedReplyKeys?.add(replyKey);
+  }, [replyKey, message.type, delegate, presentedReplyKeys]);
   const assistantArtifacts = useMemo(
     () => (Array.isArray(message.artifacts) ? message.artifacts : []),
     [message.artifacts],
@@ -290,7 +294,7 @@ function MessageRow({
         <MessageRow
           key={detailMessage.id || detailMessage.toolId || `${attachment.id || 'process-detail'}-${index}`}
           message={detailMessage}
-          prevMessage={index > 0 ? attachment.processDetailMessages[index - 1] : null}
+          prevMessageType={index > 0 ? attachment.processDetailMessages[index - 1].type : null}
           provider={provider}
           selectedProject={selectedProject}
           createDiff={createDiff}
@@ -299,6 +303,8 @@ function MessageRow({
           onGrantSessionToolPermission={onGrantSessionToolPermission}
           autoExpandTools={autoExpandTools}
           showThinking={showThinking}
+          inlineThinking={inlineThinking}
+          autoScrollToBottom={autoScrollToBottom}
           isProcessExpanded={isProcessExpanded}
           onProcessExpandedChange={onProcessExpandedChange}
           isToolSectionExpanded={isToolSectionExpanded}
@@ -345,7 +351,7 @@ function MessageRow({
       <div className="chat-message-row w-full min-w-0">
         <MessageComponent
           message={message}
-          prevMessage={prevMessage}
+          prevMessageType={prevMessageType}
           createDiff={createDiff}
           onFileOpen={onFileOpen}
           onShowSettings={onShowSettings}
@@ -405,7 +411,7 @@ function MessageRow({
     return withProcessRows(
       <div className="group/user-msg flex w-full flex-col items-end">
         <div className={cn(
-          'min-w-0 max-w-[78%] overflow-hidden rounded-[22px] bg-neutral-100 px-4 py-2.5 text-[14px] leading-relaxed text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100',
+          'pd-user-message-bubble min-w-0 max-w-[78%] overflow-hidden rounded-[22px] bg-neutral-100 px-4 py-2.5 text-[14px] leading-relaxed text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100',
           isEditing && 'w-full',
         )}>
           {message.isStreaming && !formattedContent ? (
@@ -571,7 +577,8 @@ function MessageRow({
     if (!showThinking) return null;
     return withProcessRows(
       <ThinkingBlock
-        content={formattedContent}
+        content={contentDisplayText}
+        autoScrollToBottom={autoScrollToBottom}
         isStreaming={Boolean(message.isStreaming)}
         startedAt={message.startedAt}
         durationMs={message.durationMs}

@@ -284,6 +284,7 @@ export class ReasoningRetriever {
         this.recallCache.clear();
     }
     async retrieve(query, options = {}) {
+        options.signal?.throwIfAborted();
         const startedAtMs = Date.now();
         const mode = options.retrievalMode ?? "auto";
         const cacheKey = JSON.stringify({
@@ -329,6 +330,7 @@ export class ReasoningRetriever {
         });
         let gateDebug;
         const route = await this.extractor.decideFileMemoryRoute({
+            signal: options.signal,
             query,
             recentMessages: options.recentMessages,
             debugTrace: (debug) => {
@@ -392,6 +394,7 @@ export class ReasoningRetriever {
             if (projectShortlist.length > 0) {
                 let projectSelectionDebug;
                 const projectSelection = await this.extractor.selectRecallProject({
+                    signal: options.signal,
                     query,
                     recentUserMessages: recentUserMessages(options.recentMessages),
                     shortlist: projectShortlist,
@@ -467,6 +470,7 @@ export class ReasoningRetriever {
         let selectionDebug;
         let selectedIds = manifest.length > 0
             ? await this.extractor.selectFileManifestEntries({
+                signal: options.signal,
                 query,
                 route,
                 recentUserMessages: recentUserMessages(options.recentMessages),
@@ -553,6 +557,7 @@ export class ReasoningRetriever {
                     selectedFileIds: selectedIds,
                 },
             };
+        options.signal?.throwIfAborted();
         this.recallCache.set(cacheKey, {
             expiresAt: Date.now() + RECALL_CACHE_TTL_MS,
             result,

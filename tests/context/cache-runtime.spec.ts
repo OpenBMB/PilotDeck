@@ -47,7 +47,7 @@ test("DefaultContextRuntime creates recent3 without a micro-compaction engine", 
   assert.equal(result.cachePlan?.tools, false);
 });
 
-test("recent3 follows the projected message list after truncation", async () => {
+test("message limits preserve history and cache positions before summarization", async () => {
   const messages: CanonicalMessage[] = [
     { role: "user", content: [{ type: "text", text: "old-1" }] },
     { role: "assistant", content: [{ type: "text", text: "old-2" }] },
@@ -57,12 +57,8 @@ test("recent3 follows the projected message list after truncation", async () => 
   ];
   const result = await new DefaultContextRuntime().prepareForModel(input({ messages, maxMessages: 3 }));
 
-  assert.deepEqual(result.messages.map((message) => message.content[0]), [
-    { type: "text", text: "new-1" },
-    { type: "text", text: "new-2" },
-    { type: "text", text: "new-3" },
-  ]);
-  assert.deepEqual(result.cacheBreakpoints, [0, 1, 2]);
+  assert.deepEqual(result.messages, messages);
+  assert.deepEqual(result.cacheBreakpoints, [2, 3, 4]);
 });
 
 test("cache generation changes when the projected cache prefix changes", async () => {
@@ -245,7 +241,7 @@ test("full compaction retires rollover messages and refreshes the system date", 
   assert.equal(dateUpdates(compactedAgain).length, 0);
 });
 
-test("micro-compaction cache resets do not refresh the prompt date", async () => {
+test("warning pressure without a summarizer preserves the cached history prefix", async () => {
   let now = new Date("2026-09-10T12:00:00Z");
   const runtime = new DefaultContextRuntime({
     now: () => now,
@@ -275,10 +271,9 @@ test("micro-compaction cache resets do not refresh the prompt date", async () =>
       ratio: evaluations === 1 ? 0.85 : 0.7,
     }),
   });
-  assert.equal(compacted.type, "compacted");
-  if (compacted.type !== "compacted") return;
-  assert.equal(compacted.tier, "micro");
-  const prepared = await runtime.prepareForModel(input({ messages: compacted.messages }));
+  assert.equal(compacted.type, "skipped");
+  assert.equal(evaluations, 1);
+  const prepared = await runtime.prepareForModel(input({ messages }));
   assert.equal(prepared.systemPrompt, first.systemPrompt);
   assert.equal(dateUpdates(prepared).length, 1);
   assert.match(JSON.stringify(dateUpdates(prepared)), /2026-09-11/);

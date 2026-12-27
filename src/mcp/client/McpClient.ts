@@ -55,6 +55,8 @@ const DEFAULT_CALL_TIMEOUT_MS = parseInt(
 const LIST_TOOLS_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export type McpClientOptions = {
+  /** Resolve the environment immediately before launching a local server. */
+  resolveStdioEnv?: (spec: Extract<PilotDeckMcpServerSpec, { transport: "stdio" }>) => Promise<Record<string, string> | undefined>;
   callTimeoutMs?: number;
   /** Connect handshake timeout. Default 10s. */
   handshakeTimeoutMs?: number;
@@ -88,6 +90,7 @@ type ListToolsCache = {
 
 export class McpClient {
   private client: Client | null = null;
+  private connectingClient: Client | null = null;
   private transport: Transport | null = null;
   private status: PilotDeckMcpStatus = "idle";
   private listToolsCache: ListToolsCache | null = null;
@@ -120,7 +123,11 @@ export class McpClient {
     try {
       await pending;
     } catch (err) {
-      if (this.connectPromise === pending) this.connectPromise = null;
+      if (this.connectPromise === pending) {
+        this.connectPromise = null;
+        // runConnect classifies OAuth failures before wrapping the handshake error.
+        if (this.status !== "needs-auth") this.status = "error";
+      }
       throw err;
     }
   }
@@ -128,7 +135,12 @@ export class McpClient {
   private async runConnect(): Promise<void> {
     const closeVersion = this.closeVersion;
     this.status = "connecting";
-    const transport = this.buildTransport();
+    const env = this.spec.transport === "stdio" && this.options.resolveStdioEnv
+      ? await this.options.resolveStdioEnv(this.spec) : undefined;
+    if (closeVersion !== this.closeVersion) {
+      throw new McpClientError("MCP client closed before launch", "mcp_handshake_failed", this.spec.id);
+    }
+    const transport = this.buildTransport(env);
     const ownedDirectory = this.perSessionDir;
     const client = new Client(
       { name: "pilotdeck", version: "0.1.0" },
@@ -144,6 +156,8 @@ export class McpClient {
       this.recycleTransport();
     };
     const handshakeMs = this.options.handshakeTimeoutMs ?? 10_000;
+    // A session may now be evicted while initialize is still waiting for a reply.
+    this.connectingClient = client;
     try {
       await withTimeout(
         client.connect(transport),
@@ -173,6 +187,8 @@ export class McpClient {
             "mcp_handshake_failed",
             this.spec.id,
           );
+    } finally {
+      if (this.connectingClient === client) this.connectingClient = null;
     }
     this.client = client;
     this.transport = transport;
@@ -180,7 +196,7 @@ export class McpClient {
     this.serverInstructions = client.getInstructions() ?? "";
   }
 
-  private buildTransport(): Transport {
+  private buildTransport(env?: Record<string, string>): Transport {
     if (this.options.transportFactory) {
       return this.options.transportFactory(this.spec);
     }
@@ -194,7 +210,7 @@ export class McpClient {
       return new StdioClientTransport({
         command: this.spec.command,
         args,
-        env: this.spec.env,
+        env: env ?? this.spec.env,
         cwd: this.spec.cwd,
       });
     }
@@ -232,11 +248,16 @@ export class McpClient {
     );
   }
 
+  cachedTools(): PilotDeckMcpToolSpec[] | undefined {
+    const cached = this.listToolsCache;
+    if (cached && cached.expiresAt > Date.now()) return structuredClone(cached.tools);
+  }
+
   /** M6 — LRU-cached tools/list. */
   async listTools(options: { signal?: AbortSignal } = {}): Promise<PilotDeckMcpToolSpec[]> {
     options.signal?.throwIfAborted();
-    const cached = this.listToolsCache;
-    if (cached && cached.expiresAt > Date.now()) return structuredClone(cached.tools);
+    const cached = this.cachedTools();
+    if (cached) return cached;
     if (!this.listToolsInFlight) {
       const pending = this.refreshToolCatalog();
       this.listToolsInFlight = pending;
@@ -432,7 +453,8 @@ export class McpClient {
 
   async close(): Promise<void> {
     this.closeVersion++;
-    const client = this.client;
+    const client = this.client ?? this.connectingClient;
+    this.connectingClient = null;
     const directory = this.perSessionDir;
     this.client = null;
     this.transport = null;

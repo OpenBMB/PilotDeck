@@ -1,44 +1,44 @@
 import { safeJsonParse } from '../../../lib/utils.js';
-import type { ChatMessage, PilotDeckPermissionSuggestion, PermissionGrantResult } from '../types/types.js';
-import {
-  PILOTDECK_SETTINGS_KEY,
-  getPilotDeckSettings,
-  safeLocalStorage,
-  savePilotDeckPermissionSettings,
-} from './chatStorage';
+import type { ChatMessage, PendingPermissionRequest, PilotDeckPermissionSuggestion } from '../types/types.js';
+import { getPilotDeckSettings } from './chatStorage';
+
+export function proposedRules(request: PendingPermissionRequest): string[] {
+  const context = request.context;
+  const rules = context && typeof context === 'object' && 'proposedRules' in context ? context.proposedRules : null;
+  return Array.isArray(rules) && rules.every(value => typeof value === 'string' && value.trim()) ? rules : [];
+}
+
+const reasons = ['risk', 'scope', 'uncertain', 'manual', 'timeout', 'unavailable', 'invalid'] as const;
+
+export function reviewReason(request: PendingPermissionRequest) {
+  const context = request.context;
+  const reason = context && typeof context === 'object' && 'reviewReason' in context ? context.reviewReason : null;
+  return reasons.find(value => value === reason);
+}
 
 export function buildPilotDeckToolPermissionEntry(toolName?: string, toolInput?: unknown) {
   if (!toolName) return null;
-  const fileWriteToolName = normalizeFileWriteToolName(toolName);
-  if (fileWriteToolName) return buildFileWritePermissionEntry(fileWriteToolName, toolInput);
-  if (toolName !== 'Bash' && toolName !== 'bash') return toolName;
-
+  // Legacy failed calls have no pending gateway request. Keep their
+  // session-only retry limited to an exact, unambiguous input.
   const parsed = parseToolInputRecord(toolInput);
-  const command = typeof parsed?.command === 'string' ? parsed.command.trim() : '';
-  if (!command) return 'bash';
-
-  const tokens = command.split(/\s+/);
-  if (tokens.length === 0) return toolName;
-
-  if (tokens[0] === 'git' && tokens[1]) {
-    return `bash:${tokens[0]} ${tokens[1]}:*`;
+  const name = ({ Bash: 'bash', Edit: 'edit_file', Write: 'write_file', Read: 'read_file', WebFetch: 'web_fetch' } as Record<string, string>)[toolName] ?? toolName;
+  if (name === 'bash' || name === 'terminal' || name === 'task_create') {
+    const command = typeof parsed?.command === 'string' ? parsed.command.trim() : '';
+    if (parsed?.terminal_id || !/^[\w./-]+(?: [\w./-]+)*$/.test(command)) return null;
+    return name + ':' + command;
   }
-  return `bash:${tokens[0]}:*`;
-}
-
-function normalizeFileWriteToolName(toolName: string) {
-  if (toolName === 'write_file' || toolName === 'Write') return 'write_file';
-  if (toolName === 'edit_file' || toolName === 'Edit') return 'edit_file';
-  return null;
-}
-
-function buildFileWritePermissionEntry(toolName: 'write_file' | 'edit_file', toolInput: unknown) {
-  const parsed = parseToolInputRecord(toolInput);
-  const filePath = typeof parsed?.file_path === 'string' ? parsed.file_path.trim() : '';
-  if (!isAbsoluteFilePath(filePath)) return null;
-  const parent = dirnameForPermission(filePath);
-  if (!parent) return null;
-  return `${toolName}:${parent.endsWith('/') || parent.endsWith('\\') ? `${parent}*` : `${parent}/*`}`;
+  if (['read_file', 'edit_file', 'write_file', 'send_attachment'].includes(name)) {
+    const file = parsed?.file_path;
+    return typeof file === 'string' && /^(\/|[A-Za-z]:[\\/])/.test(file) && !file.includes('*')
+      ? name + ':' + file : null;
+  }
+  if (name === 'web_fetch') {
+    try {
+      const url = new URL(String(parsed?.url));
+      return /^https?:$/.test(url.protocol) ? 'web_fetch:domain:' + url.hostname : null;
+    } catch { return null; }
+  }
+  return name;
 }
 
 function parseToolInputRecord(toolInput: unknown): Record<string, unknown> | null {
@@ -46,21 +46,6 @@ function parseToolInputRecord(toolInput: unknown): Record<string, unknown> | nul
     return toolInput as Record<string, unknown>;
   }
   return safeJsonParse(toolInput);
-}
-
-function isAbsoluteFilePath(filePath: string) {
-  return filePath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(filePath);
-}
-
-function dirnameForPermission(filePath: string) {
-  const normalized = filePath.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
-  const driveMatch = /^([A-Za-z]:)(\/.*)?$/.exec(normalized);
-  const value = driveMatch ? `${driveMatch[1]}${driveMatch[2] ?? '/'}` : normalized;
-  const index = value.lastIndexOf('/');
-  if (index < 0) return '';
-  if (index === 0) return '/';
-  if (/^[A-Za-z]:\/[^/]*$/.test(value)) return `${value.slice(0, 2)}/`;
-  return value.slice(0, index);
 }
 
 export function formatToolInputForDisplay(input: unknown) {
@@ -136,31 +121,4 @@ export function getPilotDeckPermissionSuggestion(
   const settings = getPilotDeckSettings();
   const isAllowed = settings.allowedTools.includes(entry);
   return { toolName: toolName || 'UnknownTool', entry, isAllowed };
-}
-
-export function grantPilotDeckToolPermission(entry: string | null): PermissionGrantResult {
-  if (!entry) return { success: false };
-
-  const settings = getPilotDeckSettings();
-  const alreadyAllowed = settings.allowedTools.includes(entry);
-  const nextAllowed = alreadyAllowed ? settings.allowedTools : [...settings.allowedTools, entry];
-  const nextAsk = settings.askTools.filter((tool) => tool !== entry);
-  const nextDisallowed = settings.disallowedTools.filter((tool) => tool !== entry);
-  const updatedSettings = {
-    ...settings,
-    allowedTools: nextAllowed,
-    askTools: nextAsk,
-    disallowedTools: nextDisallowed,
-    lastUpdated: new Date().toISOString(),
-  };
-
-  safeLocalStorage.setItem(PILOTDECK_SETTINGS_KEY, JSON.stringify(updatedSettings));
-  savePilotDeckPermissionSettings({
-    allowedTools: nextAllowed,
-    askTools: nextAsk,
-    disallowedTools: nextDisallowed,
-  }).catch((error) => {
-    console.error('Failed to persist granted permission to backend:', error);
-  });
-  return { success: true, alreadyAllowed, updatedSettings };
 }

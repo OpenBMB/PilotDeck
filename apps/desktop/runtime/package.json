@@ -34,6 +34,7 @@
     "node-fetch": "^2.7.0",
     "node-pty": "^1.1.0-beta34",
     "parse5": "^8.0.1",
+    "picomatch": "4.0.4",
     "react": "^19.2.6",
     "sharp": "^0.34.5",
     "shell-quote": "^1.8.3",

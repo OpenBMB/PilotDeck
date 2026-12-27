@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next';
+import { changeInterfaceLanguage } from '../../../../i18n/changeInterfaceLanguage';
 import { ArrowRightIcon, ChoiceCheckIcon, TranslateIcon, WelcomeWaveIcon } from './icons';
 
 type LanguageStepProps = {
@@ -36,7 +37,7 @@ export default function LanguageStep({ onContinue }: LanguageStepProps) {
                 type="button"
                 aria-pressed={selected}
                 onClick={() => {
-                  void i18n.changeLanguage(option.value);
+                  void changeInterfaceLanguage(i18n, option.value);
                 }}
               >
                 <span className="language-icon">

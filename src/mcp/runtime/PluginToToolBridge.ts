@@ -20,6 +20,7 @@
 import { readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 
+import { awaitWithAbort } from "../../runtime/abort.js";
 import { PilotDeckToolRuntimeError } from "../../tool/protocol/errors.js";
 import type {
   PilotDeckToolDefinition,
@@ -29,6 +30,7 @@ import type {
 } from "../../tool/index.js";
 import type { McpClient } from "../client/McpClient.js";
 import type { McpRuntime } from "./McpRuntime.js";
+import { createComputerUseDirectory, isComputerUseAction } from "./computerUseDirectory.js";
 import { toolContractFingerprint } from "./toolContract.js";
 import type {
   PilotDeckMcpToolAnnotations,
@@ -48,11 +50,49 @@ export function getMcpToolOwner(tool: PilotDeckToolDefinition): McpRuntime | und
   return toolOwners.get(tool);
 }
 
+export function createOwnedComputerUseDirectory(tools: PilotDeckToolDefinition[]): PilotDeckToolDefinition | undefined {
+  const actions = tools.filter(isComputerUseAction);
+  const owner = actions[0] && toolOwners.get(actions[0]);
+  if (!owner) return;
+  const directory = createComputerUseDirectory(actions);
+  toolOwners.set(directory, owner);
+  return directory;
+}
+
+/** Wait for existing discovery only. Tool invocation still requires the next
+ * request's filtered and permission-checked contracts. */
+export function createMcpDiscoveryWaiter(runtimes: readonly McpRuntime[]): PilotDeckToolDefinition | undefined {
+  const discovery = runtimes.flatMap(runtime => runtime.pendingDiscovery() ?? []);
+  if (!discovery.length) return undefined;
+  const tool: PilotDeckToolDefinition = {
+    name: "wait_for_mcp_tools",
+    kind: "session",
+    description: "Some configured MCP tools are still loading. If the task needs a missing integration, wait once and check the updated tool list. Skip this for ordinary chat.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    isReadOnly: () => true,
+    isConcurrencySafe: () => true,
+    async execute(_input, context) {
+      await awaitWithAbort(context.abortSignal, () => Promise.all(discovery));
+      return { content: [{ type: "text", text: "Discovery finished. Use only tools available in the updated list." }] };
+    },
+  };
+  toolOwners.set(tool, runtimes[0]!);
+  return tool;
+}
+
 export async function createMcpToolDefinitionsFromRuntime(
   runtime: McpRuntime,
   options: CreateToolDefinitionsOptions = {},
 ): Promise<PilotDeckToolDefinition[]> {
   const tools = options.refresh ? await runtime.refreshToolCatalog(options.signal) : await runtime.listAllTools();
+  return createMcpToolDefinitions(runtime, tools, options);
+}
+
+export function createMcpToolDefinitions(
+  runtime: McpRuntime,
+  tools: PilotDeckMcpToolSpec[],
+  options: CreateToolDefinitionsOptions = {},
+): PilotDeckToolDefinition[] {
   return tools.map(spec => {
     const tool = buildToolDefinition(spec, runtime, options);
     toolOwners.set(tool, runtime);

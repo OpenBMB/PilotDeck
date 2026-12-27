@@ -26,6 +26,7 @@ it('retries a local host disconnection, then stops polling completed results', a
   expect(result.current[0].toolResult?.isError).toBe(false);
   await act(async () => { await vi.advanceTimersByTimeAsync(10000); });
   expect(mocks.fetch).toHaveBeenCalledTimes(2);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 it('updates a live child card through reconnect, pause, resume and completion without reloading history', async () => {
@@ -71,4 +72,27 @@ it.each(['web:parent::sub::child', 'workspace::sub::child'])('keeps an already s
   const { result } = renderHook(() => useVideoJobs([{ ...pending, sessionId, subagentId: 'child' }]));
   await waitFor(() => expect(result.current[0].videoJob).toBeTruthy());
   expect(mocks.fetch.mock.calls[0][0]).toBe('/api/video-generation/jobs/' + encodeURIComponent(sessionId) + '/call/call');
+});
+
+it('does not overwrite a real attachment or another tool with an earlier recovered result', async () => {
+  const video = { videoId: 'recovered', sessionId: 'web:session', purpose: 'deliverable' };
+  mocks.fetch.mockResolvedValue({ ok: true, json: async () => ({ id: 'job', state: 'completed', video }) });
+  const { result, rerender } = renderHook((messages: ChatMessage[]) => useVideoJobs(messages), { initialProps: [pending] });
+  await waitFor(() => expect(result.current[0].videoJob).toBeTruthy());
+  const resolved = [{ ...pending, toolResult: { content: 'saved', isError: false,
+    toolUseResult: { videoGeneration: { ...video, videoId: 'final' } } } }];
+  rerender(resolved);
+  expect(result.current).toEqual(resolved);
+  const other = [{ ...pending, toolName: 'read_file' }];
+  rerender(other);
+  expect(result.current).toBe(other);
+});
+
+it('keeps ordinary history referentially stable and does not schedule polling', () => {
+  vi.useFakeTimers();
+  const messages = [{ ...pending, toolName: 'read_file' }];
+  const { result } = renderHook(() => useVideoJobs(messages));
+  expect(result.current).toBe(messages);
+  expect(mocks.fetch).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
 });

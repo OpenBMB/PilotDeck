@@ -3,36 +3,13 @@ import { chromium, expect } from '@playwright/test';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parse as parseYaml } from 'yaml';
+import { readable, token } from './theme-assertions.mjs';
 
 const artifacts = path.resolve('artifacts/theme-components');
 await fs.mkdir(artifacts, { recursive: true });
 const browser = await chromium.launch({ channel: process.env.PILOTDECK_TEST_BROWSER_CHANNEL || 'chrome', headless: true });
 const base = process.env.PILOTDECK_TEST_URL || 'http://127.0.0.1:5187';
 const results = [];
-
-// Composite actual ancestor surfaces, including transparent menu rows. Raster
-// gradient endpoint contrast is covered separately by appearancePalette tests.
-async function contrast(locator, pseudo = null) {
-  return locator.evaluate((element, pseudo) => {
-    const rgb = value => value.match(/[\d.]+/g).map(Number);
-    const blend = (fg, bg) => fg.slice(0, 3).map((c, i) => c * (fg[3] ?? 1) + bg[i] * (1 - (fg[3] ?? 1)));
-    const lum = color => color.map(v => { v /= 255; return v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }).reduce((sum, c, i) => sum + c * [.2126, .7152, .0722][i], 0);
-    const chain = []; for (let e = element; e; e = e.parentElement) chain.unshift(rgb(getComputedStyle(e).backgroundColor));
-    const background = chain.reduce((bg, fg) => blend(fg, bg), [255, 255, 255]);
-    const foreground = blend(rgb(getComputedStyle(element, pseudo).color), background);
-    const a = lum(foreground), b = lum(background);
-    return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
-  }, pseudo);
-}
-async function token(page, name) {
-  return page.evaluate(name => {
-    const probe = document.createElement('span'); probe.style.color = `var(${name})`;
-    document.body.append(probe); const color = getComputedStyle(probe).color; probe.remove(); return color;
-  }, name);
-}
-async function readable(locator, label, pseudo) {
-  await expect.poll(() => contrast(locator, pseudo), { message: label }).toBeGreaterThanOrEqual(4.5);
-}
 
 try {
   for (const mode of ['dark', 'light']) for (const preset of ['gray', 'blue', 'mint', 'apricot', 'rose', 'default']) {

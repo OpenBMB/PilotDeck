@@ -55,6 +55,126 @@ describe('useChatRealtimeHandlers terminal errors', () => {
     });
   });
 
+  it.each([
+    ['chat', 'web:source', 'cron:owned'],
+    ['task', 'cron:owned', 'web:source'],
+    ['task', 'cron:owned', 'cron:other'],
+  ] as const)('keeps %s state scoped when another session emits status and messages', (scope, selectedId, otherId) => {
+    const sessionStore = createSessionStore();
+    const setIsLoading = vi.fn(), setPendingPermissionRequests = vi.fn(), setCurrentSessionId = vi.fn();
+    renderHook(() => useChatRealtimeHandlers({ sessionScope: scope, provider,
+      selectedProject: { name: 'fixture', fullPath: '/fixture', displayName: 'Fixture' },
+      selectedSession: { id: selectedId }, currentSessionId: selectedId, setCurrentSessionId,
+      setIsLoading, setSessionRuntimeState: noop, activeRunId: null, setActiveRunId: noop,
+      setCanAbortSession: noop, setIsAborting: noop, setClaudeStatus: noop, setPilotDeckStatus: noop,
+      setTokenBudget: noop, setPendingPermissionRequests, pendingViewSessionRef: { current: null }, sessionStore }));
+    act(() => {
+      mocks.listener?.({ kind: 'session_created', sessionId: otherId, newSessionId: otherId });
+      mocks.listener?.({ kind: 'text', role: 'assistant', sessionId: otherId, content: 'Other session result' });
+      mocks.listener?.({ kind: 'permission_request', sessionId: otherId, requestId: 'other-permission', toolName: 'cron_create' });
+    });
+    expect(sessionStore.appendRealtime).not.toHaveBeenCalled();
+    expect(sessionStore.setActiveSession).not.toHaveBeenCalled();
+    expect(setIsLoading).not.toHaveBeenCalled(); expect(setPendingPermissionRequests).not.toHaveBeenCalled();
+  });
+
+  it('updates an edited background turn without switching the store away from the visible stream', () => {
+    const sessionStore = createSessionStore();
+    sessionStore.replaceLastTurn = vi.fn();
+    renderHook(() => useChatRealtimeHandlers({ provider, selectedProject: null,
+      selectedSession: { id: 'visible' }, currentSessionId: 'visible', setCurrentSessionId: noop,
+      setIsLoading: noop, setSessionRuntimeState: noop, activeRunId: 'streaming', setActiveRunId: noop,
+      setCanAbortSession: noop, setIsAborting: noop, setClaudeStatus: noop, setPilotDeckStatus: noop,
+      setTokenBudget: noop, setPendingPermissionRequests: noop, pendingViewSessionRef: { current: null }, sessionStore }));
+    act(() => mocks.listener?.({ type: 'session-turn-replaced', sessionId: 'background',
+      replacedTurnId: 'old', replacementRunId: 'new', content: 'Edited question' }));
+    expect(sessionStore.replaceLastTurn).toHaveBeenCalledWith('background', 'old', expect.objectContaining({ content: 'Edited question' }));
+    expect(sessionStore.setActiveSession).not.toHaveBeenCalled();
+  });
+
+  it('only retries a failed stop for the displayed session and run', () => {
+    const onAbortFailed = vi.fn();
+    renderHook(() => useChatRealtimeHandlers({
+      provider, selectedProject: null, selectedSession: { id: 'web:visible' }, currentSessionId: 'web:visible',
+      setCurrentSessionId: noop, setIsLoading: noop, activeRunId: 'current', setActiveRunId: noop,
+      setSessionRuntimeState: noop, setCanAbortSession: noop, setIsAborting: noop,
+      setClaudeStatus: noop, setPilotDeckStatus: noop, setTokenBudget: noop,
+      setPendingPermissionRequests: noop, pendingViewSessionRef: { current: null },
+      sessionStore: createSessionStore(), onAbortFailed,
+    }));
+    const error = { type: 'abort-session-failed', sessionId: 'web:visible', runId: 'current' };
+    act(() => {
+      mocks.listener?.({ ...error, sessionId: 'web:other' });
+      mocks.listener?.({ ...error, runId: 'old' });
+    });
+    expect(onAbortFailed).not.toHaveBeenCalled();
+    act(() => mocks.listener?.(error));
+    expect(onAbortFailed).toHaveBeenCalledOnce();
+  });
+
+  it('lets chat consume its sequenced status response when the retained task listener receives it first', () => {
+    const chatInactive = vi.fn();
+    const base = {
+      provider, selectedProject: { name: 'fixture', fullPath: '/fixture', displayName: 'Fixture' },
+      setCurrentSessionId: noop, setIsLoading: noop, activeRunId: null, setActiveRunId: noop,
+      setCanAbortSession: noop, setIsAborting: noop, setClaudeStatus: noop, setPilotDeckStatus: noop,
+      setTokenBudget: noop, setPendingPermissionRequests: noop, pendingViewSessionRef: { current: null },
+    };
+    renderHook(() => useChatRealtimeHandlers({ ...base, sessionScope: 'task',
+      selectedSession: { id: 'cron:owned' }, currentSessionId: 'cron:owned',
+      setSessionRuntimeState: noop, sessionStore: createSessionStore() }));
+    const taskListener = mocks.listener;
+    renderHook(() => useChatRealtimeHandlers({ ...base,
+      selectedSession: { id: 'web:source' }, currentSessionId: 'web:source',
+      setSessionRuntimeState: chatInactive, sessionStore: createSessionStore() }));
+    const request = buildSessionStatusRequest({ sessionId: 'web:source', provider,
+      expectedActiveRunId: null, includeActiveTurnMessages: true });
+    const response = { type: 'session-status', sessionId: 'web:source', isProcessing: false,
+      statusRequestId: request.statusRequestId };
+    act(() => { taskListener?.(response); mocks.listener?.(response); });
+    expect(chatInactive).toHaveBeenCalledWith('inactive');
+  });
+
+  it('does not replace a restored budget with an unknown session-status snapshot', () => {
+    const setTokenBudget = vi.fn();
+    renderHook(() => useChatRealtimeHandlers({ provider,
+      selectedProject: { name: 'fixture', fullPath: '/fixture', displayName: 'Fixture' }, selectedSession: { id: 'web:source' },
+      currentSessionId: 'web:source', setCurrentSessionId: noop, setIsLoading: noop,
+      setSessionRuntimeState: noop, activeRunId: null, setActiveRunId: noop,
+      setCanAbortSession: noop, setIsAborting: noop, setClaudeStatus: noop, setPilotDeckStatus: noop,
+      setTokenBudget, setPendingPermissionRequests: noop, pendingViewSessionRef: { current: null },
+      sessionStore: createSessionStore() }));
+    const respond = (tokenBudget: unknown) => {
+      const request = buildSessionStatusRequest({ sessionId: 'web:source', provider, expectedActiveRunId: null, includeActiveTurnMessages: true });
+      act(() => mocks.listener?.({ type: 'session-status', sessionId: 'web:source', isProcessing: false,
+        statusRequestId: request.statusRequestId, tokenBudget }));
+    };
+    const restored = { used: 50540, total: 1048576 };
+    respond(restored);
+    respond({ used: 0, total: 0, unknown: true });
+    expect(setTokenBudget.mock.calls).toEqual([[restored]]);
+  });
+
+  it('publishes completed-turn usage for an already-open context panel', () => {
+    const listener = vi.fn();
+    window.addEventListener('pilotdeck:agent-turn-complete', listener);
+    try {
+      renderHook(() => useChatRealtimeHandlers({ provider,
+        selectedProject: { name: 'fixture', fullPath: '/fixture', displayName: 'Fixture' }, selectedSession: { id: 'web:source' },
+        currentSessionId: 'web:source', setCurrentSessionId: noop, setIsLoading: noop,
+        setSessionRuntimeState: noop, activeRunId: null, setActiveRunId: noop,
+        setCanAbortSession: noop, setIsAborting: noop, setClaudeStatus: noop, setPilotDeckStatus: noop,
+        setTokenBudget: noop, setPendingPermissionRequests: noop, pendingViewSessionRef: { current: null },
+        sessionStore: createSessionStore() }));
+      const usage = { inputTokens: 5000, cacheReadTokens: 5000, outputTokens: 20 };
+      const completedAt = '2026-09-01T00:01:00Z';
+      act(() => mocks.listener?.({ kind: 'complete', sessionId: 'web:source', runId: 'run-1', usage, turns: 6,
+        turnTiming: { startedAt: '2026-09-01T00:00:00Z', completedAt, finishReason: 'completed' } }));
+      expect(listener.mock.calls[0][0].detail).toMatchObject({ sessionId: 'web:source', projectPath: '/fixture',
+        lastTurnUsage: { turnId: 'run-1', completedAt, calls: 6, usage } });
+    } finally { window.removeEventListener('pilotdeck:agent-turn-complete', listener); }
+  });
+
   it('ends a new send when preflight fails immediately after session creation', () => {
     const sessionStore = createSessionStore();
     const setIsLoading = vi.fn(), setCanAbortSession = vi.fn(), setActiveRunId = vi.fn();
@@ -249,7 +369,7 @@ describe('useChatRealtimeHandlers terminal errors', () => {
     const sessionStore = createSessionStore();
     const setSessionRuntimeState = vi.fn();
     renderHook(() => useChatRealtimeHandlers({
-      provider,
+      sessionScope: 'task', provider,
       selectedProject: { name: 'project', fullPath: '/tmp/project' } as unknown as Project,
       selectedSession: { id: 'cron:task-1' } as unknown as ProjectSession,
       currentSessionId: 'cron:task-1',
@@ -286,7 +406,7 @@ describe('useChatRealtimeHandlers terminal errors', () => {
     const sessionStore = createSessionStore();
     const setSessionRuntimeState = vi.fn();
     renderHook(() => useChatRealtimeHandlers({
-      provider,
+      sessionScope: 'task', provider,
       selectedProject: { name: 'project', fullPath: '/tmp/project' } as unknown as Project,
       selectedSession: { id: 'cron:task-1' } as unknown as ProjectSession,
       currentSessionId: 'cron:task-1',
@@ -326,7 +446,7 @@ describe('useChatRealtimeHandlers terminal errors', () => {
     const setCanAbortSession = vi.fn();
     const onSessionInactive = vi.fn();
     renderHook(() => useChatRealtimeHandlers({
-      provider,
+      sessionScope: 'task', provider,
       selectedProject: { name: 'project', fullPath: '/tmp/project' } as unknown as Project,
       selectedSession: { id: 'cron:task-1' } as unknown as ProjectSession,
       currentSessionId: 'cron:task-1',
@@ -378,7 +498,7 @@ describe('useChatRealtimeHandlers terminal errors', () => {
     const setSessionRuntimeState = vi.fn();
     const setActiveRunId = vi.fn();
     renderHook(() => useChatRealtimeHandlers({
-      provider,
+      sessionScope: 'task', provider,
       selectedProject: { name: 'project', fullPath: '/tmp/project' } as unknown as Project,
       selectedSession: { id: 'cron:task-1' } as unknown as ProjectSession,
       currentSessionId: 'cron:task-1',
@@ -417,7 +537,7 @@ describe('useChatRealtimeHandlers terminal errors', () => {
     const setActiveRunId = vi.fn();
     const onSessionInactive = vi.fn();
     renderHook(() => useChatRealtimeHandlers({
-      provider,
+      sessionScope: 'task', provider,
       selectedProject: { name: 'project', fullPath: '/tmp/project' } as unknown as Project,
       selectedSession: { id: 'cron:task-1' } as unknown as ProjectSession,
       currentSessionId: 'cron:task-1',
@@ -472,7 +592,7 @@ describe('useChatRealtimeHandlers terminal errors', () => {
     const setSessionRuntimeState = vi.fn();
     const setActiveRunId = vi.fn();
     renderHook(() => useChatRealtimeHandlers({
-      provider,
+      sessionScope: 'task', provider,
       selectedProject: { name: 'project', fullPath: '/tmp/project' } as unknown as Project,
       selectedSession: { id: 'cron:task-1' } as unknown as ProjectSession,
       currentSessionId: 'cron:task-1',
@@ -535,7 +655,7 @@ describe('useChatRealtimeHandlers terminal errors', () => {
     const onSessionInactive = vi.fn();
     const onSessionNotProcessing = vi.fn();
     const { unmount } = renderHook(() => useChatRealtimeHandlers({
-      provider,
+      sessionScope: 'task', provider,
       selectedProject: { name: 'project', fullPath: '/tmp/project' } as unknown as Project,
       selectedSession: { id: 'cron:task-1' } as unknown as ProjectSession,
       currentSessionId: 'cron:task-1',
@@ -593,7 +713,7 @@ describe('useChatRealtimeHandlers terminal errors', () => {
     vi.useFakeTimers();
     const sessionStore = createSessionStore();
     const { unmount } = renderHook(() => useChatRealtimeHandlers({
-      provider,
+      sessionScope: 'task', provider,
       selectedProject: { name: 'project', fullPath: '/tmp/project' } as unknown as Project,
       selectedSession: { id: 'cron:task-2' } as unknown as ProjectSession,
       currentSessionId: 'cron:task-2',
@@ -633,7 +753,7 @@ describe('useChatRealtimeHandlers terminal errors', () => {
     const setActiveRunId = vi.fn();
     const onSessionInactive = vi.fn();
     renderHook(() => useChatRealtimeHandlers({
-      provider,
+      sessionScope: 'task', provider,
       selectedProject: { name: 'project', fullPath: '/tmp/project' } as unknown as Project,
       selectedSession: { id: 'cron:task-1' } as unknown as ProjectSession,
       currentSessionId: 'cron:task-1',
@@ -701,7 +821,7 @@ describe('useChatRealtimeHandlers terminal errors', () => {
     const setActiveRunId = vi.fn();
     const setSessionRuntimeState = vi.fn();
     renderHook(() => useChatRealtimeHandlers({
-      provider,
+      sessionScope: 'task', provider,
       selectedProject: { name: 'project', fullPath: '/tmp/project' } as unknown as Project,
       selectedSession: { id: 'cron:task-1' } as unknown as ProjectSession,
       currentSessionId: 'cron:task-1',
@@ -768,7 +888,7 @@ describe('useChatRealtimeHandlers terminal errors', () => {
     const setActiveRunId = vi.fn();
     const setSessionRuntimeState = vi.fn();
     renderHook(() => useChatRealtimeHandlers({
-      provider,
+      sessionScope: 'task', provider,
       selectedProject: { name: 'project', fullPath: '/tmp/project' } as unknown as Project,
       selectedSession: { id: 'cron:task-1' } as unknown as ProjectSession,
       currentSessionId: 'cron:task-1',
@@ -829,7 +949,7 @@ describe('useChatRealtimeHandlers terminal errors', () => {
     const setActiveRunId = vi.fn();
     const setSessionRuntimeState = vi.fn();
     renderHook(() => useChatRealtimeHandlers({
-      provider,
+      sessionScope: 'task', provider,
       selectedProject: { name: 'project', fullPath: '/tmp/project' } as unknown as Project,
       selectedSession: { id: 'cron:task-1' } as unknown as ProjectSession,
       currentSessionId: 'cron:task-1',

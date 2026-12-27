@@ -150,6 +150,10 @@ export class TokenAccountingRuntime {
     return this.tokenBudget.snapshotFromTokens(tokens, maxContextTokens, metadata);
   }
 
+  modelOutputLimit(provider: string, model: string): number | undefined {
+    return this.modelConfig.providers[provider]?.models[model]?.capabilities.maxOutputTokens;
+  }
+
   estimateMessages(messages: CanonicalMessage[]): number {
     return this.tokenBudget.estimateMessagesTokens(messages);
   }
@@ -205,7 +209,7 @@ export class TokenAccountingRuntime {
   ): Promise<TokenCountResult> {
     const model = provider.models[request.model];
     if (!model) throw new Error(`Model ${request.model} does not exist in provider ${provider.id}.`);
-    const fullBody = buildAnthropicRequest({ ...request, stream: false }, model);
+    const fullBody = buildAnthropicRequest({ ...request, stream: false }, model, provider);
     const body = {
       model: fullBody.model,
       messages: fullBody.messages,
@@ -243,7 +247,7 @@ export class TokenAccountingRuntime {
     try {
       const response = await this.transport(joinUrl(options.useOriginBase ? providerOriginUrl(provider.url) : provider.url, path), {
         method: "POST",
-        headers: buildProviderHeaders(provider, undefined, { purpose: "token-count" }),
+        headers: buildProviderHeaders(provider),
         body: JSON.stringify(body),
         signal: controller.signal,
       });

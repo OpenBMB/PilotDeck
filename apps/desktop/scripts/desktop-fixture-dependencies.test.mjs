@@ -9,7 +9,10 @@ const require = createRequire(import.meta.url);
 const { copyDesktopFixtureDependencies } = require('./desktop-fixture-dependencies.cjs');
 
 test('temporary Electron app resolves diagnostic, YAML, process and uninstall dependencies in isolation', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pilotdeck-fixture-dependencies-'));
+  // require.resolve returns a canonical path, including on macOS where
+  // os.tmpdir() commonly goes through /var -> /private/var.
+  const temporaryRoot = fs.realpathSync(os.tmpdir());
+  const root = fs.mkdtempSync(path.join(temporaryRoot, 'pilotdeck-fixture-dependencies-'));
   try {
     const runtime = path.join(root, 'runtime');
     fs.mkdirSync(runtime);
@@ -26,7 +29,7 @@ test('temporary Electron app resolves diagnostic, YAML, process and uninstall de
     assert.equal(typeof appRequire(path.join(root, 'resources', 'uninstall-data.cjs')).cleanupPersonalData, 'function');
     assert.ok(fs.statSync(path.join(runtime, 'ui/server/utils/processHost.cs')).size > 0);
   } finally {
-    assert.ok(path.resolve(root).startsWith(path.resolve(os.tmpdir()) + path.sep));
+    assert.equal(path.dirname(root), temporaryRoot);
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

@@ -10,7 +10,7 @@ import type { ChatAttachment } from '../types/types';
 import { cn } from '../../../lib/utils.js';
 import { FileTypeIcon } from '../../file-tree/components/FileTypeIcon';
 import { getFileIconData } from '../../file-tree/constants/fileIcons';
-import { isTransientUploadAttachment } from '../utils/messageFileCardUtils';
+import { formatBytes, isTransientUploadAttachment } from '../utils/messageFileCardUtils';
 
 type CardFile = {
   id: string;
@@ -38,16 +38,9 @@ function fileVisual(file: CardFile) {
   return getFileIconData(file.name, file.mimeType);
 }
 
-function formatBytes(bytes: number | undefined): string | null {
-  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return null;
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(bytes < 10 * 1024 * 1024 ? 1 : 0)} MB`;
-}
-
 function fullDisplayPath(filePath: string, project: Project | null): string {
   if (filePath.startsWith('/') || /^[A-Za-z]:[\\/]/.test(filePath)) return filePath;
-  const root = project?.fullPath || project?.path || '';
+  const root = project?.location?.rootPath || project?.fullPath || project?.path || '';
   return root ? `${root.replace(/[\\/]$/, '')}/${filePath.replace(/^\.\//, '')}` : filePath;
 }
 

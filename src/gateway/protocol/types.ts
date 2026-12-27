@@ -1,3 +1,4 @@
+import type { CronReminderListResult, CronReminderListInput, CronReminderDismissInput } from "../../cron/protocol/types.js";
 import type { TimelinePosition, StreamBoundary } from "../../model/protocol/timeline.js";
 import type { AgentTurnResult } from "../../agent/index.js";
 import type { AgentStatusMessageInput } from "../../session/transcript/TranscriptWriter.js";
@@ -17,7 +18,6 @@ import type {
   CronUpdateResult,
 } from "../../cron/protocol/types.js";
 import type { CanonicalMessage, CanonicalUsage } from "../../model/index.js";
-import type { TelemetryExecutionKind, TelemetryModule } from "../../telemetry/index.js";
 import type { SessionInfo as ProjectSessionInfo } from "../../session/index.js";
 import type {
   PilotDeckElicitationAnswer,
@@ -67,7 +67,7 @@ export type GatewayChannelKey =
   | "api_server" | "webhook"
   | (string & {});
 
-export type GatewayMode = "default" | "plan" | "bypassPermissions";
+export type GatewayMode = "default" | "autoReview" | "plan" | "bypassPermissions";
 
 export type ChannelAttachment = {
   type: "file" | "image" | "text" | "unknown";
@@ -96,9 +96,6 @@ export type TurnUsage = CanonicalUsage;
 export type GatewayTurnOptions = { signal?: AbortSignal };
 
 export type GatewaySubmitTurnInput = {
-  /** Opaque diagnostics supplied by an authenticated host; never authorization. */
-  requestContext?: Pick<import("../../network/requestContext.js").RequestContext,
-    "userId" | "deviceId" | "clientVersion" | "parentRequestId">;
   sessionKey: string;
   channelKey: GatewayChannelKey;
   message: string;
@@ -127,11 +124,6 @@ export type GatewaySubmitTurnInput = {
   maxTurns?: number;
   /** Hard wall-clock limit for this turn. The gateway aborts and closes the session when exceeded. */
   timeoutMs?: number;
-  telemetry?: {
-    ownerModule?: TelemetryModule;
-    executionKind?: TelemetryExecutionKind;
-    phase?: string;
-  };
   /**
    * Channel-specific synthetic messages appended to the turn input.
    * These are stored in the transcript with `metadata.synthetic: true`
@@ -207,6 +199,7 @@ export type GatewayEvent = GatewayTurnScopedEventMetadata & (
   | { type: "tool_call_started"; toolCallId: string; name: string; argsPreview?: string }
   | {
       type: "tool_call_finished";
+      autoApproved?: boolean;
       toolCallId: string;
       ok: boolean;
       resultPreview?: string;
@@ -240,7 +233,7 @@ export type GatewayEvent = GatewayTurnScopedEventMetadata & (
       data?: Record<string, unknown>;
     }
   | { type: "tool_result_detail_available"; toolCallId: string; resultPath?: string; fullText?: string }
-  | { type: "permission_request"; requestId: string; toolName: string; payload: unknown }
+  | { type: "permission_request"; requestId: string; toolName: string; payload: unknown; reviewReason?: string; proposedRules?: string[] }
   /**
    * B1 elicitation request: a tool (`ask_user_question`) wants the host
    * channel to render a multiple-choice dialog. The host MUST eventually
@@ -278,7 +271,7 @@ export type GatewayEvent = GatewayTurnScopedEventMetadata & (
       ratio: number;
       state: "ok" | "warning" | "blocking";
     }
-  | { type: "turn_completed"; usage: TurnUsage; finishReason: AgentTurnResult["stopReason"] | string; startedAt?: string; completedAt?: string }
+  | { type: "turn_completed"; usage: TurnUsage; finishReason: AgentTurnResult["stopReason"] | string; turns?: number; startedAt?: string; completedAt?: string }
   | { type: "agent_status"; event: string; detail?: Record<string, unknown> }
   | {
       type: "error";
@@ -337,6 +330,8 @@ export type GatewayPermissionDecisionInput = {
   decision: "allow" | "deny";
   /** Persist the decision as an `allow_session` rule when true. */
   remember?: boolean;
+  /** Accept only the pending request’s server-generated project grants. */
+  saveRules?: boolean;
   /** Optional free-form reason; surfaced in audit/transcript. */
   reason?: string;
 };
@@ -450,6 +445,8 @@ export type CommandListItem = {
 };
 
 export type CommandsListInput = {
+  /** A selected remote workspace may warm its registered transport. */
+  preconnect?: boolean;
   projectKey: string;
   query?: string;
   cursor?: string;
@@ -527,6 +524,10 @@ export type UploadedAttachmentRef = {
 };
 
 export type GatewayCronController = {
+  /** Resolve task ownership and prepare its trusted execution directory for chat turns. */
+  prepareConversation?(input: { sessionKey: string; projectKey?: string }): Promise<{ task: import('../../cron/protocol/types.js').CronTask; workspaceCwd: string }>;
+  listReminders?(input: CronReminderListInput): Promise<CronReminderListResult>;
+  dismissReminder?(input: CronReminderDismissInput): Promise<{ dismissed: boolean }>;
   createTask(input: CronCreateInput): Promise<CronCreateResult>;
   listTasks(input: CronListInput): Promise<CronListResult>;
   updateTask(input: CronUpdateInput): Promise<CronUpdateResult>;
@@ -580,7 +581,15 @@ export type AlwaysOnRerunPlanResult = {
   error?: { code: string; message: string };
 };
 
+export type PermissionCatalog = {
+  tools: string[];
+  agents: string[];
+  mcp: { name: string; server: string; tool: string }[];
+  suggestions: { bash: string[]; terminal: string[]; domains: string[] };
+};
+
 export interface Gateway {
+  getPermissionCatalog?(projectKey?: string): Promise<PermissionCatalog>;
   manageCheckpoints?(input: import("../../session/checkpoints/WorkspaceCheckpoints.js").CheckpointRequest): Promise<unknown>;
   submitTurn(input: GatewaySubmitTurnInput, options?: GatewayTurnOptions): AsyncIterable<GatewayEvent>;
   steerTurn(input: GatewaySteerTurnInput): Promise<GatewaySteerTurnResult>;
@@ -600,6 +609,8 @@ export interface Gateway {
   sessionModelSet?(input: SessionModelSetInput): Promise<SessionModelResult>;
   sessionModelClear?(input: SessionModelInput): Promise<void>;
   getActiveTurnSnapshot?(input: GatewayActiveTurnSnapshotInput): Promise<GatewayActiveTurnSnapshot>;
+  cronReminderList?(input: CronReminderListInput): Promise<CronReminderListResult>;
+  cronReminderDismiss?(input: CronReminderDismissInput): Promise<{ dismissed: boolean }>;
   cronCreate(input: CronCreateInput): Promise<CronCreateResult>;
   cronList(input: CronListInput): Promise<CronListResult>;
   cronUpdate(input: CronUpdateInput): Promise<CronUpdateResult>;
@@ -663,7 +674,8 @@ export interface Gateway {
    * capability) may leave it undefined.
    */
   reloadConfig?(): Promise<ReloadConfigResult>;
-  getPythonRuntimeStatus?(): Promise<import('../../runtime/pythonRuntime.js').PythonRuntimeStatus>;
+  getPythonRuntimeStatus?(input?: import('../../runtime/pythonRuntime.js').PythonRuntimeStatusInput): Promise<import('../../runtime/pythonRuntime.js').PythonRuntimeStatus>;
+  getGitRuntimeStatus?(): Promise<import('../../runtime/gitRuntime.js').GitRuntimeStatus>;
 
   /**
    * Ask the gateway host to start or restart the Weixin channel so it can

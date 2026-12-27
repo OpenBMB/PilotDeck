@@ -1,3 +1,4 @@
+import { readConnection, readRemoteProject, unregisterRemoteProject } from '../../src/runtime/workspace/registry.js';
 /**
  * Project / session metadata layer (PilotDeck-only).
  *
@@ -30,13 +31,14 @@ import {
     withPilotDeckGatewayReadRetry,
 } from './pilotdeck-bridge.js';
 import { mapLegacySessionPresentation } from '../../src/web/server/legacySessionPresentation.js';
+import { recoveryTranscriptPath } from '../../src/session/transcript/RecoveryTranscript.js';
 import {
     resolvePilotHome,
     createProjectId,
     createCollisionResistantProjectId,
     sanitizeSessionIdForPath,
 } from './utils/pilotPaths.js';
-import { mapCronRunOutcome } from '../../src/cron/protocol/types.js';
+import { cronTaskOverview } from './services/cronOverview.js';
 import sessionManager from './sessionManager.js';
 import { applyCustomSessionNames } from './database/db.js';
 import { ensureGeneralWorkspaceDirectory, generalWorkspaceNotice } from './utils/generalWorkspace.js';
@@ -256,9 +258,12 @@ async function getProjects(progressCallback = null) {
                 hasTaskmaster: false,
             }));
 
+            const remote = readRemoteProject(fullPath);
+            const savedDisplayName = await readProjectDisplayName(name);
             result[index] = {
                 name,
-                displayName: projectDisplayName(fullPath),
+                displayName: remote ? remote.name : savedDisplayName || projectDisplayName(fullPath),
+                ...projectExecutionLocation(remote),
                 fullPath,
                 path: fullPath,
                 // A project's activity is the newest interaction in one of its
@@ -361,6 +366,7 @@ async function getProjects(progressCallback = null) {
         name: 'general',
         displayName: 'general',
         kind: 'general',
+        executionHost: os.hostname(),
         fullPath: generalHome,
         path: generalHome,
         ...(generalWorkspaceCwd ? { workspaceCwd: generalWorkspaceCwd } : {}),
@@ -463,7 +469,13 @@ async function extractProjectDirectory(projectName) {
     return resolvePilotHome(process.env);
 }
 
-async function addProjectManually(projectPath, _displayName = null) {
+async function readProjectDisplayName(id) {
+    const value = await fs.readFile(path.join(resolvePilotHome(process.env), 'projects', id, '.display-name'), 'utf8').catch(() => '');
+    return value.length <= 120 && !/[\0\r\n]/.test(value) ? value.trim() : '';
+}
+
+async function addProjectManually(projectPath, displayName = null) {
+    if (displayName != null && (typeof displayName !== 'string' || displayName.length > 120 || /[\0\r\n]/.test(displayName))) throw new Error('Invalid project name.');
     if (!projectPath) {
         throw new Error('projectPath is required');
     }
@@ -484,6 +496,7 @@ async function addProjectManually(projectPath, _displayName = null) {
     try {
         await fs.mkdir(projectDir, { recursive: true });
         await fs.writeFile(path.join(projectDir, '.cwd'), absolute, 'utf8');
+        if (displayName?.trim()) await fs.writeFile(path.join(projectDir, '.display-name'), displayName.trim(), { mode: 0o600 });
     } catch (error) {
         console.warn(
             `[projects] failed to materialize PilotDeck project dir for ${name}:`,
@@ -494,12 +507,21 @@ async function addProjectManually(projectPath, _displayName = null) {
 
     return {
         name,
-        displayName: projectDisplayName(absolute),
+        displayName: readRemoteProject(absolute)?.name || displayName?.trim() || await readProjectDisplayName(name) || projectDisplayName(absolute),
+        ...projectExecutionLocation(readRemoteProject(absolute)),
         fullPath: absolute,
         path: absolute,
         lastActivity: await readProjectCreatedAt(name),
         projectListRevision: nextProjectListRevision(),
     };
+}
+
+function projectExecutionLocation(remote) {
+    if (!remote) return { executionHost: os.hostname() };
+    let connection;
+    try { connection = readConnection(resolvePilotHome(process.env), remote.location.connectionId); } catch { /* Keep history visible if external edits removed the profile. */ }
+    return { location: remote.location, executionHost: connection?.name || remote.location.connectionId,
+        remoteLabel: `${connection?.host || remote.location.connectionId}:${remote.location.rootPath}` };
 }
 
 async function allocateProjectIdForPath(absolutePath, pilotHome) {
@@ -568,6 +590,9 @@ async function deleteSession(projectName, sessionId, _options = {}) {
             const snapshot = path.resolve(`${transcript}.context.json`);
             if (!snapshot.startsWith(`${projectsRoot}${path.sep}`)) throw new Error('Invalid context snapshot path.');
             await fs.rm(snapshot, { force: true });
+            if (name === safeId) await fs.rm(`${transcript}.affinity`, { recursive: true, force: true });
+            await fs.rm(`${transcript}.active.jsonl`, { force: true });
+            await fs.rm(recoveryTranscriptPath(transcript), { force: true });
         }
         await fs.rm(path.join(pilotHome, 'projects', projectId, 'pending-inputs', `${safeId}.json`), { force: true });
         deleted = true;
@@ -587,6 +612,7 @@ async function deleteProject(projectName, force = false) {
     try {
         await gateway.closeProjectSessions({ projectKey: fullPath });
         await fs.rm(projectDir, { recursive: true, force });
+        await unregisterRemoteProject(fullPath, pilotHome);
         deleted = true;
         directoryCache.delete(projectName);
         return true;
@@ -634,37 +660,11 @@ async function getProjectCronJobsOverview(projectName) {
                 }
             }
         }
-        const jobs = (result.tasks || []).map((task) => {
-            const latestRun = runsByTaskId.get(task.taskId) || null;
-            const isCron = task.schedule?.type === 'cron';
-            return {
-                id: task.taskId,
-                projectKey: task.projectKey || null,
-                cron: isCron ? task.schedule.expression : '',
-                schedule: task.schedule,
-                timezone: task.timezone || task.schedule?.timezone || null,
-                revision: Number.isSafeInteger(task.revision) && task.revision >= 0 ? task.revision : 0,
-                prompt: task.message || '',
-                createdAt: task.createdAt,
-                nextRunAt: task.nextRunAt,
-                recurring: isCron,
-                permanent: isCron,
-                manualOnly: false,
-                status: task.status === 'running' ? 'running' : 'scheduled',
-                lastFiredAt: latestRun?.startedAt ? new Date(latestRun.startedAt).getTime() : undefined,
-                latestRun: latestRun ? {
-                    status: mapCronRunOutcome(latestRun.outcome, latestRun.finishedAt),
-                    runId: latestRun.runId,
-                    startedAt: latestRun.startedAt,
-                    taskId: latestRun.taskId,
-                    sessionId: latestRun.sessionKey,
-                } : null,
-            };
-        });
+        const jobs = (result.tasks || []).map(task => cronTaskOverview(task, task.lastRun || runsByTaskId.get(task.taskId) || null));
         return { jobs };
     } catch (error) {
-        console.warn('[projects] cronList via gateway failed, returning empty:', error?.message);
-        return { jobs: [] };
+        console.warn('[projects] cronList via gateway failed:', error?.message);
+        throw error;
     }
 }
 

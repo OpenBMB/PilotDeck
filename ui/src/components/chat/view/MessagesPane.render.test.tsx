@@ -2,16 +2,17 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { renderReview } from '../../chat-review/reviewTestUtils';
 import { FindShortcutProvider } from '../../../contexts/FindShortcutContext';
 import type { ChatMessage, ChatRunMode, PendingPermissionRequest, SessionRuntimeState } from '../types/types';
 import type { QueuedInputSummary } from '../types/queuedInput';
 import { normalizedToChatMessages } from '../hooks/useChatMessages';
+import * as toolSummary from '../tools/toolCallSummary';
 import * as api from '../../../utils/api';
 import { attachmentDisplayMetadata, rememberUploadedPreview } from '../utils/uploadedAttachmentPreview';
 import { ChatReviewProvider } from '../../chat-review/ChatReviewContext';
 import MessagesPane from './MessagesPane';
 import { ChatHistorySearchControllerProvider } from './ChatHistorySearchController';
-import { ThinkingBlock } from './ThinkingBlock';
 import {
   getChatResponseReserveTarget,
   shouldKeepChatResponseReservedSpace,
@@ -48,23 +49,13 @@ afterEach(() => {
   cleanup();
 });
 
-describe('ThinkingBlock phase transitions', () => {
-  it('opens while streaming, respects manual toggles, and closes once on completion', () => {
-    const view = render(<ThinkingBlock content="First thought" isStreaming />);
-    const toggle = screen.getByRole('button');
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-    fireEvent.click(toggle);
-    view.rerender(<ThinkingBlock content="First thought and more" isStreaming />);
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    view.rerender(<ThinkingBlock content="Completed thought" isStreaming={false} />);
-    expect(toggle.getAttribute('aria-expanded')).toBe('false');
-    fireEvent.click(toggle);
-    view.rerender(<ThinkingBlock content="Completed thought, persisted" isStreaming={false} />);
-    expect(toggle.getAttribute('aria-expanded')).toBe('true');
-  });
-});
-
 describe('getContextStatus', () => {
+  it('flags overflow even when the percentage rounds to 100', () => {
+    const budget = { total: 262_144, effectiveTotal: 229_376 };
+    expect(getContextStatus({ ...budget, used: 229_376 }).percentLabel).toBe('100%');
+    expect(getContextStatus({ ...budget, used: 229_600 }).percentLabel).toBe('100%+');
+  });
+
   it('keeps the visible count and percentage on the same display-token basis', () => {
     const status = getContextStatus({
       displayUsed: 11_928,
@@ -94,7 +85,7 @@ describe('getContextStatus', () => {
     expect(status.percentLabel).toBe('100%+');
   });
 
-  it('shows the full context window while calculating percent against the effective budget', () => {
+  it('uses the effective budget for both the denominator and percent and retains the full window', () => {
     const status = getContextStatus({
       used: 38_161,
       total: 131_072,
@@ -103,8 +94,9 @@ describe('getContextStatus', () => {
       state: 'ok',
     });
 
-    expect(status.displayTotal).toBe(131_072);
-    expect(status.totalLabel).toBe('131k');
+    expect(status.total).toBe(131_072);
+    expect(status.displayTotal).toBe(98_304);
+    expect(status.totalLabel).toBe('98.3k');
     expect(status.percentLabel).toBe('39%');
     expect(status.tone).toBe('normal');
   });
@@ -135,6 +127,7 @@ function makeMessage(index: number): ChatMessage {
 
 function createPaneElement({
   messages,
+  createDiff = () => [],
   activityMessages = [],
   sendingInputs = [],
   isAssistantWorking = false,
@@ -146,9 +139,13 @@ function createPaneElement({
   showThinking = true,
   inlineThinking = false,
   autoExpandTools = false,
+  sessionStore,
   workingStatus,
   onRegenerate,
+  selectedProject = null,
 }: {
+  selectedProject?: React.ComponentProps<typeof MessagesPane>['selectedProject'];
+  createDiff?: React.ComponentProps<typeof MessagesPane>['createDiff'];
   messages: ChatMessage[];
   activityMessages?: ChatMessage[];
   sendingInputs?: QueuedInputSummary[];
@@ -161,6 +158,7 @@ function createPaneElement({
   showThinking?: boolean;
   inlineThinking?: boolean;
   autoExpandTools?: boolean;
+  sessionStore?: React.ComponentProps<typeof MessagesPane>['sessionStore'];
   workingStatus?: import('../types/types').PilotDeckWorkStatus;
   onRegenerate?: (message: ChatMessage, editedText: string) => Promise<void>;
 }) {
@@ -184,9 +182,10 @@ function createPaneElement({
         allMessagesLoaded
         isLoadingAllMessages={false}
         provider="pilotdeck"
-        selectedProject={null}
-        selectedSession={null}
-        createDiff={() => []}
+        selectedProject={selectedProject}
+        selectedSession={sessionStore ? { id: 'session' } : null}
+        sessionStore={sessionStore}
+        createDiff={createDiff}
         setInput={() => {}}
         isAssistantWorking={isAssistantWorking}
         pendingPermissionRequests={pendingPermissionRequests}
@@ -204,22 +203,7 @@ function createPaneElement({
   );
 }
 
-function renderPane(options: {
-  messages: ChatMessage[];
-  activityMessages?: ChatMessage[];
-  sendingInputs?: QueuedInputSummary[];
-  isAssistantWorking?: boolean;
-  pendingPermissionRequests?: PendingPermissionRequest[];
-  sessionRuntimeState?: SessionRuntimeState;
-  activeRunId?: string | null;
-  runMode?: ChatRunMode;
-  planModeActive?: boolean;
-  showThinking?: boolean;
-  inlineThinking?: boolean;
-  autoExpandTools?: boolean;
-  workingStatus?: import('../types/types').PilotDeckWorkStatus;
-  onRegenerate?: (message: ChatMessage, editedText: string) => Promise<void>;
-}) {
+function renderPane(options: Parameters<typeof createPaneElement>[0]) {
   return render(createPaneElement(options));
 }
 
@@ -321,6 +305,40 @@ describe('MessagesPane render behavior', () => {
     fireEvent.keyDown(input, { key: 'Escape' });
     expect(screen.queryByRole('search')).toBeNull();
   });
+  it('uses the artifact card as the only file navigation affordance', () => {
+    const fileName = '今日热点-2026-08-0803.docx';
+    const filePath = `reports/${fileName}`;
+    const message: ChatMessage = {
+      id: 'assistant-file-result',
+      entryId: 'assistant-file-result',
+      type: 'assistant',
+      content: `已完成今日热点总结并生成文件：[${fileName}](${fileName})`,
+      timestamp: '2026-08-03T08:00:00.000Z',
+      artifacts: [{
+        id: 'artifact-1',
+        name: fileName,
+        path: filePath,
+        operation: 'created',
+        source: 'workspace_diff',
+        status: 'complete',
+        size: 1024,
+        sha256: 'sha256',
+        createdAt: '2026-08-03T08:00:00.000Z',
+      }],
+    };
+
+    const { container } = renderPane({
+      selectedProject: { name: 'office', displayName: 'office', fullPath: '/workspace/office' },
+      messages: [makeMessage(0), { ...message, turnId: 'document' }],
+    });
+    expect(screen.queryByRole('link', { name: fileName })).toBeNull();
+    expect(screen.getByText(`已完成今日热点总结并生成文件：${fileName}`)).toBeTruthy();
+    const cards = container.querySelectorAll(`[data-file-artifact="${filePath}"]`);
+    expect(cards).toHaveLength(1);
+    expect(cards[0].textContent).toContain(fileName);
+    expect(cards[0].closest('[data-turn-file-footer]')).not.toBeNull();
+  });
+
   it('offers editing only on the latest user message', () => {
     const now = new Date().toISOString();
     renderPane({
@@ -493,6 +511,42 @@ describe('MessagesPane render behavior', () => {
 
     expect(screen.getByRole('button', { name: /^Thinking for \d+s$/ }).getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByRole('region', { name: 'Live thinking content' })).toBe(region);
+  });
+
+  it('hides live subagent previews when thinking is disabled', () => {
+    const sessionStore = { getSubagentDetailMessages: vi.fn(() => [
+      { id: '__subagent_thinking_session_child', content: 'Child reasoning preview' },
+    ]) } as unknown as React.ComponentProps<typeof MessagesPane>['sessionStore'];
+    const messages: ChatMessage[] = [makeMessage(0), {
+      ...makeMessage(1), content: '', isToolUse: true, isSubagentContainer: true, toolName: 'Agent',
+      toolId: 'call', subagentId: 'child', toolInput: { description: 'Live subagent' },
+    }];
+    const activityMessages: ChatMessage[] = [{
+      ...makeMessage(3), content: '', activityId: 'subagent:child', isAgentActivity: true,
+      phase: 'subagent', state: 'running',
+    }];
+    const options = { messages, activityMessages, sessionStore, isAssistantWorking: true, sessionRuntimeState: 'running' as const };
+    const view = renderPane({ ...options, showThinking: true });
+    expect(screen.getByText('Child reasoning preview')).toBeTruthy();
+    view.rerender(createPaneElement({ ...options, showThinking: false }));
+    expect(screen.getByText('Live subagent')).toBeTruthy();
+    expect(screen.queryByText('Child reasoning preview')).toBeNull();
+  });
+
+  it('animates inline thinking and shows full text immediately when switched off', async () => {
+    const content = 'Think through this step before continuing.';
+    const messages = [makeMessage(0), { ...makeMessage(1), content, isThinking: true, isStreaming: true }];
+    const options = { messages, isAssistantWorking: true };
+    const view = renderPane({ ...options, inlineThinking: true });
+    const region = screen.getByRole('region', { name: 'Live thinking content' });
+    expect(region.textContent).not.toContain(content);
+    await waitFor(() => expect(region.textContent).toContain(content));
+    const next = content + ' New reasoning.';
+    const updated = { ...options, messages: [messages[0], { ...messages[1], content: next }] };
+    view.rerender(createPaneElement({ ...updated, inlineThinking: false }));
+    expect(region.textContent).toContain(next);
+    view.rerender(createPaneElement({ ...updated, inlineThinking: true }));
+    expect(region.textContent).toContain(next);
   });
 
   it('stops an unfinished subagent from an older run while the next run is active', () => {
@@ -1025,7 +1079,7 @@ describe('MessagesPane render behavior', () => {
     expect(screen.getByText('ReadHidden.tsx')).toBeTruthy();
   });
 
-  it('closes the process on completion and restores inspected tool details when reopened', () => {
+  it('closes process and tool details on completion and allows reopening', () => {
     const now = new Date().toISOString();
     const baseMessages: ChatMessage[] = [
       {
@@ -1083,11 +1137,13 @@ describe('MessagesPane render behavior', () => {
 
     expect(screen.getByText('Explored 1 file')).toBeTruthy();
     const completedButton = screen.getByText('ReadHidden.tsx').closest('button');
+    expect(completedButton?.getAttribute('aria-expanded')).toBe('false');
+    fireEvent.click(completedButton as HTMLButtonElement);
     expect(completedButton?.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText('ReadHidden.tsx')).toBeTruthy();
   });
 
-  it('preserves expanded tool parameters when live ids are replaced by persisted ids', async () => {
+  it('preserves expanded parameters across active id reconciliation and closes them on completion', async () => {
     const now = new Date().toISOString();
     const liveMessages: ChatMessage[] = [
       {
@@ -1150,7 +1206,7 @@ describe('MessagesPane render behavior', () => {
         timestamp: now,
       },
     ];
-    rerender(createPaneElement({ messages: persistedMessages }));
+    rerender(createPaneElement({ messages: persistedMessages, isAssistantWorking: true }));
     const turnToggle = processToggle();
     expect(turnToggle.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(turnToggle);
@@ -1159,6 +1215,8 @@ describe('MessagesPane render behavior', () => {
     const persistedParameters = container.querySelector('.tool-call button[aria-expanded]');
     expect(persistedParameters?.getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText(/print\(1\)/)).toBeTruthy();
+    rerender(createPaneElement({ messages: persistedMessages }));
+    expect(persistedParameters?.getAttribute('aria-expanded')).toBe('false');
   });
 
   it('does not search hidden completed process detail content', async () => {
@@ -1284,7 +1342,7 @@ describe('MessagesPane render behavior', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next match' }));
 
     await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(expect.objectContaining({
-      behavior: 'smooth',
+      behavior: 'auto',
     })));
     expect(document.querySelectorAll('mark.chat-history-search-highlight')).toHaveLength(2);
     expect(
@@ -1717,10 +1775,13 @@ describe('MessagesPane render behavior', () => {
     fireEvent.click(processToggle());
     view.rerender(createPaneElement({ messages: [user, { ...thought, isStreaming: false }, { ...interim },
       { ...makeMessage(5), content: 'Final answer.' }] }));
-    expect(processToggle().getAttribute('aria-expanded')).toBe('true');
+    expect(processToggle().getAttribute('aria-expanded')).toBe('false');
     expect(screen.getByText('Intermediate inspection.')).toBe(prose);
     expect(await screen.findByText('Final answer.')).toBeTruthy();
     fireEvent.click(processToggle());
+    view.rerender(createPaneElement({ messages: [user, { ...thought, isStreaming: false }, { ...interim },
+      { ...makeMessage(5), content: 'Final answer.' }] }));
+    expect(processToggle().getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByText('Intermediate inspection.')).toBe(prose);
   });
 
@@ -1740,15 +1801,36 @@ describe('MessagesPane render behavior', () => {
     expect(screen.getByText('Final answer.')).toBeTruthy();
   });
 
+  it('keeps the image omission visible after the turn finishes and the tool trace folds', () => {
+    const notice = 'Images the selected model could not accept were replaced with text placeholders.';
+    renderPane({ messages: [
+      makeMessage(0),
+      { ...makeMessage(1), isToolUse: true, toolName: 'Read', content: '' },
+      { ...makeMessage(2), type: 'system', isAgentNotice: true, content: notice },
+      { ...makeMessage(3), content: 'Final answer.' },
+    ] });
+    expect(screen.getByText(notice).closest('[inert]')).toBeNull();
+    expect(screen.getByText('Final answer.')).toBeTruthy();
+  });
+
   it.each(['error', 'interrupted', 'no-final'])('keeps %s turns visible', (kind) => {
     const messages: ChatMessage[] = [makeMessage(0), { ...makeMessage(1), content: 'Working details.' }];
     if (kind === 'error') messages.push({ ...makeMessage(2), type: 'error', content: 'Connection failed.' });
-    if (kind === 'interrupted') messages.push({ ...makeMessage(2), type: 'assistant', isInterruptedNotice: true, content: 'Stopped.' });
+    if (kind === 'interrupted') messages.push({ ...makeMessage(2), type: 'system', isInterruptedNotice: true, content: 'Stopped.' });
     if (kind === 'no-final') messages.push({ ...makeMessage(2), type: 'assistant', isToolUse: true, toolName: 'Bash', toolInput: { command: 'pwd' }, content: '' });
     renderPane({ messages });
-    expect(screen.getByText('Working details.')).toBeTruthy();
+    if (kind !== 'interrupted') expect(screen.getByText('Working details.')).toBeTruthy();
     const header = document.querySelector('[data-turn-process-header] button');
-    if (header) expect(header.getAttribute('aria-expanded')).toBe('true');
+    if (header) {
+      expect(header.getAttribute('aria-expanded')).toBe(kind === 'interrupted' ? 'false' : 'true');
+      if (kind === 'interrupted') {
+        const notice = screen.getByText('The user stopped the conversation');
+        expect(notice.closest('[inert]')).toBeNull();
+        fireEvent.click(header);
+        expect(header.getAttribute('aria-expanded')).toBe('true');
+        expect(screen.getByText('Working details.').closest('[inert]')).toBeNull();
+      }
+    }
   });
 
 });
@@ -1959,6 +2041,45 @@ function toolRegressionMessages(): ChatMessage[] {
   ];
 }
 
+it('applies the latest tool preference without overwriting manual choices as results arrive', () => {
+  const [user, first] = toolRegressionMessages();
+  const pending = { ...first, toolResult: null };
+  const second = { ...pending, id: 'second', toolId: 'second', toolInput: { file_path: 'second.ts' } };
+  const options = { messages: [user, pending, second], isAssistantWorking: true };
+  const view = renderPane({ ...options, autoExpandTools: false });
+  const firstButton = screen.getByRole('button', { name: /first\.ts$/ });
+  const secondButton = screen.getByRole('button', { name: /second\.ts$/ });
+  expect(firstButton.getAttribute('aria-expanded')).toBe('false');
+  view.rerender(createPaneElement({ ...options, autoExpandTools: true }));
+  expect(firstButton.getAttribute('aria-expanded')).toBe('true');
+  expect(secondButton.getAttribute('aria-expanded')).toBe('true');
+  fireEvent.click(firstButton);
+  view.rerender(createPaneElement({ ...options, messages: [user, first, second], autoExpandTools: true }));
+  expect(firstButton.getAttribute('aria-expanded')).toBe('false');
+  view.rerender(createPaneElement({ ...options, messages: [user, first, second], autoExpandTools: false }));
+  expect(secondButton.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(secondButton);
+  view.rerender(createPaneElement({ ...options, autoExpandTools: true }));
+  expect(firstButton.getAttribute('aria-expanded')).toBe('false');
+  expect(secondButton.getAttribute('aria-expanded')).toBe('true');
+});
+
+it('follows the preference for separate task parameters and results without forcing them open', () => {
+  const [user, first] = toolRegressionMessages();
+  const messages = [user, { ...first, toolName: 'Task', toolInput: { prompt: 'Read the report' } }];
+  const pane = (autoExpandTools: boolean) => createPaneElement({ messages, autoExpandTools, isAssistantWorking: true });
+  const view = render(pane(false));
+  const expanded = () => Array.from(view.container.querySelectorAll('summary[aria-expanded]'),
+    summary => summary.getAttribute('aria-expanded'));
+  expect(expanded()).toEqual(['false', 'false']);
+  view.rerender(pane(true));
+  expect(expanded()).toEqual(['true', 'true']);
+  fireEvent.click(view.container.querySelector('summary[aria-expanded]')!);
+  expect(expanded()).toEqual(['false', 'true']);
+  view.rerender(pane(false));
+  expect(expanded()).toEqual(['false', 'false']);
+});
+
 it.each([true, false])('retains compaction next to a single tool (live=%s)', (live) => {
   const messages: ChatMessage[] = [
     ...toolRegressionMessages(),
@@ -2073,7 +2194,7 @@ it('places checkpoint-only changes at the tail and preserves incomplete-turn rev
   const element = (running: boolean) => <ChatReviewProvider project={{ name: 'workspace', displayName: 'Workspace', fullPath: '/workspace' }}
     session={{ id: 'files-session' }} onOpen={() => {}}>{createPaneElement({ messages, isAssistantWorking: running })}</ChatReviewProvider>;
   try {
-    const view = render(element(true));
+    const view = renderReview(element(true));
     await waitFor(() => expect(fetch).toHaveBeenCalled());
     expect(screen.queryByTestId('turn-changes-card')).toBeNull();
     view.rerender(element(false));
@@ -2117,6 +2238,41 @@ it.each(['generate_image', 'edit_image'])('does not restart historical unfinishe
   expect(view.container.querySelector('.generated-image-surface')).toBeNull();
 });
 
+it('keeps folded tool rows mounted without recomputing their labels for unrelated text', () => {
+  const summary = vi.spyOn(toolSummary, 'toolCallSummary');
+  try {
+    const createDiff = () => [];
+    const user = makeMessage(0);
+    const tools: ChatMessage[] = Array.from({ length: 24 }, (_, index) => ({
+      id: `read-${index}`, toolId: `read-${index}`, timestamp: user.timestamp, type: 'assistant',
+      isToolUse: true, toolName: 'Read', toolInput: { file_path: `file-${index}.ts` },
+      toolResult: { content: 'Original output', isError: false },
+    }));
+    const pane = (rows: ChatMessage[]) => createPaneElement({ messages: [user, ...rows], createDiff, isAssistantWorking: true });
+    // Mount part of the second batch before it folds. Its preceding batch is
+    // itself a synthetic row whose object is rebuilt on every stream update.
+    const view = render(pane(tools.slice(0, 14)));
+    const row = view.container.querySelector('[data-tool-id="read-12"]')!;
+    expect(row).toBeTruthy();
+    const reply = { ...makeMessage(1), isStreaming: true };
+    view.rerender(pane([...tools, reply]));
+    expect(row.closest('[inert]')).toBeTruthy();
+    summary.mockClear();
+    view.rerender(pane([...tools, { ...reply, content: 'More text' }]));
+    expect(view.container.querySelector('[data-tool-id="read-12"]')).toBe(row);
+    expect(summary.mock.calls.some(([message]) => message.toolId === 'read-12')).toBe(false);
+
+    const revised = tools.map(tool => tool.toolId === 'read-12'
+      ? { ...tool, toolResult: { content: 'Updated output', isError: false } } : tool);
+    view.rerender(pane([...revised, reply]));
+    fireEvent.click(processToggle(1));
+    fireEvent.click(row.querySelector('button')!);
+    expect(row.textContent).toContain('Updated output');
+  } finally {
+    summary.mockRestore();
+  }
+});
+
 it('shows a model-call spinner between completed tools and the next model output', () => {
   const now = '2026-11-01T00:00:00Z';
   const user: ChatMessage = { id: 'model-user', type: 'user', content: 'Inspect a file', timestamp: now };
@@ -2143,6 +2299,40 @@ it('shows a model-call spinner between completed tools and the next model output
   expect(status()).toBeNull();
 });
 
+it('folds all inspected history and current work once when generation finishes', async () => {
+  const base = toolRegressionMessages();
+  const previous: ChatMessage[] = [...base, { id: 'old-final', type: 'assistant', content: 'Previous answer.', timestamp: base[0].timestamp }];
+  const current: ChatMessage[] = [
+    { ...base[0], id: 'current-user' },
+    { ...base[1], id: 'current-tool', toolId: 'current-tool', toolInput: { file_path: 'current.ts' } },
+    { id: 'current-final', type: 'assistant', content: 'Current answer.', isStreaming: true, timestamp: base[0].timestamp },
+  ];
+  const messages = [...previous, ...current];
+  const view = renderPane({ messages, isAssistantWorking: true });
+  const headers = () => [...view.container.querySelectorAll<HTMLButtonElement>('[data-turn-process-header] button')];
+  const groups = () => [...view.container.querySelectorAll<HTMLButtonElement>('[data-process-block] > button')];
+  fireEvent.click(headers()[0]);
+  groups().forEach(button => { if (button.getAttribute('aria-expanded') === 'false') fireEvent.click(button); });
+  view.container.querySelectorAll<HTMLButtonElement>('.tool-call button[aria-expanded="false"]').forEach(button => fireEvent.click(button));
+  expect(headers().every(button => button.getAttribute('aria-expanded') === 'true')).toBe(true);
+  expect(groups().every(button => button.getAttribute('aria-expanded') === 'true')).toBe(true);
+  view.rerender(createPaneElement({ messages: [...messages], isAssistantWorking: true }));
+  expect(groups().every(button => button.getAttribute('aria-expanded') === 'true')).toBe(true);
+  const completed = [...previous, ...current.map(message => ({ ...message, isStreaming: false }))];
+  view.rerender(createPaneElement({ messages: completed }));
+  expect(headers().every(button => button.getAttribute('aria-expanded') === 'false')).toBe(true);
+  expect(groups().every(button => button.getAttribute('aria-expanded') === 'false')).toBe(true);
+  expect(await screen.findByText('Current answer.')).toBeTruthy();
+  fireEvent.click(headers()[0]); fireEvent.click(groups()[0]);
+  const tool = view.container.querySelector<HTMLButtonElement>('.tool-call button')!;
+  expect(tool.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(tool);
+  view.rerender(createPaneElement({ messages: [...completed] }));
+  expect(headers()[0].getAttribute('aria-expanded')).toBe('true');
+  expect(groups()[0].getAttribute('aria-expanded')).toBe('true');
+  expect(tool.getAttribute('aria-expanded')).toBe('true');
+});
+
 it('folds inspected work when a reply starts and allows reopening it during streaming', () => {
   const messages = toolRegressionMessages();
   const view = renderPane({ messages, isAssistantWorking: true });
@@ -2165,7 +2355,10 @@ it('folds inspected work when a reply starts and allows reopening it during stre
   view.rerender(createPaneElement({ messages: [...messages, { ...reply, isStreaming: false }] }));
   expect(turn.getAttribute('aria-expanded')).toBe('false');
   fireEvent.click(turn);
-  expect(group.getAttribute('aria-expanded')).toBe('true');
+  expect(group.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(group);
+  expect(tool.getAttribute('aria-expanded')).toBe('false');
+  fireEvent.click(tool);
   expect(tool.getAttribute('aria-expanded')).toBe('true');
 });
 

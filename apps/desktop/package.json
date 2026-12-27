@@ -53,6 +53,7 @@
         "from": ".",
         "filter": [
           "dist/**/*",
+          "companion/**/*",
           "package.json"
         ]
       }
@@ -101,6 +102,9 @@
         ]
       }
     ],
+    "dmg": {
+      "writeUpdateInfo": false
+    },
     "mac": {
       "category": "public.app-category.developer-tools",
       "icon": "resources/icons/icon.icns",
@@ -149,6 +153,7 @@
       "depends": [
         "git",
         "procps",
+        "hicolor-icon-theme",
         "libgtk-3-0",
         "libasound2",
         "libgbm1",
@@ -195,6 +200,7 @@
       "depends": [
         "git",
         "procps-ng",
+        "hicolor-icon-theme",
         "gtk3",
         "alsa-lib",
         "mesa-libgbm",

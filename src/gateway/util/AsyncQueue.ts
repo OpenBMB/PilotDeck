@@ -1,59 +1,65 @@
 /**
- * Minimal single-producer-multi-(or single-)consumer FIFO queue with an
- * async iterator surface. Used by `InProcessGateway.submitTurn` to fan-in
- * events from two sources:
- *   1. The agent session's event stream (mapped through `mapAgentEvent`).
- *   2. The elicitation channel's downstream emits (B1).
- *
- * Closing the queue terminates the iterator; pending `dequeue()` resolves
- * to `{ done: true }`. Pushing after close is a no-op.
+ * FIFO event queue for local and WebSocket Gateway streams. Normal completion
+ * drains buffered events. A transport failure discards stale events and rejects
+ * parked readers, or the next read when nobody is waiting.
  */
-export class AsyncQueue<T> {
+export class AsyncQueue<T> implements AsyncIterable<T> {
   private readonly buffer: T[] = [];
-  private readonly waiters: Array<{ resolve(value: IteratorResult<T>): void }> = [];
+  private readonly waiters: Array<{
+    resolve: (result: IteratorResult<T>) => void;
+    reject: (error: Error) => void;
+  }> = [];
   private closed = false;
-  private error: Error | undefined;
+  private error?: Error;
+
+  constructor(private readonly cancel?: () => Promise<void>, private readonly settled?: () => void) {}
 
   enqueue(value: T): void {
     if (this.closed) return;
-    if (this.waiters.length > 0) {
-      this.waiters.shift()!.resolve({ value, done: false });
-      return;
-    }
-    this.buffer.push(value);
+    const waiter = this.waiters.shift();
+    if (waiter) waiter.resolve({ done: false, value });
+    else this.buffer.push(value);
   }
 
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    while (this.waiters.length > 0) {
-      this.waiters.shift()!.resolve({ value: undefined as unknown as T, done: true });
+    this.settled?.();
+    for (const waiter of this.waiters.splice(0)) {
+      waiter.resolve({ done: true, value: undefined });
     }
   }
 
   fail(error: Error): void {
-    this.error = error;
+    if (this.closed) return;
+    this.buffer.length = 0;
+    if (!this.waiters.length) this.error = error;
+    for (const waiter of this.waiters.splice(0)) waiter.reject(error);
     this.close();
   }
 
   [Symbol.asyncIterator](): AsyncIterator<T> {
     return {
-      next: (): Promise<IteratorResult<T>> => {
-        if (this.error) {
-          const err = this.error;
-          this.error = undefined;
-          return Promise.reject(err);
-        }
-        if (this.buffer.length > 0) {
-          return Promise.resolve({ value: this.buffer.shift()!, done: false });
-        }
-        if (this.closed) {
-          return Promise.resolve({ value: undefined as unknown as T, done: true });
-        }
-        return new Promise<IteratorResult<T>>((resolve) => {
-          this.waiters.push({ resolve });
-        });
+      next: () => this.next(),
+      return: async () => {
+        const active = !this.closed;
+        this.buffer.length = 0;
+        this.error = undefined;
+        this.close();
+        if (active) await this.cancel?.();
+        return { done: true, value: undefined };
       },
     };
+  }
+
+  private next(): Promise<IteratorResult<T>> {
+    if (this.error) {
+      const error = this.error;
+      this.error = undefined;
+      return Promise.reject(error);
+    }
+    if (this.buffer.length > 0) return Promise.resolve({ done: false, value: this.buffer.shift()! });
+    if (this.closed) return Promise.resolve({ done: true, value: undefined });
+    return new Promise((resolve, reject) => this.waiters.push({ resolve, reject }));
   }
 }

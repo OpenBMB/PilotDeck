@@ -22,6 +22,7 @@ export const PLAN_MODE_ALLOWED_TOOLS = new Set([
   "structured_output",
   "agent",
   "bash",
+  "terminal",
   "task_list",
   "task_output",
   "task_wait",

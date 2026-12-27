@@ -69,6 +69,7 @@ const ERROR_AGENT_STATUS_EVENTS = new Set([
 ]);
 
 const STATUS_AGENT_STATUS_EVENTS = new Set([
+  "model_images_omitted",
   "structured_output_completed",
   "turn_aborted",
 ]);
@@ -113,11 +114,14 @@ export type WebMessage = {
   timeline?: TimelinePosition;
   /** Stable queued-input identity, used to reconcile recovered in-flight guidance. */
   queueItemId?: string;
+  isSteer?: boolean;
   /** Transcript ordering sequence for deterministic history reconciliation. */
   sequence?: number;
   toolCallId?: string;
   toolName?: string;
   requestId?: string;
+  proposedRules?: string[];
+  reviewReason?: string;
   ok?: boolean;
   text?: string;
   /** Actual generating model, without the provider prefix. */
@@ -399,6 +403,8 @@ export function applyWebGatewayEvent(
         requestId: event.requestId,
         toolName: event.toolName,
         payload: event.payload,
+        ...(event.proposedRules ? { proposedRules: event.proposedRules } : {}),
+        ...(event.reviewReason ? { reviewReason: event.reviewReason } : {}),
         source: "live",
       };
       return {

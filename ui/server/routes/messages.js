@@ -71,7 +71,10 @@ router.get('/:sessionId/messages', async (req, res) => {
     return res.json({
       messages,
       ...(req.query.includeModelContext === 'true' ? { modelContext: result.modelContext ?? null } : {}),
-      ...(req.query.includeModelContext === 'summary' ? { contextBreakdown: result.modelContext?.breakdown ?? null } : {}),
+      ...(req.query.includeModelContext === 'summary' ? {
+        contextBreakdown: result.modelContext?.breakdown ?? null,
+        lastTurnUsage: result.lastTurnUsage ?? null,
+      } : {}),
       ...(result.stream ? { stream: { active: result.stream.active, runId: result.stream.runId,
         messages: result.stream.events.flatMap(event => gatewayEventToFrames(event, sessionId, 'pilotdeck')),
       } } : {}),
@@ -194,6 +197,8 @@ function mapWebMessageToNormalized(message, sessionId) {
     ...(message.blockId ? { blockId: message.blockId } : {}),
     ...(message.turnTiming ? { turnTiming: message.turnTiming } : {}),
     ...(message.timeline ? { timeline: message.timeline, isFinal: true } : {}),
+    ...(message.queueItemId ? { queueItemId: message.queueItemId } : {}),
+    ...(message.isSteer ? { isSteer: true } : {}),
     sessionId,
     timestamp: message.createdAt,
     provider: message.provider || 'pilotdeck',
@@ -298,6 +303,15 @@ function mapWebMessageToNormalized(message, sessionId) {
         payload: message.payload,
       });
     case 'status':
+      if (payload.event === 'model_images_omitted' && payload.detail?.visible !== false) {
+        return createNormalizedMessage({
+          ...base,
+          id: turnId ? `model-images-omitted:${turnId}` : base.id,
+          kind: 'agent_notice',
+          content: message.text || '',
+          contentI18n: message.contentI18n,
+        });
+      }
       return createNormalizedMessage({
         ...base,
         kind: 'status',

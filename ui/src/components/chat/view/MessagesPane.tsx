@@ -57,6 +57,8 @@ type DiffLine = { type: string; content: string; lineNum: number };
 
 type MessagesPaneProps = {
   scrollContainerRef: RefObject<HTMLDivElement>;
+  emptyState?: ReactNode;
+  allowReply?: boolean;
   showReturnToLatest?: boolean;
   onResumeScroll?: () => void;
   onPauseScroll?: (messageKey?: string) => void;
@@ -86,6 +88,7 @@ type MessagesPaneProps = {
     suggestion: PilotDeckPermissionSuggestion,
   ) => SessionPermissionGrantResult | null | undefined;
   autoExpandTools?: boolean;
+  autoScrollToBottom?: boolean;
   showThinking?: boolean;
   inlineThinking?: boolean;
   setInput: Dispatch<SetStateAction<string>>;
@@ -363,6 +366,8 @@ function isForkedChatSession(session: ProjectSession | null): boolean {
 function MessagesPane({
   scrollContainerRef,
   showReturnToLatest = false,
+  emptyState,
+  allowReply = true,
   onResumeScroll,
   onPauseScroll,
   isLoadingSessionMessages,
@@ -387,6 +392,7 @@ function MessagesPane({
   onShowSettings,
   onGrantSessionToolPermission,
   autoExpandTools,
+  autoScrollToBottom,
   showThinking,
   inlineThinking,
   setInput,
@@ -468,14 +474,16 @@ function MessagesPane({
     }
     return 'no-input';
   }, [chatMessages, getMessageKey]);
-  // A new submission ends deliberate openings from the preceding turn. Reset
-  // before committing children so no stale expanded frame flashes on screen.
+  // A new submission or generation completion closes inspected history too.
+  // Reset before committing children so no stale expanded frame flashes.
   const disclosureEpoch = `${messageWindowScope}:${latestInputKey}:${sendingInputs.at(-1)?.id ?? ''}`;
-  const [expansionEpoch, setExpansionEpoch] = useState(disclosureEpoch);
-  if (expansionEpoch !== disclosureEpoch) {
-    setExpansionEpoch(disclosureEpoch);
-    setExpandedProcessRows(new Map());
-    setExpandedToolSections(new Map());
+  const [expansionPhase, setExpansionPhase] = useState({ epoch: disclosureEpoch, working: isAssistantWorking });
+  if (expansionPhase.epoch !== disclosureEpoch || expansionPhase.working !== isAssistantWorking) {
+    setExpansionPhase({ epoch: disclosureEpoch, working: isAssistantWorking });
+    if (expansionPhase.epoch !== disclosureEpoch || (expansionPhase.working && !isAssistantWorking)) {
+      setExpandedProcessRows(new Map());
+      setExpandedToolSections(new Map());
+    }
   }
 
   const isToolSectionExpanded = useCallback((sectionKey: string, defaultExpanded = false) => (
@@ -529,7 +537,7 @@ function MessagesPane({
   }, [subagentActivities]);
   const subagentThinkingByIdRef = useRef(new Map<string, string>());
   const subagentThinkingById = (() => {
-    if (!sessionId || !sessionStore) {
+    if (!showThinking || !sessionId || !sessionStore) {
       if (subagentThinkingByIdRef.current.size === 0) return subagentThinkingByIdRef.current;
       subagentThinkingByIdRef.current = new Map();
       return subagentThinkingByIdRef.current;
@@ -859,10 +867,12 @@ function MessagesPane({
     if (mounted) mountedItemKeys.current.add(itemKey); else mountedItemKeys.current.delete(itemKey);
   }, []);
   const handleMeasuredItemHeight = useCallback((itemKey: string, height: number, signature: string, toolLayout: Map<string, boolean>) => {
-    const normalizedHeight = Math.max(0, Math.ceil(height));
+    // Preserve fractional CSS pixels at Windows display scales. Rounding each
+    // row independently accumulates visible drift across virtual windows.
+    const normalizedHeight = Math.max(0, height);
     const current = measuredHeightsRef.current.get(itemKey);
     const currentHeight = current?.height;
-    if (current?.signature === signature && current.toolLayout === toolLayout && currentHeight !== undefined && (currentHeight === normalizedHeight || (currentHeight > 0 && normalizedHeight > 0 && Math.abs(currentHeight - normalizedHeight) < 2))) {
+    if (current?.signature === signature && current.toolLayout === toolLayout && currentHeight !== undefined && Math.abs(currentHeight - normalizedHeight) < 0.01) {
       return;
     }
 
@@ -962,9 +972,6 @@ function MessagesPane({
 
   const renderMessageItem = useCallback((item: KeyedRenderableMessageItem) => {
     const previousMessage = item.renderIndex > 0 ? keyedMessageItems[item.renderIndex - 1].message : null;
-    const nextMessage = item.renderIndex < keyedMessageItems.length - 1
-      ? keyedMessageItems[item.renderIndex + 1].message
-      : null;
     const isLast = !isAssistantWorking && item.renderIndex === keyedMessageItems.length - 1;
     const forkCarriedMessageCount = countForkCarriedMessages(
       renderableMessages,
@@ -1005,6 +1012,8 @@ function MessagesPane({
       return true;
     })();
 
+    // Trace children own their tool details. The parent owns the process
+    // disclosure and attachments, which are rebuilt on each streaming update.
     const renderRow = (rowItem: RenderableMessageItem, inTrace = false) => rowItem.message.isCompactBoundary ? (
       <CompactProcessRow message={rowItem.message} running={Boolean(item.turnTrace?.isLive)} />
     ) : rowItem.mediaArtifact ? (
@@ -1015,10 +1024,18 @@ function MessagesPane({
         message={rowItem.message}
         animateTextOnMount={liveReplyKeys.has(getIntrinsicMessageKey(rowItem.message) || "")}
         presentedReplyKeys={presentedReplyKeys}
-        prevMessage={previousMessage}
-        nextMessage={nextMessage}
-        beforeProcessAttachments={rowItem.beforeProcessAttachments}
-        afterProcessAttachments={rowItem.afterProcessAttachments}
+        prevMessageType={previousMessage?.type ?? null}
+        {...((!inTrace || rowItem.message.isSubagentContainer) && {
+          beforeProcessAttachments: rowItem.beforeProcessAttachments,
+          afterProcessAttachments: rowItem.afterProcessAttachments,
+          isProcessExpanded,
+          onProcessExpandedChange: handleProcessExpandedChange,
+          onOpenSubagentDetail: handleOpenSubagentDetail,
+          subagentActivityById,
+          subagentThinkingById,
+          onFork,
+          onRegenerate,
+        })}
         provider={provider}
         selectedProject={selectedProject}
         createDiff={createDiff}
@@ -1028,16 +1045,11 @@ function MessagesPane({
         autoExpandTools={Boolean(autoExpandTools && item.renderIndex > latestUserRenderIndex && !sendingInputs.length)}
         showThinking={showThinking}
         inlineThinking={inlineThinking}
-        isProcessExpanded={isProcessExpanded}
-        onProcessExpandedChange={handleProcessExpandedChange}
+        autoScrollToBottom={autoScrollToBottom}
         isToolSectionExpanded={isToolSectionExpanded}
         onToolSectionExpandedChange={handleToolSectionExpandedChange}
-        onOpenSubagentDetail={handleOpenSubagentDetail}
-        subagentActivityById={subagentActivityById}
-        subagentThinkingById={subagentThinkingById}
         isSessionRunning={isAssistantWorking && (!inTrace || Boolean(item.turnTrace?.isLive))}
         sessionRuntimeState={inTrace && !item.turnTrace?.isLive ? 'inactive' : messageSessionRuntimeState}
-        onFork={onFork}
         forkCarriedMessageCount={forkCarriedMessageCount}
         forkDisabled={forkDisabled}
         showAssistantActions={!inTrace && showAssistantActions}
@@ -1047,7 +1059,6 @@ function MessagesPane({
           && !inTrace
           && item.itemKey === lastUserMessageItemKey
         )}
-        onRegenerate={onRegenerate}
       />
     );
 
@@ -1098,6 +1109,7 @@ function MessagesPane({
     latestUserRenderIndex,
     getMessageKey,
     autoExpandTools,
+    autoScrollToBottom,
     activeRunId,
     createDiff,
     handleMeasuredItemHeight,
@@ -1230,8 +1242,11 @@ function MessagesPane({
         ref={scrollContainerRef}
         data-chat-search-surface
         data-stream-scroll-viewport
+        tabIndex={0}
+        role="region"
+        aria-label={t('session.conversation', { defaultValue: 'Conversation' })}
         style={{ overflowAnchor: 'none' }}
-        className="chat-panel-scrollbar h-full overflow-y-auto overflow-x-hidden bg-white dark:bg-neutral-950"
+        className="chat-panel-scrollbar h-full overflow-y-auto overflow-x-hidden bg-white outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-neutral-400 dark:bg-neutral-950"
       >
       {hasSessionLoadError ? (
         <div className="mx-auto flex h-full max-w-[720px] flex-col items-center justify-center gap-3 px-6 py-10 text-center">
@@ -1259,7 +1274,7 @@ function MessagesPane({
             <span>{t('loading', { defaultValue: 'Loading...' })}</span>
           </div>
         </div>
-      ) : isNewConversationEmpty ? (
+      ) : isEmpty && emptyState ? emptyState : isNewConversationEmpty ? (
         <div className="mx-auto flex h-full max-w-[720px] flex-col items-center justify-center gap-4 px-6 py-10 text-center">
           <div className="text-[15px] font-medium text-neutral-900 dark:text-neutral-100">
             {selectedProject
@@ -1385,7 +1400,7 @@ function MessagesPane({
         </div>
       )}
 
-      <AssistantReplyQuoteAction />
+      {allowReply && <AssistantReplyQuoteAction />}
       {openSubagentId ? (
         <SubagentDetailModal
           subagentId={openSubagentId}
@@ -1397,6 +1412,9 @@ function MessagesPane({
           createDiff={createDiff}
           onFileOpen={onFileOpen}
           showThinking={showThinking}
+          inlineThinking={inlineThinking}
+          autoScrollToBottom={autoScrollToBottom}
+          autoExpandTools={autoExpandTools}
           isRunning={isOpenSubagentRunning}
           onClose={() => setOpenSubagentId(null)}
         />
@@ -1470,7 +1488,7 @@ function getLiveStatusStep(
   const retryProgress = (workingStatus as any)?.retryProgress;
   if (retryProgress) {
     const parts: string[] = [];
-    const retryReasons = ['network_error', 'server_error', 'continuation', 'rate_limit', 'overloaded', 'zero_usage'];
+    const retryReasons = ['network_error', 'server_error', 'continuation', 'rate_limit', 'overloaded', 'zero_usage', 'fallback'];
     if (retryReasons.includes(retryProgress.reason)) parts.push(t(`working.retryReasons.${retryProgress.reason}`));
     if (retryProgress.provider) parts.push(retryProgress.provider);
     if (retryProgress.model) parts.push(retryProgress.model);

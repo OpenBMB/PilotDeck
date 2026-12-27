@@ -5,6 +5,7 @@ import { afterEach, expect, it } from 'vitest';
 import { createTestI18n } from '../../../../i18n/testInstance';
 import MessageRow from '../MessageRow';
 import MessageComponent from './MessageComponent';
+import ConversationError from './ConversationError';
 import { conversationError } from '../../utils/conversationErrors';
 
 afterEach(cleanup);
@@ -30,8 +31,8 @@ it.each(['current', 'legacy'])('keeps raw diagnostic details collapsed in the %s
   const i18n = await createTestI18n();
   const message = { type: 'error', content: 'HTTP 429: provider response\nrequest_id=diagnostic-123\n{"error":"rate_limit"}', timestamp: 0 };
   render(<I18nextProvider i18n={i18n}>{renderer === 'current'
-    ? <MessageRow message={message} prevMessage={null} provider="pilotdeck" selectedProject={null} createDiff={() => []} />
-    : <MessageComponent message={message} prevMessage={null} provider="pilotdeck" createDiff={() => []} />}</I18nextProvider>);
+    ? <MessageRow message={message} prevMessageType={null} provider="pilotdeck" selectedProject={null} createDiff={() => []} />
+    : <MessageComponent message={message} prevMessageType={null} provider="pilotdeck" createDiff={() => []} />}</I18nextProvider>);
   expect(screen.getByRole('alert').textContent).toContain('The model service is limiting requests');
   const disclosure = document.querySelector('details')!;
   expect(disclosure.open).toBe(false);
@@ -78,4 +79,50 @@ it('keeps namespaced model-request diagnostics behind the friendly summary', asy
   expect(error.title).toBe(t('conversationError.rateLimit.title'));
   expect(error.title).not.toContain('raw-provider-response');
   expect(error.details).toContain('trace-123');
+});
+
+it('shows which scheduled-task tool needs authorization and how to respond', async () => {
+  const i18n = await createTestI18n('zh-CN');
+  const error = conversationError({
+    type: 'error', timestamp: 0, content: 'Authorization is required for web_search.',
+    errorCode: 'cron_permission_required',
+    contentI18n: { key: 'alwaysOn:cron.authorization.required', params: { tool: 'web_search' } },
+    userHintI18n: { key: 'alwaysOn:cron.authorization.retry' },
+  }, i18n.getFixedT('zh-CN', 'chat'));
+  expect(error.title).toBe('工具 web_search 需要授权。');
+  expect(error.hint).toContain('立即运行');
+});
+
+it.each([
+  ['agentStatus.toolCallRecoveryExhausted.message', undefined, '模型返回的工具参数不完整'],
+  ['conversationError.toolCall.title', 5, '模型返回的工具参数不完整'],
+  ['conversationError.invalidToolCall.title', 2, '模型返回的工具参数格式有误'],
+])('explains tool recovery from %s and shows the actual retry count when available', async (key, retryCount, title) => {
+  const i18n = await createTestI18n('zh-CN');
+  const content = 'Recovered tool call still looked repaired/truncated after max-output recovery was exhausted.';
+  render(<I18nextProvider i18n={i18n}><ConversationError message={{ type: 'error', timestamp: 0, content,
+    contentI18n: { key: `chat:${key}`, params: { message: content, retryCount } } }} /></I18nextProvider>);
+  const summary = screen.getByRole('alert').querySelector('p')!.textContent!;
+  expect(summary).toContain(title);
+  expect(summary).not.toContain(content);
+  if (retryCount) expect(summary).toContain(`已重试 ${retryCount} 次`);
+  else expect(summary).not.toContain('已重试');
+  expect(document.querySelector('details pre')!.textContent).toContain(content);
+});
+
+it.each([
+  [{ reason: 'stream_interrupted' }, 'stream'],
+  [{ reason: 'unknown_finish' }, 'unknownFinish'],
+  [{ modelErrorCode: 'server_error', status: 502 }, 'server'],
+  [{ modelErrorCode: 'dns_error' }, 'network'],
+  [{ modelErrorCode: 'max_output_reached' }, 'outputLimit'],
+])('classifies the provider diagnostic independently of appended advice', async (fields, kind) => {
+  const i18n = await createTestI18n();
+  const t = i18n.getFixedT('en', 'chat');
+  const error = conversationError({ type: 'error', timestamp: 0, content: 'Unexpected EOF.\n\nAction: Check network and timeout.',
+    contentI18n: { key: 'chat:agentStatus.modelRequestFailed.message', params: {
+      providerMessage: 'Unexpected EOF.', retryCount: 3, ...fields,
+    } } }, t);
+  expect(error.title).toBe(t(`conversationError.${kind}.title`));
+  expect(error.retryCount).toBe(3);
 });

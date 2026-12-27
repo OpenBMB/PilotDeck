@@ -78,7 +78,7 @@ export function createSessionTitleGenerator(
             turnId,
           },
         },
-        { signal: combinedSignal, requestContext: { sessionId, turnId, purpose: "session-title" } },
+        { signal: combinedSignal },
       );
 
       return parseGeneratedTitle(response.content);

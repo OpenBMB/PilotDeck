@@ -27,6 +27,7 @@ export type MessageKind =
   | 'error'
   | 'complete'
   | 'status'
+  | 'agent_notice'
   | 'permission_request'
   | 'permission_cancelled'
   | 'session_created'
@@ -114,6 +115,7 @@ export interface NormalizedMessage {
    * `pilotdeck-bridge.js#tool_call_finished` and `chatPermissions.ts`.
    */
   errorCode?: string;
+  autoApproved?: boolean;
   resultPath?: string;
   text?: string;
   tokens?: number;
@@ -218,6 +220,8 @@ export interface SessionSlot {
   _lastRealtimeRef: NormalizedMessage[];
   status: SessionStatus;
   fetchedAt: number;
+  /** Owner-provided version confirmed by the last task-history read. */
+  historyRevision?: string;
   lastError: string | null;
   total: number;
   hasMore: boolean;
@@ -227,8 +231,8 @@ export interface SessionSlot {
   tokenUsage: unknown;
   /** Monotonic id assigned when a server-history request starts. */
   _serverRequestGeneration: number;
-  /** Latest server-history response that was successfully applied. */
-  _serverAppliedGeneration: number;
+  /** Minimum authoritative response generation for the current history window. */
+  _serverWindowGeneration: number;
   /** Explicit full-history load currently responsible for `status=loading`. */
   _serverLoadingGeneration: number | null;
 }
@@ -289,7 +293,7 @@ function createEmptySlot(): SessionSlot {
     offset: 0,
     tokenUsage: null,
     _serverRequestGeneration: 0,
-    _serverAppliedGeneration: 0,
+    _serverWindowGeneration: 0,
     _serverLoadingGeneration: null,
   };
 }
@@ -382,7 +386,8 @@ function isUnconfirmedUserMessage(message: NormalizedMessage): boolean {
   return message.kind === 'text'
     && message.role === 'user'
     && !message.isSteer
-    && (message.id.startsWith('local_') || Boolean(message.queueItemId));
+    && (message.id.startsWith('local_') || Boolean(message.queueItemId)
+      || (message.sessionId?.startsWith('cron:') && message.id === `cron-input:${getMessageTurnId(message)}`));
 }
 
 function captureOptimisticUserServerTail(
@@ -1200,7 +1205,7 @@ export function computeMerged(server: NormalizedMessage[], realtime: NormalizedM
   if (!server.some(isTimelineMessage) && !realtime.some(isTimelineMessage)) return computeLegacyMerged(server, realtime);
   const timeline = new SessionTimeline();
   for (const message of [...server, ...realtime]) timeline.apply(message);
-  return mergeTimeline(computeLegacyMerged(server.filter(m => !isTimelineMessage(m)), realtime.filter(m => !isTimelineMessage(m))), timeline.values(null));
+  return mergeTimeline(computeLegacyMerged(server, realtime.filter(m => !isTimelineMessage(m))), timeline.values(null));
 }
 
 function computeLegacyMerged(server: NormalizedMessage[], realtime: NormalizedMessage[]): NormalizedMessage[] {
@@ -1423,15 +1428,18 @@ function findLatestToolResultIndex(messages: NormalizedMessage[], toolId: string
 
 /** Carry UI identity through the server's confirmation of a displayed stream. */
 export function inheritMessageRenderKeys(previous: NormalizedMessage[], next: NormalizedMessage[]): NormalizedMessage[] {
-  const candidates = previous.filter((message) => message.renderKey);
+  // Streaming updates normally retain every existing key. Exclude those
+  // before matching unkeyed history rows against pending confirmations.
+  if (!previous.length || !next.length) return next;
+  const used = new Set<string>();
+  for (const message of next) {
+    if (message.renderKey) used.add(message.renderKey);
+  }
+  const candidates = previous.filter((message) => message.renderKey && !used.has(message.renderKey));
   if (candidates.length === 0) return next;
-  const used = new Set(next.flatMap((message) => message.renderKey ? [message.renderKey] : []));
   let changed = false;
   const result = next.map((message) => {
-    if (message.renderKey) {
-      used.add(message.renderKey);
-      return message;
-    }
+    if (message.renderKey) return message;
     const match = candidates.find((candidate) => {
       if (!candidate.renderKey || used.has(candidate.renderKey)) return false;
       if (candidate.id === message.id) return true;
@@ -1467,7 +1475,7 @@ function recomputeMergedIfNeeded(slot: SessionSlot): boolean {
     slot.timelineServerRef = slot.serverMessages;
   }
   slot.merged = inheritMessageRenderKeys(slot.merged, mergeTimeline(
-    computeLegacyMerged(slot.serverMessages.filter(m => !isTimelineMessage(m)), slot.realtimeMessages.filter(m => !isTimelineMessage(m))),
+    computeLegacyMerged(slot.serverMessages, slot.realtimeMessages.filter(m => !isTimelineMessage(m))),
     timeline.values(),
   ));
   return true;
@@ -1482,7 +1490,7 @@ function forceRecomputeMerged(slot: SessionSlot): void {
     slot.timelineServerRef = slot.serverMessages;
   }
   slot.merged = inheritMessageRenderKeys(slot.merged, mergeTimeline(
-    computeLegacyMerged(slot.serverMessages.filter(m => !isTimelineMessage(m)), slot.realtimeMessages.filter(m => !isTimelineMessage(m))),
+    computeLegacyMerged(slot.serverMessages, slot.realtimeMessages.filter(m => !isTimelineMessage(m))),
     timeline.values(),
   ));
 }
@@ -1698,6 +1706,8 @@ export function useSessionStore() {
 
   const has = useCallback((sessionId: string) => storeRef.current.has(sessionId), []);
 
+  const historyRequestsRef = useRef(new Map<string, Promise<SessionSlot | null | undefined>>());
+
   /**
    * Fetch messages from the unified endpoint and populate serverMessages.
    */
@@ -1714,13 +1724,34 @@ export function useSessionStore() {
       offset?: number;
       direction?: 'forward' | 'backward';
       includeFromId?: string;
+      afterRestore?: boolean;
     } = {},
   ) => {
     const slot = getSlot(sessionId, 'history');
     historyCache.beginHistory(sessionId);
     const requestGeneration = slot._serverRequestGeneration + 1;
     slot._serverRequestGeneration = requestGeneration;
+    if (opts.afterRestore) {
+      // Discard the abandoned branch before awaiting HTTP, so live input or
+      // stream frames received on the restored branch survive the read.
+      slot.serverMessages = [];
+      slot.realtimeMessages = [];
+      slot.activityMessages = [];
+      slot.subagentDetailMessages.clear();
+      slot.subagentLinks.clear();
+      slot.timeline = undefined;
+      slot.total = 0;
+      slot.hasMore = false;
+      slot.offset = 0;
+      slot.historyCursor = undefined;
+      slot.fetchedAt = 0;
+      slot.tokenUsage = null;
+      recomputeMergedIfNeeded(slot);
+    }
+    // A revisit supersedes the previous visit before either HTTP response arrives.
+    slot._serverWindowGeneration = requestGeneration;
     slot._serverLoadingGeneration = requestGeneration;
+    historyRequestsRef.current.delete(sessionId);
     slot.status = 'loading';
     notify(sessionId, 'history');
 
@@ -1756,8 +1787,7 @@ export function useSessionStore() {
       }
 
       const data = await response.json();
-      if (requestGeneration < slot._serverAppliedGeneration) return slot;
-      slot._serverAppliedGeneration = requestGeneration;
+      if (requestGeneration !== slot._serverWindowGeneration) return;
       if (Array.isArray(data.stream?.messages)) applyTimelineFrames(slot, data.stream.messages);
       const messages: NormalizedMessage[] = data.messages || [];
       reconcileTimelineHistory(slot, messages, !data.hasMore && (opts.offset ?? 0) === 0);
@@ -1795,7 +1825,7 @@ export function useSessionStore() {
       historyCache.confirmHistory(sessionId, slot, Boolean(data.stream?.messages?.length));
       return slot;
     } catch (error) {
-      if (slot._serverLoadingGeneration !== requestGeneration) return slot;
+      if (slot._serverLoadingGeneration !== requestGeneration) return;
       slot._serverLoadingGeneration = null;
       console.error(`[SessionStore] fetch failed for ${sessionId}:`, error);
       slot.status = 'error';
@@ -1810,7 +1840,6 @@ export function useSessionStore() {
   /**
    * Load older (paginated) messages and prepend to serverMessages.
    */
-  const historyRequestsRef = useRef(new Map<string, Promise<SessionSlot | null>>());
   const fetchMore = useCallback(async (
     sessionId: string,
     opts: {
@@ -1824,13 +1853,15 @@ export function useSessionStore() {
     } = {},
   ) => {
     const slot = getSlot(sessionId, 'history');
+    if (slot._serverLoadingGeneration !== null) return;
     if (!slot.hasMore) return slot;
     const pending = historyRequestsRef.current.get(sessionId);
     if (pending) return pending;
     historyCache.beginHistory(sessionId);
     const request = (async () => {
-      const appliedGeneration = slot._serverAppliedGeneration;
+      const windowGeneration = slot._serverWindowGeneration;
       const requestedCursor = slot.historyCursor;
+      const currentPage = () => slot._serverWindowGeneration === windowGeneration && slot.historyCursor === requestedCursor;
 
       const params = new URLSearchParams();
       if (opts.provider) params.append('provider', opts.provider);
@@ -1864,7 +1895,7 @@ export function useSessionStore() {
         }
         const data = await response.json();
         const olderMessages: NormalizedMessage[] = data.messages || [];
-        if (slot._serverAppliedGeneration !== appliedGeneration || slot.historyCursor !== requestedCursor) return slot;
+        if (!currentPage()) return;
 
         // Prepend older messages (they're earlier in the conversation)
         const existing = new Set(slot.serverMessages.map(message => message.id));
@@ -1889,6 +1920,7 @@ export function useSessionStore() {
         historyCache.confirmHistory(sessionId, slot, Boolean(data.stream?.messages?.length));
         return slot;
       } catch (error) {
+        if (!currentPage()) return;
         console.error(`[SessionStore] fetchMore failed for ${sessionId}:`, error);
         return null;
       }
@@ -1977,6 +2009,11 @@ export function useSessionStore() {
       return prefix.filter((message) => !belongsToReplacedTurn(message));
     };
 
+    // The gateway committed the edit. A read started on the previous branch
+    // can still return discarded transcript rows or a cursor reset.
+    slot._serverWindowGeneration = ++slot._serverRequestGeneration;
+    slot._serverLoadingGeneration = null;
+    historyRequestsRef.current.delete(sessionId);
     const previousServerMessageCount = slot.serverMessages.length;
     slot.timeline?.removeTurn(replacedTurnId);
     slot.serverMessages = truncateAtTurn(slot.serverMessages);
@@ -2272,6 +2309,7 @@ export function useSessionStore() {
       afterRestore?: boolean;
     } = {},
   ) => {
+    if (opts.afterRestore) return fetchFromServer(sessionId, opts);
     const slot = getSlot(sessionId, 'history');
     historyCache.beginHistory(sessionId);
     const requestGeneration = slot._serverRequestGeneration + 1;
@@ -2302,33 +2340,27 @@ export function useSessionStore() {
       }
       const data = await response.json();
       const incomingMessages = data.messages || [];
-      if (requestGeneration < slot._serverAppliedGeneration) return;
-      // A just-opened session may still have its authoritative full-history
-      // request in flight. An empty background refresh is commonly the
-      // transcript-commit race described below, so it must not supersede that
-      // load merely because the refresh started later.
-      if (
-        incomingMessages.length === 0
-        && slot._serverLoadingGeneration !== null
-        && requestGeneration > slot._serverLoadingGeneration
-      ) {
+      if (requestGeneration < slot._serverWindowGeneration) return;
+      // A commit-race refresh can carry live frames before transcript rows are
+      // readable. Keep the confirmed window and its in-flight reads intact.
+      if (incomingMessages.length === 0 && (slot.serverMessages.length > 0 || slot._serverLoadingGeneration !== null)) {
+        if (Array.isArray(data.stream?.messages) && data.stream.messages.length > 0) {
+          applyTimelineFrames(slot, data.stream.messages);
+          forceRecomputeMerged(slot);
+          notify(sessionId, 'history');
+          historyCache.confirmHistory(sessionId, slot, true);
+        }
         return;
       }
-      slot._serverAppliedGeneration = requestGeneration;
+      slot._serverWindowGeneration = requestGeneration;
+      historyRequestsRef.current.delete(sessionId);
       if (Array.isArray(data.stream?.messages)) applyTimelineFrames(slot, data.stream.messages);
-      // Don't overwrite existing server messages with empty response
-      // (race condition: server hasn't committed yet after stop/complete).
-      if (opts.afterRestore) {
-        slot.realtimeMessages = [];
-        slot.activityMessages = [];
-        slot.timeline = undefined;
-      }
-      if (opts.afterRestore || incomingMessages.length > 0 || slot.serverMessages.length === 0) {
-        reconcileTimelineHistory(slot, incomingMessages, !data.hasMore);
-        const previousById = new Map(slot.serverMessages.map(message => [message.id, message]));
-        slot.serverMessages = enrichConfirmedUsers(incomingMessages, slot.realtimeMessages)
-          .map(message => preserveUserInputs(message, previousById.get(message.id)));
-      }
+      reconcileTimelineHistory(slot, incomingMessages, !data.hasMore);
+      const previousById = new Map(slot.serverMessages.map(message => [message.id, message]));
+      slot.serverMessages = enrichConfirmedUsers(incomingMessages, slot.realtimeMessages)
+        .map(message => preserveUserInputs(message, previousById.get(message.id)));
+      slot.offset = incomingMessages.length;
+      slot.historyCursor = data.nextCursor;
       slot.total = data.total ?? slot.serverMessages.length;
       slot.hasMore = Boolean(data.hasMore);
       slot.fetchedAt = Date.now();
@@ -2360,13 +2392,13 @@ export function useSessionStore() {
       historyCache.confirmHistory(sessionId, slot, Boolean(data.stream?.messages?.length));
       return slot;
     } catch (error) {
-      if (requestGeneration < slot._serverAppliedGeneration) return;
+      if (requestGeneration < slot._serverWindowGeneration) return;
       console.error(`[SessionStore] refresh failed for ${sessionId}:`, error);
       return null;
     } finally {
       historyCache.endHistory(sessionId);
     }
-  }, [getSlot, notify, historyCache]);
+  }, [fetchFromServer, getSlot, notify, historyCache]);
 
   /**
    * Update session status.

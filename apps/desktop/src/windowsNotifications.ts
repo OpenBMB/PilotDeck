@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { notificationIconPath } from './windowsNotificationIcon';
 
 export const TOAST_ACTIVATOR_CLSID = '{785E87AC-C88F-49ED-99B6-6617D2B67638}';
 
@@ -15,10 +16,12 @@ export async function registerWindowsNotifications(appId: string, displayName = 
   if (process.env.PORTABLE_EXECUTABLE_FILE || process.env.PORTABLE_EXECUTABLE_DIR) return;
   // IconUri is an image asset, not an executable resource reference. The Start
   // Menu shortcut can use an EXE icon, but Notification Center needs a PNG.
-  const iconPath = app.isPackaged
+  const png = app.isPackaged
     ? path.join(process.resourcesPath, 'icons', 'icon.png')
     : path.join(__dirname, '..', 'resources', 'icons', 'icon.png');
-  if (!fs.existsSync(iconPath)) throw new Error('PilotDeck notification icon is missing');
+  if (!fs.existsSync(png)) throw new Error('PilotDeck notification icon is missing');
+  const versioned = app.isPackaged && notificationIconPath(png);
+  const iconPath = versioned && fs.existsSync(versioned) ? versioned : png;
   const programs = path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs');
   fs.mkdirSync(programs, { recursive: true });
   const shortcut = path.join(programs, `${displayName}.lnk`);

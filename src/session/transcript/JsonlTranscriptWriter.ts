@@ -158,8 +158,8 @@ export class JsonlTranscriptWriter implements AgentTranscriptWriter {
       (entry.boundary.kind === "restore" || (entry.boundary.kind === "compact" && entry.boundary.subtype === "compact_boundary"));
     this.sequence = Math.max(this.sequence, entry.sequence);
     this.lastEntryId = entry.entryId ?? this.lastEntryId;
+    // close() stops admission above, but must drain every accepted append.
     this.writeChain = this.writeChain.then(async () => {
-      if (this.closed) return;
       await mkdir(dirname(this.options.path), { recursive: true, mode: 0o700 });
       await this.prepareTail();
       await appendFile(this.options.path, line, { encoding: "utf8", mode: 0o600, flush });
@@ -279,7 +279,7 @@ export class JsonlTranscriptWriter implements AgentTranscriptWriter {
     return {
       sessionId,
       turnId,
-      sequence: ++this.sequence,
+      sequence: this.sequence + 1,
       createdAt: this.now().toISOString(),
       entryId: randomUUID(),
       parentEntryId: this.lastEntryId,

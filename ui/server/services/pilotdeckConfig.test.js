@@ -14,10 +14,12 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fileSymlinkOrSkip } from '../test-support/symlink.js';
 import { parse as parseYaml } from 'yaml';
+import { parseMemoryConfig } from '../../../src/pilot/config/parseMemoryConfig.js';
 import {
     applyConfigToProcessEnv,
     buildDefaultPilotDeckConfig,
     buildMemoryLlmOptions,
+    buildMemoryDefaults,
     buildRuntimeEnv,
     configRevision,
     normalizePilotDeckConfig,
@@ -33,6 +35,25 @@ import {
 } from './pilotdeckConfig.js';
 
 const tempDirs = [];
+
+it('keeps Web memory defaults aligned with nested Gateway schedule configuration', () => {
+    const config = { memory: { enabled: true, autoIndexIntervalMinutes: 45,
+        schedule: { reasoningMode: 'accuracy_first', autoIndexIntervalMinutes: 1, autoDreamIntervalMinutes: 0 } } };
+    const expected = { reasoningMode: 'accuracy_first', autoIndexIntervalMinutes: 1, autoDreamIntervalMinutes: 0 };
+    expect(normalizePilotDeckConfig(config).memory).toMatchObject(expected);
+    expect(buildMemoryDefaults(config).defaultIndexingSettings).toEqual(expected);
+    // A partial nested schedule replaces legacy flat fields, as in parseMemoryConfig.
+    expect(buildMemoryDefaults({ memory: { autoIndexIntervalMinutes: 45, schedule: { reasoningMode: 'accuracy_first' } } }).defaultIndexingSettings)
+        .toEqual({ reasoningMode: 'accuracy_first', autoIndexIntervalMinutes: 30, autoDreamIntervalMinutes: 60 });
+    expect(buildMemoryDefaults({ memory: { autoIndexIntervalMinutes: 45, schedule: {} } }).defaultIndexingSettings.autoIndexIntervalMinutes).toBe(45);
+    for (const memory of [config.memory, { autoIndexIntervalMinutes: 45, schedule: { reasoningMode: 'accuracy_first' } },
+        { autoIndexIntervalMinutes: 45, schedule: {} }, { autoIndexIntervalMinutes: 45 }]) {
+        const parsed = parseMemoryConfig(memory, [], '/tmp/synthetic-memory');
+        expect(buildMemoryDefaults({ memory }).defaultIndexingSettings).toEqual({
+            reasoningMode: 'answer_first', autoIndexIntervalMinutes: 30, autoDreamIntervalMinutes: 60, ...parsed.schedule,
+        });
+    }
+});
 
 it('keeps search template references editable without exposing literal secrets or unrelated credentials', () => {
     const result = maskSecrets({ apiKey: '{{apiKey}}', tools: { webSearch: { providers: { custom: {
@@ -304,6 +325,19 @@ describe('readPilotDeckConfigFile fallback behavior', () => {
 });
 
 describe('optional feature defaults', () => {
+    it('validates affinity before saving and preserves it when editing another setting', async () => {
+        useTempConfig('schemaVersion: 1\n');
+        const cacheAffinity = { enabled: true, header: 'X-Session-Affinity', models: ['small'] };
+        const provider = { protocol: 'openai', url: 'https://example.test/v1', apiKey: 'fixture', models: { small: {} }, cacheAffinity };
+        const config = { ...buildDefaultPilotDeckConfig(), agent: { model: 'local/small' }, model: { providers: { local: provider } } };
+        await writePilotDeckConfig(config);
+        const read = readPilotDeckConfigFile().config;
+        await writePilotDeckConfig({ ...read, cron: { enabled: false } });
+        expect(readPilotDeckConfigFile().config.model.providers.local.cacheAffinity).toEqual(cacheAffinity);
+        provider.cacheAffinity.header = 'Authorization';
+        expect(validatePilotDeckConfig(config).errors.join(' ')).toContain('cacheAffinity');
+    });
+
     it.each(['', 'cron:\n', 'cron: {}\n', 'cron:\n  timezone: Asia/Shanghai\n'])('enables cron when YAML omits its switch: %j', (raw) => {
         const configPath = useTempConfig(raw);
         const { config } = readPilotDeckConfigFile();
@@ -996,8 +1030,8 @@ describe('validatePilotDeckConfig gateway validation', () => {
             vision: 'ollama/qwen3:0.6b',
         });
         expect(result.config.router.fallback).toEqual({
-            default: ['ollama/qwen3:0.6b'],
-            vision: ['ollama/qwen3:0.6b'],
+            default: ['_placeholder/_placeholder'],
+            vision: ['_placeholder/_placeholder'],
         });
         expect(result.config.router.stats.baselineModel).toBe('ollama/qwen3:0.6b');
         expect(result.config.router.stats.modelPricing).toEqual({
