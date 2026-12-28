@@ -1,14 +1,12 @@
 #!/usr/bin/env node
-import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, platform as osPlatform } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
-import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
+import { buildBrowserArchives, installBrowserArchives, officialInstallEnv, resolvePlaywrightBrowserSet } from "./playwright-archives.mjs";
 
-const DEFAULT_CHROME_BASE_URL = "https://cdn.npmmirror.com/binaries/chrome-for-testing";
 const DEFAULT_PLAYWRIGHT_BROWSER = "chrome-for-testing";
-const DEFAULT_BROWSER_SET = "browser-only";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -80,160 +78,16 @@ function resolveMirrorMode(env = process.env) {
   return env.PILOTDECK_DESKTOP_DOWNLOAD_MIRROR?.trim().toLowerCase() === "china" ? "npmmirror" : "official";
 }
 
-function resolveBrowserSet(env = process.env) {
-  const explicit = env.PILOTDECK_DESKTOP_PLAYWRIGHT_BROWSER_SET?.trim().toLowerCase();
-  if (!explicit) return DEFAULT_BROWSER_SET;
-  if (explicit === "minimal" || explicit === "browser" || explicit === "browser-only") return "browser-only";
-  if (explicit === "full") return "full";
-  throw new Error(`Unsupported desktop Playwright browser set: ${explicit}`);
-}
-
-function resolveHostPlatform() {
-  // Chrome for Testing uses the win64 distribution on Windows ARM64 as well.
-  if (process.platform === "win32" && (process.arch === "x64" || process.arch === "arm64")) return "win64";
-  if (process.platform === "darwin" && (process.arch === "arm64" || process.arch === "x64")) {
-    const suffix = process.arch === "arm64" ? "-arm64" : "";
-    return `mac${readMacMajorVersion()}${suffix}`;
-  }
-  if (process.platform === "linux" && process.arch === "x64") return "linux-x64";
-  throw new Error(`Unsupported platform for Playwright browser install: ${process.platform}/${process.arch}`);
-}
-
 function buildBrowserPlan(runtimeRoot) {
-  const playwrightCoreRoot = resolve(runtimeRoot, "node_modules", "playwright-core");
-  const browsersJson = JSON.parse(readFileSync(resolve(playwrightCoreRoot, "browsers.json"), "utf8"));
-  const hostPlatform = resolveHostPlatform();
-  const chromium = getBrowserDescriptor(browsersJson, "chromium", hostPlatform);
-  const chromePlatform = resolveChromeForTestingPlatform(hostPlatform);
-  const chromeBaseUrl = trimUrlBase(
-    process.env.PILOTDECK_DESKTOP_PLAYWRIGHT_CHROME_BASE_URL || DEFAULT_CHROME_BASE_URL,
-  );
-  const plan = [
-    {
-      name: "chromium",
-      directoryName: getBrowserDirectoryName(chromium, hostPlatform),
-      archiveName: `chrome-${chromePlatform}.zip`,
-      url: joinUrl(chromeBaseUrl, chromium.browserVersion, chromePlatform, `chrome-${chromePlatform}.zip`),
-    },
-  ];
-
-  if (resolveBrowserSet() === "browser-only") return plan;
-  throw new Error("Lazy browser-use install only supports browser-only mode. Use the desktop preinstall build for full mode.");
-}
-
-function getBrowserDescriptor(browsersJson, name, hostPlatform) {
-  const descriptor = browsersJson.browsers?.find((browser) => browser.name === name);
-  if (!descriptor) throw new Error(`Missing Playwright browser descriptor: ${name}`);
-  const revision = descriptor.revisionOverrides?.[hostPlatform] || descriptor.revision;
-  if (!revision) throw new Error(`Missing Playwright browser revision for ${name}`);
-  return {
-    ...descriptor,
-    revision,
-    hasRevisionOverride: Boolean(descriptor.revisionOverrides?.[hostPlatform]),
-  };
-}
-
-function getBrowserDirectoryName(descriptor, hostPlatform) {
-  const prefix = descriptor.hasRevisionOverride
-    ? `${descriptor.name}_${hostPlatform}_special`
-    : descriptor.name;
-  return `${prefix.replace(/-/g, "_")}-${descriptor.revision}`;
-}
-
-function resolveChromeForTestingPlatform(hostPlatform) {
-  if (hostPlatform === "win64") return "win64";
-  if (hostPlatform.endsWith("-arm64") && hostPlatform.startsWith("mac")) return "mac-arm64";
-  if (hostPlatform.startsWith("mac")) return "mac-x64";
-  if (hostPlatform === "linux-x64") return "linux64";
-  throw new Error(`Unsupported Chrome for Testing platform: ${hostPlatform}`);
-}
-
-function readMacMajorVersion() {
-  if (process.platform !== "darwin") return 15;
-  const result = spawnSync("sw_vers", ["-productVersion"], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
-  });
-  const major = Number.parseInt(result.stdout.split(".")[0] || "", 10);
-  return Number.isFinite(major) && major > 0 ? major : 15;
-}
-
-function trimUrlBase(baseUrl) {
-  return baseUrl.replace(/\/+$/g, "");
-}
-
-function joinUrl(baseUrl, ...parts) {
-  const cleaned = parts
-    .filter((part) => part !== undefined && part !== null && String(part).length > 0)
-    .map((part) => String(part).replace(/^\/+|\/+$/g, ""));
-  return [trimUrlBase(baseUrl), ...cleaned].join("/");
+  if (resolvePlaywrightBrowserSet() !== "browser-only") {
+    throw new Error("Lazy browser-use install only supports browser-only mode. Use the desktop preinstall build for full mode.");
+  }
+  const metadata = resolve(runtimeRoot, "node_modules", "playwright-core", "browsers.json");
+  return buildBrowserArchives({ browsersJson: JSON.parse(readFileSync(metadata, "utf8")) });
 }
 
 function isInstalled(browsersPath, plan) {
   return plan.every((item) => existsSync(resolve(browsersPath, item.directoryName, "INSTALLATION_COMPLETE")));
-}
-
-async function installFromMirror(runtimeRoot, browsersPath) {
-  const plan = buildBrowserPlan(runtimeRoot);
-  if (isInstalled(browsersPath, plan)) {
-    console.log(`[browser-use] Playwright browser already installed: ${browsersPath}`);
-    return;
-  }
-
-  const archiveDir = process.env.PILOTDECK_DESKTOP_PLAYWRIGHT_ARCHIVE_DIR?.trim();
-  const tmpDir = resolve(browsersPath, ".download");
-  mkdirSync(browsersPath, { recursive: true });
-  rmSync(tmpDir, { recursive: true, force: true });
-  mkdirSync(tmpDir, { recursive: true });
-
-  try {
-    for (const item of plan) {
-      const browserDir = resolve(browsersPath, item.directoryName);
-      const markerFile = resolve(browserDir, "INSTALLATION_COMPLETE");
-      if (existsSync(markerFile)) {
-        console.log(`[browser-use] ${item.name} already installed: ${browserDir}`);
-        continue;
-      }
-
-      let archivePath;
-      if (archiveDir) {
-        archivePath = resolve(archiveDir, item.archiveName);
-        if (!existsSync(archivePath)) throw new Error(`Playwright archive not found: ${archivePath}`);
-        console.log(`[browser-use] using archive: ${archivePath}`);
-      } else {
-        archivePath = resolve(tmpDir, item.archiveName);
-        await downloadToFile(item.url, archivePath);
-      }
-
-      rmSync(browserDir, { recursive: true, force: true });
-      mkdirSync(browserDir, { recursive: true });
-      extractZip(archivePath, browserDir);
-      writeFileSync(markerFile, "");
-      console.log(`[browser-use] installed ${item.name}: ${browserDir}`);
-    }
-  } finally {
-    rmSync(tmpDir, { recursive: true, force: true });
-  }
-}
-
-async function downloadToFile(url, path) {
-  console.log(`[browser-use] downloading ${url}`);
-  const response = await fetch(url);
-  if (!response.ok || !response.body) {
-    throw new Error(`Failed to download ${url}: ${response.status} ${response.statusText}`);
-  }
-  await pipeline(response.body, createWriteStream(path));
-}
-
-function extractZip(archivePath, targetDir) {
-  console.log(`[browser-use] extracting ${archivePath}`);
-  const extract = spawnSync("tar", ["-xf", archivePath, "-C", targetDir], {
-    stdio: "inherit",
-    windowsHide: process.platform === "win32",
-    env: { ...process.env, LANG: "C", LC_ALL: "C" },
-  });
-  if (extract.error) throw extract.error;
-  if (extract.status !== 0) throw new Error(`Failed to extract Playwright archive: ${archivePath}`);
 }
 
 function installOfficial(runtimeRoot, browsersPath) {
@@ -248,10 +102,7 @@ function installOfficial(runtimeRoot, browsersPath) {
       cwd: runtimeRoot,
       stdio: "inherit",
       windowsHide: process.platform === "win32",
-      env: {
-        ...process.env,
-        PLAYWRIGHT_BROWSERS_PATH: browsersPath,
-      },
+      env: officialInstallEnv({ ...process.env, PLAYWRIGHT_BROWSERS_PATH: browsersPath }),
     },
   );
   if (result.error) throw result.error;
@@ -280,7 +131,8 @@ async function main() {
     return;
   }
   if (mirrorMode === "npmmirror") {
-    await installFromMirror(runtimeRoot, browsersPath);
+    const archiveDir = process.env.PILOTDECK_DESKTOP_PLAYWRIGHT_ARCHIVE_DIR?.trim();
+    await installBrowserArchives(plan, browsersPath, resolve(browsersPath, ".download"), archiveDir);
     return;
   }
   throw new Error(`Unsupported Playwright browser mirror: ${mirrorMode}`);

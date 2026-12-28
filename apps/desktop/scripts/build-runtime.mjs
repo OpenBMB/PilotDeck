@@ -21,6 +21,7 @@ import {
   resolvePlaywrightInstallMode,
   resolvePlaywrightMirrorMode,
 } from "./download-playwright-browsers.mjs";
+import { officialInstallEnv } from "../../../src/extension/plugins/builtin/browser-use/scripts/playwright-archives.mjs";
 
 const { copyFilesSync: cpSync } = fileCopy;
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -341,7 +342,7 @@ function installRuntimePlaywrightBrowser() {
   runRuntimeNode(
     args,
     runtimeRoot,
-    withBundledNodeEnv(withBundledPlaywrightEnv()),
+    officialInstallEnv(withBundledNodeEnv(withBundledPlaywrightEnv())),
   );
   pruneRuntimePlaywrightBrowsers(browserSet);
 }
