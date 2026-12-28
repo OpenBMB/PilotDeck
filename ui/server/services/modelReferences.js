@@ -276,8 +276,14 @@ export function rewriteModelReferences(config, { providerRenames = new Map(), mo
   for (const [source, target] of modelRenames) {
     const affinity = config?.model?.providers?.[target.providerId]?.cacheAffinity;
     const oldId = parseModelRef(source)?.modelId;
-    if (!oldId || !Array.isArray(affinity?.models) || !affinity.models.includes(oldId)) continue;
-    affinity.models = [...new Set(affinity.models.map(id => id === oldId ? target.modelId : id))];
+    if (!oldId || !affinity || oldId === target.modelId) continue;
+    if (affinity.models?.includes(oldId)) {
+      affinity.models = [...new Set(affinity.models.map(id => id === oldId ? target.modelId : id))];
+    }
+    if (affinity.methods && Object.hasOwn(affinity.methods, oldId)) {
+      const { [oldId]: method, ...others } = affinity.methods;
+      affinity.methods = { ...others, [target.modelId]: method };
+    }
   }
   const agent = config?.agent;
   if (agent) {

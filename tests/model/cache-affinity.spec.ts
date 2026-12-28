@@ -3,7 +3,7 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { resolveCacheHeader } from "../../src/model/cache/CacheAffinity.js";
+import { resolveCacheAffinity, type CacheAffinityContext } from "../../src/model/cache/CacheAffinity.js";
 import { parseModelConfig } from "../../src/model/config/parseModelConfig.js";
 import { normalizeOpenAIUsage } from "../../src/model/response/normalizeUsage.js";
 import { SessionCacheAffinity } from "../../src/session/storage/SessionCacheAffinity.js";
@@ -13,6 +13,10 @@ const config = (cacheAffinity: unknown, extra = {}) => parseModelConfig({ provid
     models: { small: {}, large: {} }, cacheAffinity, ...extra },
 } }).providers.primary;
 
+async function resolveCacheHeader(provider: ReturnType<typeof config>, model: string, scope?: CacheAffinityContext) {
+  return (await resolveCacheAffinity(provider, { model }, scope))?.header;
+}
+
 test("affinity requires explicit opt-in and a compatible, unambiguous routing header", async () => {
   for (const raw of [null, true, {}, { enabled: "true" }, { enabled: true, model: "small" },
     ...["Host", "Cookie", "X-Api-Key", "Authorization", "user-agent", "Content-Length", "X-session\nkey", "X-Forwarded-For"]
@@ -21,9 +25,7 @@ test("affinity requires explicit opt-in and a compatible, unambiguous routing he
     assert.throws(() => config(raw), /cacheAffinity/);
   }
   assert.throws(() => config({ enabled: true }, { headers: { "x-pilotdeck-cache-KEY": "fixed" } }), /conflicts/);
-  for (const protocol of ["google", "openai-responses", "anthropic"]) {
-    assert.throws(() => config({ enabled: true }, { protocol }), /Chat Completions/);
-  }
+  assert.throws(() => config({ enabled: true }, { protocol: "google" }), /does not support google/);
   const scope = { mode: "session" as const, keyFor: async () => assert.fail("unexpected identity lookup") };
   for (const provider of [config(undefined), config({ enabled: false }), config({ enabled: true, models: ["large"] })]) {
     assert.equal(await resolveCacheHeader(provider, "small", scope), undefined);
@@ -83,4 +85,19 @@ test("usage accepts cache hit/miss counts without double-counting or inventing h
   assert.deepEqual(normalizeOpenAIUsage({ ...raw, prompt_tokens: 100, prompt_tokens_details: { cached_tokens: 0 } }),
     { ...expected, cacheReadTokens: 0, inputTokens: 100 });
   assert.equal(normalizeOpenAIUsage({ prompt_tokens: 100 })?.cacheReadTokens, undefined);
+});
+
+test("affinity methods are protocol-specific and never grant access outside the model list", async () => {
+  for (const methods of [[], null, "header", { small: true }, { small: "auto" }, { " ": "header" },
+    { small: "metadata.user_id" }]) {
+    assert.throws(() => config({ enabled: true, methods }), /cacheAffinity/);
+  }
+  assert.throws(() => config({ enabled: true, methods: { small: "prompt_cache_key" } }, { protocol: "anthropic" }), /cacheAffinity/);
+  const scope = new SessionCacheAffinity().scope("owner", "session");
+  for (const protocol of ["openai", "openai-responses", "anthropic"]) {
+    const method = protocol === "anthropic" ? "metadata.user_id" : "prompt_cache_key";
+    const provider = config({ enabled: true, models: ["small"], methods: { large: method } }, { protocol });
+    assert.equal(await resolveCacheAffinity(provider, { model: "large" }, scope), undefined);
+    assert.equal((await resolveCacheHeader(provider, "small", scope))?.[0], "x-pilotdeck-cache-key");
+  }
 });
