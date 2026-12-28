@@ -210,9 +210,15 @@ export class TokenAccountingRuntime {
     request: CanonicalModelRequest,
     signal?: AbortSignal,
   ): Promise<TokenCountResult | undefined> {
-    const endpoint = buildProviderChatEndpoint({ protocol: provider.protocol, baseUrl: provider.url });
+    // Append to the path only. Appending after "?" would POST the count body to Messages.
+    const base = new URL(provider.url);
+    const query = base.search;
+    base.search = "";
+    base.hash = "";
+    const endpoint = buildProviderChatEndpoint({ protocol: provider.protocol, baseUrl: base.href });
+    const countUrl = `${endpoint}/count_tokens${query}`;
     // A compatible Messages gateway may not implement counting for every model.
-    const route = JSON.stringify([provider.id, endpoint, request.model]);
+    const route = JSON.stringify([provider.id, countUrl, request.model]);
     const retryAt = this.unsupportedUntil.get(route);
     if (retryAt !== undefined) {
       if (retryAt > Date.now()) return;
@@ -229,7 +235,7 @@ export class TokenAccountingRuntime {
       tool_choice: fullBody.tool_choice,
       thinking: fullBody.thinking,
     };
-    const raw = await this.postProviderCount(provider, `${endpoint}/count_tokens`, body, signal, route);
+    const raw = await this.postProviderCount(provider, countUrl, body, signal, route);
     return { tokens: readTokenCount(raw), source: "provider", exact: true, localEstimateTokens: 0 };
   }
 

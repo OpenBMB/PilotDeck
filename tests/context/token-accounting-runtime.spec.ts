@@ -52,9 +52,11 @@ test("current provider count wins even when it is below the local estimate", asy
 });
 
 test("Anthropic counting appends to the Messages endpoint without repeating a version or prefix", async () => {
-  for (const [base, expected] of [
+  for (const [base, expected, query = ""] of [
     ["", "/v1/messages"], ["/v1/", "/v1/messages"], ["/relay", "/relay/v1/messages"],
     ["/relay/v1", "/relay/v1/messages"], ["/relay/v1/messages/", "/relay/v1/messages"],
+    ["/relay/v1/messages?api-version=2025-04-01", "/relay/v1/messages", "?api-version=2025-04-01"],
+    ["/relay/v1/?team=alpha", "/relay/v1/messages", "?team=alpha"],
   ]) {
     const urls: string[] = [];
     const runtime = new TokenAccountingRuntime({
@@ -66,7 +68,7 @@ test("Anthropic counting appends to the Messages endpoint without repeating a ve
     });
     assert.equal((await runtime.countRequestInput(request())).tokens, 123);
     assert.equal((await runtime.countRequestInput(request())).source, "provider");
-    assert.deepEqual(urls, ["https://example.com" + expected + "/count_tokens"]);
+    assert.deepEqual(urls, ["https://example.com" + expected + "/count_tokens" + query]);
   }
 });
 
