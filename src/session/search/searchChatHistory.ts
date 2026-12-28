@@ -2,6 +2,7 @@ import { createReadStream } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { resolveProjectPathFromId } from "../../pilot/resolveProjectPathFromId.js";
 import { getPilotProjectChatDir } from "../../pilot/paths.js";
 import { sanitizeSessionIdForPath } from "../storage/ProjectSessionStorage.js";
 import { isInternalSession, listTranscriptPaths } from "../storage/SessionCatalog.js";
@@ -141,6 +142,8 @@ export async function searchChatHistory(options: SearchChatHistoryOptions): Prom
   });
 
   const matches: ChatHistorySearchMatch[] = [];
+  const projectsDir = resolve(options.pilotHome, "projects");
+  const projectKeys = new Map<string, string>();
   let sessionsScanned = 0;
   for (const file of sessionFiles) {
     sessionsScanned += 1;
@@ -150,8 +153,16 @@ export async function searchChatHistory(options: SearchChatHistoryOptions): Prom
       if (matches.length >= limit) return { query, matches, truncated: true, sessionsScanned };
       // Resolve the title once per matching file. A persisted session key can
       // differ from its on-disk filename (notably TUI paths and Windows).
-      sessionTitle ??= (await readSessionInfo(file.path, file.sessionId, file.projectKey))?.summary ?? match.sessionId;
-      matches.push({ ...match, sessionTitle, projectKey: file.projectKey });
+      // A global scan enumerates storage IDs, not workspace paths. Resolve only
+      // projects with returned hits; archived transcripts without a recoverable
+      // workspace keep their previous storage label.
+      let projectKey = options.projectRoot || projectKeys.get(file.projectKey);
+      if (projectKey === undefined) {
+        projectKey = await resolveProjectPathFromId(projectsDir, file.projectKey) ?? file.projectKey;
+        projectKeys.set(file.projectKey, projectKey);
+      }
+      sessionTitle ??= (await readSessionInfo(file.path, file.sessionId, projectKey))?.summary ?? match.sessionId;
+      matches.push({ ...match, sessionTitle, projectKey });
     }
   }
 
