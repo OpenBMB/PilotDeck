@@ -1,6 +1,8 @@
 // Used by the desktop build and by the standalone browser-use installer in the packaged runtime.
 import { spawnSync } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
 import { resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { parseEnv } from "node:util";
@@ -160,16 +162,31 @@ function readMacMajorVersion() {
 }
 
 async function downloadArchive({ url, fallbackUrl }, path) {
-  let response = await fetch(url);
-  if (response.status === 404 && fallbackUrl) {
-    await response.body?.cancel();
-    console.log("[playwright] archive missing from the public mirror, retrying the Playwright CDN");
-    response = await fetch(fallbackUrl);
+  // Node 22 fetch can abort the process when a close-after-response mirror
+  // finishes a large ZIP while the file stream is applying backpressure.
+  for (let redirects = 0; redirects <= 20; redirects++) {
+    const source = new URL(url);
+    const client = source.protocol === "https:" ? https : http;
+    const response = await new Promise((resolve, reject) => {
+      client.get(source, resolve).once("error", reject);
+    });
+    const status = response.statusCode;
+    if (status >= 200 && status < 300) {
+      await pipeline(response, createWriteStream(path));
+      return;
+    }
+    response.destroy();
+    if (status === 404 && fallbackUrl) {
+      console.log("[playwright] archive missing from the public mirror, retrying the Playwright CDN");
+      url = fallbackUrl;
+      fallbackUrl = undefined;
+    } else if ([301, 302, 303, 307, 308].includes(status) && response.headers.location) {
+      url = new URL(response.headers.location, source).href;
+    } else {
+      throw new Error("Failed to download Playwright archive: " + status + " " + response.statusMessage);
+    }
   }
-  if (!response.ok || !response.body) {
-    throw new Error("Failed to download Playwright archive: " + response.status + " " + response.statusText);
-  }
-  await pipeline(response.body, createWriteStream(path));
+  throw new Error("Too many Playwright archive redirects");
 }
 
 function extractZip(archivePath, targetDir) {

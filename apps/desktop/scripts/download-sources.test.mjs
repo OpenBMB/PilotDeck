@@ -7,6 +7,9 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { randomBytes } from "node:crypto";
+import http from "node:http";
+import https from "node:https";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -263,13 +266,26 @@ test("Linux ARM64 retries a missing public mirror archive once and respects priv
   const root = mkdtempSync(join(tmpdir(), "pilotdeck-linux-browser-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const archive = join(root, "fixture.zip");
-  createZipArchive(archive, "chromium");
+  const payload = randomBytes(2 * 1024 * 1024);
+  createZipArchive(archive, "chromium", payload);
   const requests = [];
-  t.mock.method(globalThis, "fetch", async (url) => {
-    requests.push(url);
-    return url.startsWith("https://cdn.playwright.dev/")
-      ? new Response(readFileSync(archive))
-      : new Response(null, { status: 404 });
+  // Keep the installer on loopback and serve the redirected ZIP over a real socket.
+  const server = http.createServer((req, res) => {
+    if (req.url === "/cdn") {
+      res.writeHead(302, { location: origin + "/archive" }).end();
+    } else if (req.url === "/archive") {
+      res.writeHead(200, { connection: "close" }).end(readFileSync(archive));
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  t.mock.method(https, "get", (url, callback) => {
+    requests.push(url.href);
+    const path = url.hostname === "cdn.playwright.dev" ? "/cdn" : "/missing";
+    return http.get(origin + path, callback);
   });
   const install = (env = {}, archiveDir) => {
     const plan = buildPlaywrightBrowserPlan({
@@ -288,7 +304,7 @@ test("Linux ARM64 retries a missing public mirror archive once and respects priv
     "https://cdn.npmmirror.com/binaries/playwright" + path,
     "https://cdn.playwright.dev/dbazure/download/playwright" + path,
   ]);
-  assert.equal(readFileSync(join(root, "browsers", "chromium-1224", "chromium.txt"), "utf8"), "chromium");
+  assert.ok(readFileSync(join(root, "browsers", "chromium-1224", "chromium.txt")).equals(payload));
 });
 
 test("installMirroredPlaywrightBrowsers installs from local archive dir", async () => {
@@ -374,10 +390,10 @@ test("installMirroredPlaywrightBrowsers skips already installed browsers", async
   }
 });
 
-function createZipArchive(archivePath, label) {
+function createZipArchive(archivePath, label, contents = label) {
   const payloadDir = mkdtempSync(join(tmpdir(), "pilotdeck-playwright-payload-"));
   try {
-    writeFileSync(resolve(payloadDir, `${label}.txt`), label);
+    writeFileSync(resolve(payloadDir, `${label}.txt`), contents);
     // GNU tar creates a tarball even when the destination is named .zip.
     const linux = process.platform === "linux";
     const result = spawnSync(linux ? "zip" : "tar", linux
