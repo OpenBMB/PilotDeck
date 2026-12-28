@@ -9,6 +9,7 @@ Video generation is optional and disabled by default. Configure **Settings > Mul
 - The host records each job as soon as its remote ID arrives, including session, turn, and tool call ownership. The ledger under `PILOT_HOME/generated-videos/jobs` stores neither credentials nor generation prompts. Recovery polls the accepted job; it never resubmits a generation POST.
 - Closing a page, stopping Agent waiting or restarting Gateway does not cancel the remote job. The Web host recovers unfinished jobs. A tracking window lasts twenty minutes, then pauses with the ID retained; Resume retrieval continues after the required endpoint/key is available.
 - If the submission response is lost before a remote ID is received, report failure without resubmitting or guessing an unknown job. Read credentials from current settings only when the effective address matches the accepted job's original service. Authentication/address changes pause retrieval rather than forwarding credentials to a different service.
+- If a status update cannot be saved after the remote ID is recorded, foreground polling stops and reports the storage error. Background recovery can continue with the same ID. Brief Windows file locks are retried before reporting an error.
 - Process leases coordinate multiple backends; a completed job keeps one local video ID. Recovery updates the original card but does not restart interrupted Agent work. Subsequent conversation context includes recovered video status/IDs so saving does not regenerate content.
 
 ## Attachments, exports and presentation
