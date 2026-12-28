@@ -21,6 +21,17 @@ function withMethods(config, methods) {
 }
 
 /**
+ * An empty list is invalid. Omitting the list while enabled would opt in every model.
+ * @param {Affinity} config
+ * @param {string[]} models
+ * @returns {Affinity}
+ */
+function withSelectedModels(config, models) {
+  const { models: _previous, ...rest } = config;
+  return models.length ? { ...rest, models } : { ...rest, enabled: false };
+}
+
+/**
  * Only narrow a provider-wide opt-in when a user explicitly switches a model off.
  * @param {Affinity | undefined} config
  * @param {string[]} providerModels
@@ -33,8 +44,12 @@ function withMethods(config, methods) {
 export function setModelAffinity(config, providerModels, modelId, enabled, method = 'header', header) {
   const active = modelAffinityEnabled(config, modelId);
   if (!enabled) {
-    if (!active) return config;
-    return forgetModelAffinity({ ...config, enabled: true, models: config?.models ?? providerModels }, modelId);
+    if (!config || !active) return config;
+    // A saved opt-out must remember even an implicit legacy header. Otherwise
+    // reopening the switch would apply the new-model default for this protocol.
+    const models = (config.models ?? providerModels).filter(id => id !== modelId);
+    const methods = { ...config.methods, [modelId]: config.methods?.[modelId] ?? 'header' };
+    return withSelectedModels({ ...config, methods }, models);
   }
   const next = { ...config, enabled: true };
   if (!active) next.models = [...(config?.enabled ? config.models ?? [] : []), modelId];
@@ -57,11 +72,9 @@ export function forgetModelAffinity(config, modelId) {
   if (!config) return config;
   const methods = { ...config.methods };
   delete methods[modelId];
-  if (!config.models?.includes(modelId)) return withMethods(config, methods);
-  const models = config.models.filter(id => id !== modelId);
-  if (models.length) return withMethods({ ...config, models }, methods);
-  // An empty list is invalid and omitting the list while enabled would opt in every model.
-  return { enabled: false, ...(config.header && { header: config.header }) };
+  const next = withMethods(config, methods);
+  if (!config.models?.includes(modelId)) return next;
+  return withSelectedModels(next, config.models.filter(id => id !== modelId));
 }
 
 /**

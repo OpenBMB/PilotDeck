@@ -78,8 +78,10 @@ keys reject redirects.
 
 A routing-only save preserves the existing context limit. For provider-wide
 affinity, turning one model off selects only the other currently configured
-models. Turning off the last selected model disables affinity. Connection
-tests do not use a conversation key.
+models. Turning off the last selected model disables affinity. The switch
+remembers each model's method, including a legacy header, so turning it back
+on restores the previous selection. Removing a model deletes its preference.
+Connection tests do not use a conversation key.
 
 The receiving service can correlate requests with the same opaque UUID.
 Each conversation or independent subagent gets a separate key per provider,

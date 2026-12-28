@@ -73,6 +73,8 @@ describe('planModelRemoval', () => {
       [{ enabled: true, methods: { small: 'prompt_cache_key', large: 'header' } }, { enabled: true, methods: { large: 'header' } }],
       [{ enabled: true, models: ['small', 'large'] }, { enabled: true, models: ['large'] }],
       [{ enabled: true, models: ['small'] }, { enabled: false }],
+      [{ enabled: true, models: ['small'], methods: { small: 'header', large: 'prompt_cache_key' } },
+        { enabled: false, methods: { large: 'prompt_cache_key' } }],
     ]) {
       config.model.providers.gateway.cacheAffinity = { ...before, header };
       const result = planModelRemoval(config, target);

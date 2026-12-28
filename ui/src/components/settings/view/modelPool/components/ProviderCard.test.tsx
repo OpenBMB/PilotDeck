@@ -89,6 +89,31 @@ describe("ProviderCard custom model add", () => {
   });
 
   type Affinity = NonNullable<V2Provider['cacheAffinity']>;
+  it.each([
+    ['openai', 'header'],
+    ['openai-responses', 'header'],
+    ['anthropic', 'metadata.user_id'],
+  ] as const)('restores the selected %s method after disabling, saving and reopening', async (protocol, method) => {
+    const cacheAffinity: Affinity = { enabled: true, header: 'X-Route', models: ['one'] };
+    if (method !== 'header') cacheAffinity.methods = { one: method };
+    const provider = { protocol, url: 'https://example.test/v1', apiKey: 'key', models: { one: {}, two: {} }, cacheAffinity };
+    const onSave = vi.fn(async (_id: string, _next: V2Provider) => ({ ok: true }));
+    const view = render(<ProviderCard providerId="proxy" provider={provider} onSave={onSave} onRemove={vi.fn()} />);
+    fireEvent.click(openAffinity('one'));
+    await saveModal();
+    const disabled = onSave.mock.calls[0][1];
+    expect(disabled.cacheAffinity?.enabled).toBe(false);
+    view.unmount();
+
+    render(<ProviderCard providerId="proxy" provider={disabled} onSave={onSave} onRemove={vi.fn()} />);
+    fireEvent.click(openAffinity('one'));
+    const select = screen.getByLabelText('pilotDeckConfig.panels.models.modelSettings.affinityMethod') as HTMLSelectElement;
+    expect(select.value).toBe(method);
+    if (method === 'header') expect(screen.getByDisplayValue('X-Route')).toBeTruthy();
+    await saveModal();
+    expect(onSave.mock.calls[1][1].cacheAffinity).toEqual(cacheAffinity);
+  });
+
   it.each(['openai-responses', 'google'])('preserves compatible header settings on change to %s', async protocol => {
     const cacheAffinity = { enabled: true, header: 'X-Custom-Route', models: ['one'] };
     const provider = { protocol: 'openai' as const, url: 'https://example.test/v1', apiKey: 'key', models: {one:{}}, cacheAffinity };
@@ -117,8 +142,8 @@ describe("ProviderCard custom model add", () => {
   });
 
   it.each<[Affinity, boolean, Affinity]>([
-    [{enabled:true}, true, {enabled:true,models:['two']}],
-    [{enabled:true,models:['one']}, true, {enabled:false}],
+    [{enabled:true}, true, {enabled:true,models:['two'],methods:{one:'header'}}],
+    [{enabled:true,models:['one']}, true, {enabled:false,methods:{one:'header'}}],
     [{enabled:true,models:['two']}, false, {enabled:true,models:['two','one'],methods:{one:'prompt_cache_key'}}],
     [{enabled:false,models:['two']}, false, {enabled:true,models:['one'],methods:{one:'prompt_cache_key'}}],
   ])('round trips existing affinity %j through the provider draft', async (before, checked, after) => {

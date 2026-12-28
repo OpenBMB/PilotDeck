@@ -174,6 +174,30 @@ async function exercise(page, platform, resize) {
   }
   await page.getByRole('dialog').getByRole('button',{name:'取消',exact:true}).click();
   expect(readAffinity().enabled).toBe(true);
+  // Save and reload between toggles, just as a user pausing a custom route would.
+  const saveAndReopen = async () => {
+    await page.getByRole('dialog').getByRole('button', {name:'保存',exact:true}).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await page.reload();
+    await openModelSettings();
+    await advanced.click();
+  };
+  await page.reload();
+  await openModelSettings();
+  await advanced.click();
+  await method.selectOption('header');
+  const headerName = page.getByLabel('请求头名称（此供应商共用）', {exact:true});
+  await headerName.fill('X-Session-Route');
+  await saveAndReopen();
+  await affinity.click();
+  await saveAndReopen();
+  await expect(affinity).not.toBeChecked();
+  await affinity.click();
+  await expect(method).toHaveValue('header');
+  await expect(headerName).toHaveValue('X-Session-Route');
+  await saveAndReopen();
+  await expect(method).toHaveValue('header');
+  await page.getByRole('dialog').getByRole('button', {name:'取消',exact:true}).click();
   await page.goto('http://127.0.0.1:5187/settings/models');
   await page.locator('.provider-row').filter({hasText:'HX API'}).click();
   await page.locator('.button.destructive-outline').click();
