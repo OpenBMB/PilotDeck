@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -69,7 +70,13 @@ test("ensureWritableDirectory falls back when preferred directory is not writabl
   try {
     chmodSync(root, 0o700);
     mkdirSync(lockedParent);
-    chmodSync(lockedParent, 0o500);
+    if (process.platform === "win32") {
+      // chmod does not prevent creating children on Windows. Deny only add-subdirectory
+      // on this disposable directory, without changing delete permissions or inheritance.
+      execFileSync("icacls.exe", [lockedParent, "/deny", "*S-1-1-0:(AD)"]);
+    } else {
+      chmodSync(lockedParent, 0o500);
+    }
     const result = ensureWritableDirectory({
       preferredDir,
       fallbackDir,

@@ -129,6 +129,15 @@ jobs:
           dist/tests/agent/turn-environment.spec.js
           dist/tests/tool/workspace-command-environment.spec.js
 
+      - name: Test native Windows symlinks and writable directory fallback
+        if: runner.os == 'Windows' && matrix.shard == 1
+        run: >-
+          node --test --test-timeout 60000
+          dist/tests/tool/write-symlink-escape.spec.js
+          dist/tests/tool/builtin/sendAttachment.spec.js
+          dist/tests/tool/builtin/imageGeneration.spec.js
+          dist/tests/pilot/writablePaths.test.js
+
       - name: Test Windows subprocess output, shell quoting and background tasks
         if: runner.os == 'Windows' && matrix.shard == 1
         run: >-

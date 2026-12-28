@@ -108,6 +108,8 @@ test('first-run setup follows system appearance through model testing and worksp
   await checkText('.page-intro h1', '.intro-copy', '.language-fieldset legend', '.language-option:not(.selected) strong', '.language-option.selected small');
 
   await page.getByRole('button', { name: 'Start setup' }).click();
+  // The fixture replaces the initial catalog with the custom card and Ollama.
+  await expect(page.locator('.provider-card')).toHaveCount(2);
   await checkText('.provider-card.selected strong', '.provider-card:not(.selected) strong');
   await next.click();
   await page.locator('#custom-provider-id').fill('openai');

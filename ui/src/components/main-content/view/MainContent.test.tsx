@@ -9,6 +9,9 @@ import type CodeEditorBinaryFile from '../../code-editor/view/subcomponents/Code
 import { useWorkspaceUpload } from '../../file-tree/hooks/useWorkspaceUpload';
 import AppShell from '../../app-shell/AppShell';
 import MainContentView from './MainContent';
+// Load the real editor during test collection. EditorSidebar.loading tests the lazy boundary.
+import '../../code-editor/view/CodeEditor';
+import '../../file-tree/view/FilesPanel';
 
 const mocks = vi.hoisted(() => ({
   preview: vi.fn(),

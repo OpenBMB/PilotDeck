@@ -233,13 +233,13 @@ it('resolves only trusted task roots for General and owned worktree files', asyn
     expect(read.status).toBe(200);
     expect((await read.json()).content).toBe('owned task result');
     expect((await request('cron-task:owned', '/file?filePath=../../../server-token')).status).toBe(403);
-    await fs.symlink(home, path.join(home, 'cron/worktrees/symlink'), 'dir');
+    await fs.symlink(home, path.join(home, 'cron/worktrees/symlink'), process.platform === 'win32' ? 'junction' : 'dir');
     expect((await request('cron-task:symlink', '/file?filePath=server-token')).status).toBe(403);
     for (const [id, status] of [['missing', 404], ['outside', 403], ['forbidden', 403], ['symlink', 403]]) {
         expect((await request(`cron-task:${id}`, '/files/index')).status).toBe(status);
     }
     expect((await fetch(`${url}cron-task%3Aowned/files/index`)).status).toBe(401);
-    await fs.symlink(home, path.join(owned, 'escape'), 'dir');
+    await fs.symlink(home, path.join(owned, 'escape'), process.platform === 'win32' ? 'junction' : 'dir');
     const page = await (await request('cron-task:owned', '/files/index?projectKey=' + encodeURIComponent(home))).json();
     expect(page.projectKey).toBe(await fs.realpath(owned));
     expect(page.items.map(item => item.relativePath)).toEqual(['report.txt']);
