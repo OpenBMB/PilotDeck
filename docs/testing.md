@@ -109,7 +109,7 @@ With Vite on port 5187, `node ui/e2e/form-controls.smoke.mjs` checks the shared 
 
 On Windows, the filesystem fixtures probe native symlink support in a temporary directory. Without the privilege, directory tests use NTFS junctions and file-only symlink cases report an explicit skip. The Windows GitHub Actions job requires native symlinks. The writable directory fixture denies subdirectory creation on its temporary directory only.
 
-Windows Web tests use at most four workers to limit concurrent Node/jsdom and Git processes. Real repository update tests have a separate 60-second integration budget; UI assertions retain the default timeout, with cold backend imports completed in setup hooks. Directory-link security fixtures use Windows junctions and run without elevation. File-symlink cases run when the host permits them; only an actual Windows `EPERM` skips that individual case with a Developer Mode/elevation explanation. POSIX CI continues to exercise the file-link assertions.
+Windows Web tests use at most four workers to limit concurrent Node/jsdom and Git processes. Real repository update tests have a separate 60-second integration budget; UI assertions retain the default timeout, with cold backend imports completed in setup hooks. Cron workspace boundary tests use the same native directory-link probe as backend tests and fall back to junctions on unprivileged Windows hosts. File-symlink cases run when the host permits them; only an actual Windows `EPERM` skips that individual case with a Developer Mode/elevation explanation. POSIX CI continues to exercise the file-link assertions.
 
 Checkpoint execution cases use separate Python, subagent and background-task
 files with a shared isolated workspace fixture. Each keeps the runner's 60-second
