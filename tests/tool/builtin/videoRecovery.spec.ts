@@ -78,8 +78,8 @@ test("timeout retains ID, disabled tools can recover and manual resume only quer
   const job = await manager.submit(config, { prompt: "ball", purpose: "deliverable" }, context);
   const paused = await manager.wait(job, context);
   assert.equal(paused.state, "paused"); assert.equal(paused.reason, "timeout"); assert.equal(paused.remoteId, "kept");
-  // Allow the previous owner to release the file before a simulated fresh host.
-  await delay(5); ready = true;
+  // The waiter must release its lease before another host can resume.
+  ready = true;
   const restarted = new VideoJobManager({ ...options, timeoutMs: 5000 });
   await restarted.resume("session", job.id);
   await until(async () => (await restarted.get("session", job.id)).state === "completed");
@@ -261,6 +261,30 @@ test("a local ledger failure preserves the accepted task for the next recovery s
   assert.equal(polls, 1);
   await manager.start(saved);
   assert.equal((await manager.get(job.sessionId, job.id)).state, "completed");
+  assert.equal(posts, 1);
+});
+
+test("a foreground wait stops polling when the accepted task cannot be updated", async t => {
+  const { store, context } = await fixture(t);
+  let posts = 0, polls = 0;
+  const manager = new VideoJobManager({ store, getConfig: () => config, pollMs: 5, fetchImpl: async (url, init) => {
+    if (init?.method === "POST") { posts++; return json({ id: "accepted", status: "queued" }); }
+    if (String(url).endsWith("/content")) return new Response(mp4);
+    polls++;
+    return json({ status: "completed" });
+  } });
+  const job = await manager.submit(config, { prompt: "ball", purpose: "deliverable" }, context);
+  const rename = fs.rename;
+  const blocked = t.mock.method(fs, "rename", async (from: string, to: string) => {
+    if (to.endsWith(job.id + ".json")) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    return rename(from, to);
+  });
+  await assert.rejects(manager.wait(job, { ...context, abortSignal: AbortSignal.timeout(2000) }), /accepted.*save/i);
+  assert.equal(polls, 1);
+  blocked.mock.restore();
+  const accepted = await manager.get(job.sessionId, job.id);
+  assert.equal(accepted.remoteId, "accepted");
+  assert.equal((await manager.wait(accepted, context)).state, "completed");
   assert.equal(posts, 1);
 });
 

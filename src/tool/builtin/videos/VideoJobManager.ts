@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { PilotDeckToolRuntimeContext } from "../../protocol/types.js";
 import { videoApiBaseUrl, type VideoGenerationConfig } from "../../../pilot/config/videoGenerationConfig.js";
+import { awaitWithAbort } from "../../../runtime/abort.js";
 import { replaceFile } from "../../../runtime/replaceFile.js";
 import { VideoStore, type GeneratedVideo, type VideoPurpose } from "./VideoStore.js";
 import { videoClient, VideoApiError, VIDEO_TIMEOUT_MS, type VideoRequest } from "./openaiVideos.js";
@@ -26,7 +27,7 @@ export function videoJobView(job: VideoJob) {
 }
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const uuid = /^[0-9a-f-]{36}$/;
-const active = new Map<string, Promise<void>>();
+const active = new Map<string, Promise<void | VideoLedgerWriteError>>();
 const contexts = new Map<string, PilotDeckToolRuntimeContext>();
 type Options = { store: VideoStore; getConfig: () => VideoGenerationConfig | undefined; fetchImpl?: typeof fetch;
   pollMs?: number; retryMs?: number; timeoutMs?: number; requestTimeoutMs?: number; env?: NodeJS.ProcessEnv };
@@ -134,12 +135,17 @@ export class VideoJobManager {
       return async () => { const current = JSON.parse(await readFile(file, "utf8").catch(() => "{}")); if (current.nonce === owner.nonce) await unlink(file).catch(() => {}); };
     } finally { await unlink(temporary).catch(() => {}); }
   }
-  start(job: VideoJob) {
+  async start(job: VideoJob) {
+    await this.tracker(job);
+  }
+  private tracker(job: VideoJob) {
     const key = this.file(job.sessionId, job.id);
     if (active.has(key)) return active.get(key)!;
     // A local/disk failure leaves the accepted record intact. The next scan
     // can recover it; never mutate a record outside its process lease.
-    const work = this.track(job).catch(() => {}).finally(() => active.delete(key));
+    const work = this.track(job)
+      .catch((error: unknown) => error instanceof VideoLedgerWriteError ? error : undefined)
+      .finally(() => active.delete(key));
     active.set(key, work); return work;
   }
   private async track(original: VideoJob) {
@@ -207,16 +213,24 @@ export class VideoJobManager {
   }
   async wait(job: VideoJob, context: PilotDeckToolRuntimeContext): Promise<VideoJob> {
     const key = this.file(job.sessionId, job.id); contexts.set(key, context);
-    void this.start(job);
     try {
-      while (true) {
-        context.abortSignal?.throwIfAborted();
-        const current = await this.get(job.sessionId, job.id);
-        if (!unfinishedVideoJob(current)) return current;
-        await delay(this.options.pollMs ?? 1000, undefined, { signal: context.abortSignal });
-        // An exited worker's lease may have belonged to another process.
-        if (!active.has(key)) void this.start(current);
+      let current = job;
+      while (unfinishedVideoJob(current)) {
+        // Wait for our tracker to release the lease. Repeated reads during
+        // replacement can keep the ledger locked on Windows. Cancelling the
+        // waiter must not cancel a task the provider has already accepted.
+        const worker = this.tracker(current);
+        const failure = await awaitWithAbort(context.abortSignal, () => worker);
+        if (failure) {
+          throw new Error("Video task accepted, but could not save its updated state. Do not resubmit. Recovery will use the saved ID.", { cause: failure });
+        }
+        current = await this.get(job.sessionId, job.id);
+        if (unfinishedVideoJob(current)) {
+          // A different process may own the lease.
+          await delay(this.options.pollMs ?? 1000, undefined, { signal: context.abortSignal });
+        }
       }
+      return current;
     } finally { contexts.delete(key); }
   }
   async resume(sessionId: string, id: string) {
