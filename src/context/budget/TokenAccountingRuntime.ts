@@ -10,6 +10,7 @@ import {
   type ModelConfig,
   type ProviderConfig,
 } from "../../model/index.js";
+import { buildProviderChatEndpoint } from "../../model/providerEndpoint.js";
 import { buildOpenAIResponsesRequest } from "../../model/providers/openai-responses/request.js";
 import { buildProviderHeaders } from "../../model/streaming/streamModel.js";
 import { TokenBudgetManager, type TokenBudgetSnapshot, type ContextBreakdown } from "./TokenBudgetManager.js";
@@ -53,6 +54,7 @@ export type EvaluateRequestBudgetOptions = CountRequestInputOptions & {
 
 const DEFAULT_COUNT_TIMEOUT_MS = 1_500;
 const DEFAULT_CACHE_SIZE = 256;
+const UNSUPPORTED_COUNT_RETRY_MS = 5 * 60_000;
 
 export class TokenAccountingRuntime {
   private readonly modelConfig: ModelConfig;
@@ -60,6 +62,7 @@ export class TokenAccountingRuntime {
   private readonly transport: typeof fetch;
   private readonly timeoutMs: number;
   private readonly cacheSize: number;
+  private readonly unsupportedUntil = new Map<string, number>();
   private readonly cache = new Map<string, TokenCountResult>();
 
   constructor(options: TokenAccountingRuntimeOptions) {
@@ -206,7 +209,21 @@ export class TokenAccountingRuntime {
     provider: ProviderConfig,
     request: CanonicalModelRequest,
     signal?: AbortSignal,
-  ): Promise<TokenCountResult> {
+  ): Promise<TokenCountResult | undefined> {
+    // Append to the path only. Appending after "?" would POST the count body to Messages.
+    const base = new URL(provider.url);
+    const query = base.search;
+    base.search = "";
+    base.hash = "";
+    const endpoint = buildProviderChatEndpoint({ protocol: provider.protocol, baseUrl: base.href });
+    const countUrl = `${endpoint}/count_tokens${query}`;
+    // A compatible Messages gateway may not implement counting for every model.
+    const route = JSON.stringify([provider.id, countUrl, request.model]);
+    const retryAt = this.unsupportedUntil.get(route);
+    if (retryAt !== undefined) {
+      if (retryAt > Date.now()) return;
+      this.unsupportedUntil.delete(route);
+    }
     const model = provider.models[request.model];
     if (!model) throw new Error(`Model ${request.model} does not exist in provider ${provider.id}.`);
     const fullBody = buildAnthropicRequest({ ...request, stream: false }, model, provider);
@@ -218,7 +235,7 @@ export class TokenAccountingRuntime {
       tool_choice: fullBody.tool_choice,
       thinking: fullBody.thinking,
     };
-    const raw = await this.postProviderCount(provider, "v1/messages/count_tokens", body, signal);
+    const raw = await this.postProviderCount(provider, countUrl, body, signal, route);
     return { tokens: readTokenCount(raw), source: "provider", exact: true, localEstimateTokens: 0 };
   }
 
@@ -228,30 +245,33 @@ export class TokenAccountingRuntime {
     signal?: AbortSignal,
   ): Promise<TokenCountResult> {
     const body = toOpenAIResponsesTokenCountBody(provider, request);
-    const raw = await this.postProviderCount(provider, "v1/responses/input_tokens", body, signal, {
-      useOriginBase: true,
-    });
+    const url = new URL("/v1/responses/input_tokens", provider.url).href;
+    const raw = await this.postProviderCount(provider, url, body, signal);
     return { tokens: readTokenCount(raw), source: "provider", exact: true, localEstimateTokens: 0 };
   }
 
   private async postProviderCount(
     provider: ProviderConfig,
-    path: string,
+    url: string,
     body: unknown,
     signal?: AbortSignal,
-    options: { useOriginBase?: boolean } = {},
+    route?: string,
   ): Promise<unknown> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
     const detach = signal ? forwardAbort(signal, controller) : undefined;
     try {
-      const response = await this.transport(joinUrl(options.useOriginBase ? providerOriginUrl(provider.url) : provider.url, path), {
+      const response = await this.transport(url, {
         method: "POST",
         headers: buildProviderHeaders(provider),
         body: JSON.stringify(body),
         signal: controller.signal,
       });
       if (!response.ok) {
+        if (route && (response.status === 404 || response.status === 405)) {
+          this.unsupportedUntil.set(route, Date.now() + UNSUPPORTED_COUNT_RETRY_MS);
+        }
+        void response.body?.cancel().catch(() => undefined);
         throw new Error(`Provider token count failed with HTTP ${response.status}.`);
       }
       return await response.json();
@@ -371,15 +391,6 @@ function isOfficialOpenAIResponsesProvider(provider: ProviderConfig): boolean {
   );
 }
 
-function providerOriginUrl(raw: string): string {
-  try {
-    const parsed = new URL(raw);
-    return parsed.origin;
-  } catch {
-    return raw;
-  }
-}
-
 function readTokenCount(raw: unknown): number {
   if (isRecord(raw)) {
     const direct = readNumber(raw.input_tokens) ?? readNumber(raw.inputTokens) ?? readNumber(raw.tokens);
@@ -408,12 +419,6 @@ function forwardAbort(source: AbortSignal, target: AbortController): () => void 
   const onAbort = () => target.abort(source.reason);
   source.addEventListener("abort", onAbort, { once: true });
   return () => source.removeEventListener("abort", onAbort);
-}
-
-function joinUrl(base: string, path: string): string {
-  const cleanBase = base.endsWith("/") ? base.slice(0, -1) : base;
-  const cleanPath = path.startsWith("/") ? path.slice(1) : path;
-  return `${cleanBase}/${cleanPath}`;
 }
 
 function stableJson(value: unknown): string {
