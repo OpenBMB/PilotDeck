@@ -2,11 +2,25 @@ import { ModelConfigError } from "../protocol/errors.js";
 import type { ModelProtocol, ProviderConfig } from "../protocol/canonical.js";
 import { isRecord } from "../config/schema.js";
 
+export type CacheAffinityMethod = "header" | "prompt_cache_key" | "metadata.user_id";
+
 export type CacheAffinityConfig = {
   enabled: boolean;
   header?: string;
   models?: string[];
+  /** Overrides by final model ID. Missing entries keep the original header behavior. */
+  methods?: Record<string, CacheAffinityMethod>;
 };
+
+// The first entry is the UI recommendation for a new opt-in, never a migration.
+export function affinityMethodsForProtocol(protocol: string): readonly CacheAffinityMethod[] {
+  switch (protocol) {
+    case "openai":
+    case "openai-responses": return ["prompt_cache_key", "header"];
+    case "anthropic": return ["header", "metadata.user_id"];
+    default: return [];
+  }
+}
 
 /** A call-scoped capability. Never serialize this into a request or transcript. */
 export type CacheAffinityContext = {
@@ -14,7 +28,7 @@ export type CacheAffinityContext = {
   keyFor(target: string): Promise<string | undefined>;
 };
 
-const defaultHeader = "X-PilotDeck-Cache-Key";
+export const defaultAffinityHeader = "X-PilotDeck-Cache-Key";
 
 // Limit custom names to routing extensions. Reject credentials, forwarding
 // controls and headers that affect HTTP framing or provider authentication.
@@ -33,33 +47,59 @@ export function parseCacheAffinity(
   const invalid = (reason: string) => new ModelConfigError("invalid_config_value",
     `Provider ${provider} cacheAffinity ${reason}.`, { providerId: provider });
   if (!isRecord(raw) || typeof raw.enabled !== "boolean") throw invalid("requires a boolean enabled");
-  if (Object.keys(raw).some(key => !["enabled", "models", "header"].includes(key))) throw invalid("has an unknown option");
-  const header = raw.header === undefined ? defaultHeader : raw.header;
-  if (typeof header !== "string" || !routingHeader(header)) throw invalid("requires a routing header name");
+  if (Object.keys(raw).some(key => !["enabled", "models", "header", "methods"].includes(key))) throw invalid("has an unknown option");
+  const header = raw.header === undefined ? defaultAffinityHeader : raw.header;
+  if (typeof header !== "string" || !routingHeader(header))
+    throw invalid("requires a routing header name");
   if (raw.models !== undefined && (!Array.isArray(raw.models) || raw.models.length === 0
     || raw.models.some(model => typeof model !== "string" || !model.trim() || model.trim() !== model))) {
     throw invalid("models must be a non-empty list of model IDs");
   }
+  const allowed = affinityMethodsForProtocol(protocol);
+  if (raw.methods !== undefined) {
+    if (!isRecord(raw.methods)) throw invalid("methods must map model IDs to affinity methods");
+    for (const [model, method] of Object.entries(raw.methods)) {
+      if (!model.trim() || model.trim() !== model || !allowed.some(value => value === method))
+        throw invalid(`methods requires a valid model ID and a supported method for ${protocol}`);
+    }
+  }
   if (!raw.enabled) return;
-  if (protocol !== "openai") throw invalid("requires the openai Chat Completions protocol");
+  if (!allowed.length) throw invalid(`does not support ${protocol}`);
   if (Object.keys(headers).some(name => name.toLowerCase() === header.toLowerCase())) {
     throw invalid("header conflicts with a configured provider header");
   }
-  return { enabled: true, header, models: raw.models };
+  return { enabled: true, header, models: raw.models, methods: raw.methods as CacheAffinityConfig["methods"] };
 }
 
-export async function resolveCacheHeader(
-  provider: ProviderConfig, model: string, context?: CacheAffinityContext,
-): Promise<[string, string] | undefined> {
+type AffinityPatch = { header?: [string, string]; body?: Record<string, unknown> };
+
+/** Resolve once against the final wire model, including any provider body overrides. */
+export async function resolveCacheAffinity(
+  provider: ProviderConfig, body: Record<string, unknown>, context?: CacheAffinityContext,
+): Promise<AffinityPatch | undefined> {
   const config = provider.cacheAffinity;
-  if (!context || !config?.enabled || provider.protocol !== "openai" || (config.models && !config.models.includes(model))) return;
-  const header = (config.header ?? defaultHeader).toLowerCase();
-  // Programmatic providers can bypass parseModelConfig.
-  if (!routingHeader(header) || Object.keys(provider.headers).some(key => key.toLowerCase() === header)) return;
+  const model = body.model;
+  if (!context || !config?.enabled || typeof model !== "string" || (config.models && !config.models.includes(model))) return;
+  const method = config.methods && Object.hasOwn(config.methods, model) ? config.methods[model] : "header";
+  if (!affinityMethodsForProtocol(provider.protocol).includes(method)) return;
+  const header = (config.header ?? defaultAffinityHeader).toLowerCase();
+  // Preserve caller-owned identity and cache fields, including explicit provider overrides.
+  if (method === "prompt_cache_key" && body.prompt_cache_key !== undefined) return;
+  const metadata = isRecord(body.metadata) ? body.metadata : undefined;
+  if (method === "metadata.user_id" && body.metadata !== undefined
+    && (!metadata || metadata.user_id !== undefined)) return;
+  if (method === "header" && (!routingHeader(header)
+    || Object.keys(provider.headers).some(name => name.toLowerCase() === header))) return;
+
   const url = new URL(provider.url);
   url.hash = "";
   url.pathname = url.pathname.replace(/\/+$/, "");
   const target = JSON.stringify([provider.id, provider.protocol, url.href, model]);
   const key = await context.keyFor(target);
-  return key ? [header, key] : undefined;
+  if (!key) return;
+  switch (method) {
+    case "prompt_cache_key": return { body: { prompt_cache_key: key } };
+    case "metadata.user_id": return { body: { metadata: { ...metadata, user_id: key } } };
+    case "header": return { header: [header, key] };
+  }
 }

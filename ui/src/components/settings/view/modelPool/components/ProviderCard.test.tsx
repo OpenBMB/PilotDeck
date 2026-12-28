@@ -68,28 +68,59 @@ describe("ProviderCard custom model add", () => {
     expect(toggle.getAttribute('aria-checked')).toBe('false');
     fireEvent.click(toggle);
     await saveModal();
-    expect(onSave).toHaveBeenCalledWith('proxy', { ...provider, cacheAffinity:{enabled:true, models:['vendor/one']} });
+    expect(onSave).toHaveBeenCalledWith('proxy', { ...provider, cacheAffinity:{enabled:true, models:['vendor/one'], methods:{'vendor/one':'prompt_cache_key'}} });
     expect(openAffinity('two').getAttribute('aria-checked')).toBe('false');
   });
 
+  it('keeps an existing header route until explicitly opting one model into the native key', async () => {
+    const cacheAffinity = { enabled: true, header: 'X-Existing-Route' };
+    const provider = { protocol: 'openai' as const, url: 'https://example.test/v1', apiKey: 'key', models: { one: {}, two: {} }, cacheAffinity };
+    const onSave = vi.fn(async () => ({ ok: true }));
+    render(<ProviderCard providerId="proxy" provider={provider} onSave={onSave} onRemove={vi.fn()} />);
+    openAffinity('one');
+    const method = screen.getByLabelText('pilotDeckConfig.panels.models.modelSettings.affinityMethod') as HTMLSelectElement;
+    expect(method.value).toBe('header');
+    expect(screen.getByDisplayValue('X-Existing-Route')).toBeTruthy();
+    fireEvent.change(method, { target: { value: 'prompt_cache_key' } });
+    await saveModal();
+    expect(onSave).toHaveBeenCalledWith('proxy', { ...provider, cacheAffinity: {
+      ...cacheAffinity, methods: { one: 'prompt_cache_key' },
+    } });
+  });
+
   type Affinity = NonNullable<V2Provider['cacheAffinity']>;
-  it('disables affinity on a protocol change without discarding custom routing settings', async () => {
+  it.each(['openai-responses', 'google'])('preserves compatible header settings on change to %s', async protocol => {
     const cacheAffinity = { enabled: true, header: 'X-Custom-Route', models: ['one'] };
     const provider = { protocol: 'openai' as const, url: 'https://example.test/v1', apiKey: 'key', models: {one:{}}, cacheAffinity };
     const onSave = vi.fn(async () => ({ ok: true }));
     render(<ProviderCard providerId="proxy" initialEditing provider={provider} onSave={onSave} onRemove={vi.fn()} />);
-    fireEvent.change(screen.getByRole('combobox'), {target:{value:'openai-responses'}});
+    fireEvent.change(screen.getByRole('combobox'), {target:{value:protocol}});
     fireEvent.click(screen.getByRole('button', {name:'actions.saveChanges'}));
     await waitFor(() => expect(onSave).toHaveBeenCalledWith('proxy', {
-      ...provider, protocol: 'openai-responses', cacheAffinity: { ...cacheAffinity, enabled: false },
+      ...provider, protocol, cacheAffinity: { ...cacheAffinity, enabled: protocol !== 'google' },
+    }));
+  });
+
+  it.each(['openai', 'openai-responses', 'anthropic'])('only drops incompatible routes when saving %s', async protocol => {
+    const cacheAffinity: Affinity = { enabled: true, header: 'X-Route', methods: { one: 'prompt_cache_key' } };
+    const provider = { protocol: 'openai' as const, url: 'https://example.test/v1', apiKey: 'key', models: { one: {}, two: {} }, cacheAffinity };
+    const onSave = vi.fn(async () => ({ ok: true }));
+    render(<ProviderCard providerId="proxy" initialEditing provider={provider} onSave={onSave} onRemove={vi.fn()} />);
+    const select = screen.getByRole('combobox');
+    fireEvent.change(select, { target: { value: 'google' } });
+    fireEvent.change(select, { target: { value: protocol } });
+    fireEvent.click(screen.getByRole('button', { name: 'actions.saveChanges' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith('proxy', {
+      ...provider, protocol, cacheAffinity: protocol === 'anthropic'
+        ? { enabled: true, header: 'X-Route', models: ['two'] } : cacheAffinity,
     }));
   });
 
   it.each<[Affinity, boolean, Affinity]>([
     [{enabled:true}, true, {enabled:true,models:['two']}],
     [{enabled:true,models:['one']}, true, {enabled:false}],
-    [{enabled:true,models:['two']}, false, {enabled:true,models:['two','one']}],
-    [{enabled:false,models:['two']}, false, {enabled:true,models:['one']}],
+    [{enabled:true,models:['two']}, false, {enabled:true,models:['two','one'],methods:{one:'prompt_cache_key'}}],
+    [{enabled:false,models:['two']}, false, {enabled:true,models:['one'],methods:{one:'prompt_cache_key'}}],
   ])('round trips existing affinity %j through the provider draft', async (before, checked, after) => {
     const header = 'X-Custom-Route';
     const provider = { protocol:'openai' as const, url:'https://example.test/v1', apiKey:'key', models:{one:{},two:{}},
@@ -425,7 +456,7 @@ describe("ProviderCard connection badge", () => {
     fireEvent.click(button);
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(onSave).toHaveBeenCalledWith(mode === 'renamed' ? 'renamed-provider' : 'test-provider', expect.objectContaining({
-      cacheAffinity:{enabled:true,models:['one']},
+      cacheAffinity:{enabled:true,models:['one'],methods:{one:'prompt_cache_key'}},
       apiKey:'updated-key',models:expect.objectContaining({one:expect.objectContaining({capabilities:expect.objectContaining({maxContextTokens:180000})}),two:provider.models.two}),
     }));
     expect(mocks.authenticatedFetch.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);

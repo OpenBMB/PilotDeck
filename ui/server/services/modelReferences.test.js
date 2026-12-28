@@ -70,6 +70,7 @@ describe('planModelRemoval', () => {
     const target = { providerId: 'gateway', modelId: 'small' };
     for (const [before, expected] of [
       [{ enabled: true }, { enabled: true }],
+      [{ enabled: true, methods: { small: 'prompt_cache_key', large: 'header' } }, { enabled: true, methods: { large: 'header' } }],
       [{ enabled: true, models: ['small', 'large'] }, { enabled: true, models: ['large'] }],
       [{ enabled: true, models: ['small'] }, { enabled: false }],
     ]) {

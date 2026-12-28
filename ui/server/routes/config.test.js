@@ -1543,7 +1543,7 @@ describe('config model reference and rename routes', () => {
       'new-provider': {
         ...nextConfig.model.providers['old-provider'],
         models: { 'new-model': {} },
-        cacheAffinity: { enabled: true, header: 'X-Route', models: ['old-model'] },
+        cacheAffinity: { enabled: true, header: 'X-Route', models: ['old-model'], methods: { 'old-model': 'prompt_cache_key' } },
       },
     };
     const response = await requestStatus('/api/config', {
@@ -1558,7 +1558,7 @@ describe('config model reference and rename routes', () => {
     const saved = writePilotDeckConfig.mock.calls[0][0];
     expect(saved.agent.model).toBe('new-provider/new-model');
     expect(saved.model.providers['new-provider'].cacheAffinity).toEqual({
-      enabled: true, header: 'X-Route', models: ['new-model'],
+      enabled: true, header: 'X-Route', models: ['new-model'], methods: { 'new-model': 'prompt_cache_key' },
     });
     expect(saved.router.tokenSaver.tiers.fast.model).toBe('new-provider/new-model');
     expect(saved.router.stats.modelPricing).toEqual({ 'new-provider/new-model': { input: 1, output: 2 } });

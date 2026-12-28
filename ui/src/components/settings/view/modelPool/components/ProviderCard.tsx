@@ -1,5 +1,6 @@
+import { affinityMethodsForProtocol } from '../../../../../../../src/model/cache/CacheAffinity.js';
 import { parseThinkingSettings } from '../../../../../../../src/model/thinking/settings.js';
-import { forgetModelAffinity, modelAffinityEnabled, setModelAffinity } from '../../../../../../shared/modelCacheAffinity.js';
+import { affinityForProtocol, forgetModelAffinity, modelAffinityEnabled, setModelAffinity } from '../../../../../../shared/modelCacheAffinity.js';
 import { useEffect, useRef, useState } from "react";
 import { useConnectionTestTasks, isTestTaskBusy } from "../hooks/useConnectionTestTasks";
 import { useTranslation } from "react-i18next";
@@ -128,6 +129,9 @@ export default function ProviderCard({
     : findCatalogProviderById(trimmedProviderId);
   const isMaskedKey = isMaskedSecret(draftProvider.apiKey);
   const protocol = draftProvider.protocol ?? effectiveCatalogEntry?.protocol ?? "openai";
+  // Preview protocol changes without dropping settings if the user switches back before saving.
+  const compatibleAffinity = (source: V2Provider) => source.cacheAffinity &&
+    affinityForProtocol(source.cacheAffinity, Object.keys(source.models ?? {}), affinityMethodsForProtocol(protocol));
   const effectiveUrl = draftProvider.url || effectiveCatalogEntry?.defaultUrl || "";
   const enabledModels = Object.keys(draftProvider.models ?? {});
   const providerRequiresApiKeyInForm = trimmedProviderId === "ollama"
@@ -142,6 +146,7 @@ export default function ProviderCard({
   const tests = useConnectionTestTasks();
   const handledTests = useRef(new Set<string>());
   const [modelSettingsId, setModelSettingsId] = useState<string | null>(null);
+  const draftAffinity = modelSettingsId ? compatibleAffinity(draftProvider) : undefined;
   const task = tests.tasks.find(item => item.providerId === providerId && item.modelId === modelSettingsId);
   const activeTask = tests.tasks.find(isTestTaskBusy);
   const ownBusy = tests.tasks.some(item => item.providerId === providerId && isTestTaskBusy(item));
@@ -217,9 +222,7 @@ export default function ProviderCard({
       return { ok: false, error: validationError };
     }
     const savedProvider = { ...next, protocol, url: effectiveUrl };
-    if (protocol !== 'openai' && savedProvider.cacheAffinity?.enabled) {
-      savedProvider.cacheAffinity = { ...savedProvider.cacheAffinity, enabled: false };
-    }
+    if (next.cacheAffinity) savedProvider.cacheAffinity = compatibleAffinity(next);
     savingRef.current = true;
     setSaving(true);
     setProviderIdError("");
@@ -285,8 +288,11 @@ export default function ProviderCard({
   const withModelSettings = (source: V2Provider, modelId: string, values: ModelSettingsPatch): V2Provider | null => {
     if (!Object.prototype.hasOwnProperty.call(source.models || {}, modelId)) return null;
     const next = { ...source };
-    if (protocol === 'openai' && values.cacheAffinity !== undefined) {
-      next.cacheAffinity = setModelAffinity(source.cacheAffinity, Object.keys(source.models ?? {}), modelId, values.cacheAffinity);
+    if (values.cacheAffinity !== undefined) {
+      next.cacheAffinity = setModelAffinity(
+        compatibleAffinity(source), Object.keys(source.models ?? {}), modelId,
+        values.cacheAffinity, values.affinityMethod, values.affinityHeader,
+      );
     }
     if (!('maxOutputTokens' in values)) return next;
     const current = asModelRecord(source.models?.[modelId]);
@@ -671,7 +677,9 @@ export default function ProviderCard({
           maxOutputTokens: tokenValue(modelSettingsId, 'maxOutputTokens'),
           maxContextTokens: tokenValue(modelSettingsId, 'maxContextTokens'),
           supportsImage: modelSupportsImage(modelSettingsId),
-          cacheAffinity: modelAffinityEnabled(draftProvider.cacheAffinity, modelSettingsId),
+          cacheAffinity: modelAffinityEnabled(draftAffinity, modelSettingsId),
+          affinityMethod: draftAffinity?.methods?.[modelSettingsId],
+          affinityHeader: draftAffinity?.header,
           thinking: (() => { try { return parseThinkingSettings(asModelRecord(draftProvider.models?.[modelSettingsId]).thinking, protocol); } catch { return undefined; } })(),
         }}
         protocol={protocol}

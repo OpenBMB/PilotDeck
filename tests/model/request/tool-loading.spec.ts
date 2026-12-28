@@ -113,9 +113,12 @@ test("explicit native rejection falls back once per model, without retrying unre
       ? Response.json({ error: { message: "unsupported additional_tools" } }, { status: 400 })
       : Response.json({ status: "completed", output: [], output_text: "ok" });
   };
-  await complete(request, config, { fetch });
-  await complete(request, config, { fetch });
+  config.providers.fixture!.cacheAffinity = { enabled: true, methods: { [request.model]: "prompt_cache_key" } };
+  const cacheAffinity = { mode: "session" as const, keyFor: async () => "fixture-route" };
+  await complete(request, config, { fetch, cacheAffinity });
+  await complete(request, config, { fetch, cacheAffinity });
   assert.equal(payloads.length, 3);
+  for (const body of payloads) assert.equal(JSON.parse(body).prompt_cache_key, "fixture-route");
   assert.match(payloads[0]!, /additional_tools/);
   for (const body of payloads.slice(1)) {
     assert.doesNotMatch(body, /additional_tools/);
