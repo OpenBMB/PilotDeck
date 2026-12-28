@@ -1,4 +1,5 @@
 import test from "node:test";
+import { fileLinkOptions } from "../symlinkFixtures.js";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
@@ -75,7 +76,7 @@ test("send_attachment also rejects a configured work directory outside workspace
   }
 });
 
-test("send_attachment rejects symlinks that resolve into an internal work directory", async () => {
+test("send_attachment rejects symlinks that resolve into an internal work directory", fileLinkOptions, async () => {
   const projectRoot = await mkdtemp(join(tmpdir(), "pilotdeck-send-attachment-symlink-"));
   try {
     const workDir = join(projectRoot, ".pilotdeck", "work", "session", "turn");

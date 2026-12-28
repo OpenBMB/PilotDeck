@@ -4,6 +4,9 @@ import { expect } from '@playwright/test';
 // gradient endpoint contrast is covered separately by appearancePalette tests.
 async function contrast(locator, pseudo = null) {
   return locator.evaluate((element, pseudo) => {
+    // React can replace the matched node between selection and evaluation.
+    // Return a failing sample so expect.poll measures the new node on its next pass.
+    if (!element.isConnected) return 0;
     const rgb = value => {
       const channels = value.match(/[\d.]+/g).map(Number);
       // Chromium serializes color-mix(in srgb, ...) using unit-range channels.
