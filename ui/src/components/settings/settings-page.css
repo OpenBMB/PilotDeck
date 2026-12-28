@@ -26,7 +26,10 @@
   overflow: hidden;
   border: 0;
   border-radius: 0;
-  background: var(--surface);
+  /* Page-level surfaces stay transparent so the app-root backdrop (the same
+     theme gradient the home page uses) shows through on web, Windows and macOS.
+     Cards and controls keep their own explicit surfaces. */
+  background: transparent;
   box-shadow: none;
   color: var(--ink);
   font-family: "PingFang SC", "PingFang TC", "Hiragino Sans GB", "Microsoft YaHei", Inter, system-ui, sans-serif;
@@ -68,8 +71,9 @@
   flex: 0 0 auto;
   display: flex;
   align-items: center;
-  padding: 0 12px;
-  border-bottom: 1px solid var(--pd-accent-border, rgb(225, 223, 240));
+  /* Matches the workspace brand row inset so the logo sits on the same x. */
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
   background: transparent;
 }
 
@@ -214,9 +218,7 @@
   grid-template-rows: 62px minmax(0, 1fr);
   overflow: hidden;
   border-radius: 14px 0 0 0;
-  border-top: 1px solid var(--pd-border, rgba(75, 73, 136, 0.2));
-  border-left: 1px solid var(--pd-border, rgba(75, 73, 136, 0.2));
-  background: rgb(255, 255, 255);
+  background: transparent;
 }
 
 :where(.pilotdeck-settings-app) .topbar {
@@ -226,7 +228,7 @@
   align-items: center;
   justify-content: space-between;
   border-bottom: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.96);
+  background: transparent;
 }
 
 :where(.pilotdeck-settings-app) .topbar-title {
@@ -324,17 +326,13 @@
 }
 
 :where(.pilotdeck-settings-app) .settings-page.general-settings-page {
-  background:
-    radial-gradient(circle at 78% 6%, rgba(var(--pd-accent-soft-rgb, 238, 236, 255), 0.5), transparent 24%),
-    linear-gradient(rgb(255, 255, 255), var(--pd-neutral-soft, rgb(252, 252, 255)));
+  background: transparent;
 }
 
 :where(.pilotdeck-settings-app) .settings-page.model-pool-page {
   min-height: 0;
   overflow: hidden;
-  background:
-    radial-gradient(circle at 78% 6%, rgba(var(--pd-accent-soft-rgb, 238, 236, 255), 0.5), transparent 24%),
-    linear-gradient(rgb(255, 255, 255), var(--pd-neutral-soft, rgb(252, 252, 255)));
+  background: transparent;
 }
 
 :where(.pilotdeck-settings-app) .settings-page.model-pool-page .page-header h1 {
@@ -368,9 +366,7 @@
 :where(.pilotdeck-settings-app) .settings-page.integration-settings-page,
 :where(.pilotdeck-settings-app) .settings-page.office-settings-page,
 :where(.pilotdeck-settings-app) .settings-page.mcp-settings-page {
-  background:
-    radial-gradient(circle at 76% 10%, rgba(var(--pd-accent-soft-rgb, 238, 236, 255), 0.42), transparent 24%),
-    rgb(255, 255, 255);
+  background: transparent;
 }
 
 :where(.pilotdeck-settings-app) .general-page-content,
@@ -2095,14 +2091,14 @@
   --brand-soft: #252545;
   --brand-tint: #1f1f33;
   --surface: #171717;
-  background: var(--surface);
+  background: transparent;
   border-color: rgba(255, 255, 255, 0.08);
   color: var(--ink);
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
 }
 
 .dark :where(.pilotdeck-settings-app) .settings-sidebar {
-  background: #14141c;
+  background: transparent;
   border-right-color: var(--line);
 }
 
@@ -2123,7 +2119,7 @@
 .dark :where(.pilotdeck-settings-app) .settings-page.integration-settings-page,
 .dark :where(.pilotdeck-settings-app) .settings-page.office-settings-page,
 .dark :where(.pilotdeck-settings-app) .settings-page.mcp-settings-page {
-  background: var(--surface);
+  background: transparent;
   border-color: var(--line);
 }
 
@@ -2300,9 +2296,7 @@
 /* Agent resident */
 :where(.pilotdeck-settings-app) .settings-page.agent-resident-page {
   overflow-y: auto;
-  background:
-    radial-gradient(circle at 79% 7%, rgba(var(--pd-accent-soft-rgb, 238, 236, 255), 0.5), transparent 25%),
-    linear-gradient(rgb(255, 255, 255), var(--pd-neutral-soft, rgb(252, 252, 255)));
+  background: transparent;
   scrollbar-width: thin;
   scrollbar-color: rgb(217, 218, 228) transparent;
 }
@@ -2780,9 +2774,7 @@
 /* Agent search */
 :where(.pilotdeck-settings-app) .settings-page.agent-search-page {
   overflow-y: auto;
-  background:
-    radial-gradient(circle at 79% 8%, rgba(var(--pd-accent-soft-rgb, 238, 236, 255), 0.5), transparent 25%),
-    linear-gradient(rgb(255, 255, 255), var(--pd-neutral-soft, rgb(252, 252, 255)));
+  background: transparent;
   scrollbar-width: thin;
   scrollbar-color: rgb(217, 218, 228) transparent;
 }
@@ -3161,9 +3153,7 @@
 /* Message channel integrations */
 :where(.pilotdeck-settings-app) .settings-page.integration-settings-page {
   overflow-y: auto;
-  background:
-    radial-gradient(circle at 78% 6%, rgba(var(--pd-accent-soft-rgb, 238, 236, 255), 0.5), transparent 24%),
-    linear-gradient(rgb(255, 255, 255), var(--pd-neutral-soft, rgb(252, 252, 255)));
+  background: transparent;
   scrollbar-width: thin;
   scrollbar-color: rgb(217, 218, 228) transparent;
 }
@@ -3765,9 +3755,7 @@
 /* Agent routing */
 :where(.pilotdeck-settings-app) .settings-page.agent-route-page {
   overflow-y: auto;
-  background:
-    radial-gradient(circle at 78% 4%, rgba(var(--pd-accent-soft-rgb, 238, 236, 255), 0.54), transparent 23%),
-    linear-gradient(rgb(255, 255, 255), var(--pd-neutral-soft, rgb(252, 252, 255)));
+  background: transparent;
   scrollbar-width: thin;
   scrollbar-color: rgb(217, 218, 228) transparent;
 }
@@ -4853,10 +4841,7 @@
 /* MCP servers */
 :where(.pilotdeck-settings-app) .settings-page.mcp-settings-page {
   padding-bottom: 0;
-  background:
-    radial-gradient(circle at 80% 5%, rgba(var(--pd-accent-soft-rgb, 232, 237, 255), 0.66), transparent 23%),
-    radial-gradient(circle at 18% 26%, rgba(var(--pd-accent-soft-rgb, 243, 238, 255), 0.46), transparent 24%),
-    linear-gradient(rgb(255, 255, 255), var(--pd-neutral-soft, rgb(251, 252, 255)));
+  background: transparent;
 }
 
 :where(.pilotdeck-settings-app) .mcp-page-header {

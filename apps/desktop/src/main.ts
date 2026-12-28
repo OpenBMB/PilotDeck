@@ -970,7 +970,9 @@ function resolveBundledGitPaths(): BundledGitPaths | undefined {
 }
 
 function resolveAppIcon(fileName = APP_ICONS[process.platform] ?? "icon.png"): string | undefined {
-  const iconPath = app.isPackaged
+  // `electron .` reports isPackaged for this checkout, so development is
+  // detected through defaultApp and served from the checkout's icon set.
+  const iconPath = app.isPackaged && !process.defaultApp
     ? path.join(process.resourcesPath, "icons", fileName)
     : path.resolve(__dirname, "..", "resources", "icons", fileName);
   return fs.existsSync(iconPath) ? iconPath : undefined;

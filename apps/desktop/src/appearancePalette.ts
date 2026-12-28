@@ -32,7 +32,7 @@ export function deriveAppearanceColors(value: LightAppearance, dark: boolean) {
     surface, sidebar,
     elevated: dark ? neutral[1] : light.surface,
     canvasGradient: dark
-      ? 'radial-gradient(circle at center, #2B292D 0%, #121113 100%)'
+      ? 'radial-gradient(circle at center, #1A181C 0%, #141316 46%, #121113 100%)'
       : `radial-gradient(circle at center, ${mixColor(palette.accent, '#ffffff', 0.88)} 0%, ${mixColor(palette.accent, '#ffffff', 0.95)} 100%)`,
     sidebarGradient: `linear-gradient(165deg, ${sidebar}, ${sidebarEnd} 70%, ${sidebar})`,
     ink: dark ? neutral[11] : light.ink,

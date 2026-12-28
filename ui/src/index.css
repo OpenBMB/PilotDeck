@@ -837,8 +837,12 @@
     background: radial-gradient(circle at center, #EBE4FF 0%, #F4F0FE 100%);
   }
 
+  /* Dark canvas keeps the centred radial glow, but the lit centre is pulled down
+     and falls off early so the reading pane no longer sits on the brightest stop
+     (which read as a washed-out grey/green against the darker sidebar).
+     Mirrors the dark canvasGradient in apps/desktop/src/appearancePalette.ts. */
   .dark .app-root {
-    background: radial-gradient(circle at center, #2B292D 0%, #121113 100%);
+    background: radial-gradient(circle at center, #1A181C 0%, #141316 46%, #121113 100%);
   }
 
   .user-message-bubble {
@@ -1353,10 +1357,14 @@
     pointer-events: none;
   }
 
-  .sidebar-brand-row .brand-wordmark,
+  .sidebar-brand-row .brand-wordmark {
+    margin-inline-start: 4px;
+    max-width: calc(100% - 4px);
+  }
+
   .settings-sidebar .sidebar-brand .brand-wordmark {
-    margin-inline-start: 12px;
-    max-width: calc(100% - 12px);
+    margin-inline-start: 4px;
+    max-width: calc(100% - 4px);
   }
 
   .brand-wordmark-image {
@@ -1412,13 +1420,13 @@
     display: grid;
     width: 24px;
     place-items: center;
-    color: var(--pd-accent, #4543bc);
+    color: var(--pd-sidebar-icon, #aaa3ba);
   }
 
   .primary-actions .primary-action-icon,
   .settings-actions:not(.compact) .settings-entry .primary-action-icon {
     width: 16px;
-    color: var(--pd-accent, #4543bc);
+    color: var(--pd-sidebar-icon, #aaa3ba);
   }
 
   .primary-actions .icon,
@@ -1504,21 +1512,21 @@
   .tree-row.project-row .project-row-chevron {
     width: 13px;
     height: 13px;
-    color: var(--pd-accent, #4543bc) !important;
+    color: var(--pd-sidebar-icon, #aaa3ba) !important;
   }
 
   .tree-row.project-row .project-row-folder {
-    color: var(--pd-accent, #4543bc) !important;
+    color: var(--pd-sidebar-icon, #aaa3ba) !important;
   }
 
   .tree-row.project-row.active .project-row-folder {
-    color: var(--pd-accent-strong, #3f3a91) !important;
+    color: var(--pd-sidebar-icon, #aaa3ba) !important;
   }
 
   .tree-row.project-row.active {
     border-color: transparent;
     background: var(--pd-sidebar-item-bg);
-    color: var(--pd-accent, #4543bc);
+    color: #282433;
   }
 
   .tree-row.project-row:hover {
@@ -1548,7 +1556,7 @@
     display: grid;
     width: 24px;
     place-items: center;
-    color: var(--pd-accent, #4543bc);
+    color: var(--pd-sidebar-icon, #aaa3ba);
   }
 
   .project-chat-icon button {
@@ -1603,7 +1611,7 @@
     border: 0;
     border-radius: 6px;
     background: transparent;
-    color: var(--pd-accent, #4543bc);
+    color: var(--pd-sidebar-icon, #aaa3ba);
   }
 
   .tree-heading-actions button:hover {
@@ -1613,21 +1621,21 @@
   .project-children {
     display: grid;
     gap: 2px;
-    padding: 6px 0 5px 19px;
+    padding: 2px 0 3px 19px;
   }
 
   .project-conversation {
     display: grid;
     width: 100%;
     min-width: 0;
-    min-height: 30px;
+    min-height: 26px;
     grid-template-columns: 12px minmax(0, 1fr);
     align-items: center;
     gap: 5px;
     /* 20px left padding puts the title text at x=67 inside the sidebar. */
-    padding: 4px 7px 4px 20px;
+    padding: 2px 7px 2px 20px;
     border: 1px solid transparent;
-    border-radius: 8px;
+    border-radius: 6px;
     background: transparent;
     color: #282433;
     font-family: 'Noto Sans SC', system-ui, -apple-system, sans-serif;
@@ -1647,7 +1655,7 @@
   .tree-row.chat-row.active {
     border-color: transparent;
     background: var(--pd-sidebar-item-bg);
-    color: var(--pd-accent-strong, #3f3a91);
+    color: #282433;
   }
 
   .session-indicator {
@@ -1657,7 +1665,7 @@
     width: 12px;
     height: 16px;
     flex-shrink: 0;
-    color: var(--pd-accent, #4543bc) !important;
+    color: var(--pd-sidebar-icon, #aaa3ba) !important;
   }
   .session-indicator * {
     color: inherit !important;
@@ -1668,7 +1676,7 @@
     height: 6px;
     background: var(--pd-accent, #7060e8);
   }
-  .dark .session-indicator { color: var(--pd-accent-strong, #c4b5fd) !important; }
+  .dark .session-indicator { color: var(--pd-sidebar-icon, #9c92c2) !important; }
   .dark .session-indicator[data-status="unread"] .conversation-dot { background: var(--pd-accent, #a78bfa); }
 
   .conversation-dot {
@@ -1812,7 +1820,7 @@
   .compact-project-entry.active {
     border-color: transparent;
     background: var(--pd-sidebar-item-bg);
-    color: var(--pd-accent, #514ac8);
+    color: #282433;
     font-weight: 700;
   }
 
@@ -1820,7 +1828,7 @@
   .recent-list button.active {
     border-color: transparent;
     background: var(--pd-sidebar-item-bg);
-    color: var(--brand-strong);
+    color: #282433;
     box-shadow: none;
   }
 
@@ -2249,13 +2257,13 @@
   }
 
   .dark .settings-actions:not(.compact) .settings-entry .primary-action-icon {
-    color: var(--pd-accent-strong, #c4b5fd);
+    color: var(--pd-sidebar-icon, #9c92c2);
   }
 
   .dark .primary-action-icon,
   .dark .primary-action.compact .primary-action-icon,
   .dark .project-chat-icon {
-    color: var(--pd-accent-strong, #c4b5fd);
+    color: var(--pd-sidebar-icon, #9c92c2);
   }
 
   .dark .tree-heading {
@@ -2268,19 +2276,19 @@
 
   .dark .tree-row.project-row.active {
     background: var(--pd-sidebar-item-bg);
-    color: var(--pd-accent-strong, #c4b5fd);
+    color: #d4d4d4;
   }
 
   .dark .tree-row.project-row .project-row-chevron {
-    color: var(--pd-accent-strong, #c4b5fd) !important;
+    color: var(--pd-sidebar-icon, #9c92c2) !important;
   }
 
   .dark .tree-row.project-row .project-row-folder {
-    color: var(--pd-accent-strong, #c4b5fd) !important;
+    color: var(--pd-sidebar-icon, #9c92c2) !important;
   }
 
   .dark .tree-row.project-row.active .project-row-folder {
-    color: var(--pd-accent-strong, #e0e7ff) !important;
+    color: var(--pd-sidebar-icon, #9c92c2) !important;
   }
 
   .dark .tree-row.project-row:hover,
@@ -2288,6 +2296,10 @@
   .dark .tree-row.chat-row:hover,
   .dark .compact-project-entry:hover {
     background: var(--pd-sidebar-item-bg);
+  }
+
+  .dark .tree-heading-actions button {
+    color: var(--pd-sidebar-icon, #9c92c2);
   }
 
   .dark .tree-heading-actions button:hover {
@@ -2308,7 +2320,7 @@
   .dark .tree-row.chat-row.active {
     border-color: transparent;
     background: var(--pd-sidebar-item-bg);
-    color: var(--pd-accent-strong, #e0e7ff);
+    color: #d4d4d4;
   }
 
   .dark .conversation-dot {
@@ -2330,14 +2342,14 @@
   .dark .compact-project-entry.active {
     border-color: transparent;
     background: var(--pd-sidebar-item-bg);
-    color: var(--pd-accent-strong, #c4b5fd);
+    color: #d4d4d4;
   }
 
   .dark .recent-list button:hover,
   .dark .recent-list button.active {
     border-color: transparent;
     background: var(--pd-sidebar-item-bg);
-    color: var(--brand-strong);
+    color: #d4d4d4;
     box-shadow: none;
   }
 
@@ -2556,13 +2568,13 @@
   color: #282433;
 }
 .tree-row.project-row.active .project-expand-button > span {
-  color: var(--pd-accent, #4543bc);
+  color: #282433;
 }
 .dark .tree-row.project-row:not(.active) .project-expand-button > span {
   color: #d4d4d4;
 }
 .dark .tree-row.project-row.active .project-expand-button > span {
-  color: var(--pd-accent-strong, #c4b5fd);
+  color: #d4d4d4;
 }
 
 /* Block copy controls float above content without adding a toolbar row. */

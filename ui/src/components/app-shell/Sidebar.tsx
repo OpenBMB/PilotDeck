@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import type { AppTab, Project, ProjectSession } from '../../types/app';
 import { cn } from '../../lib/utils.js';
+import BrandWordmark from '../ui/BrandWordmark.js';
 import { isImeEnterEvent } from '../../utils/ime';
 import {
   sessionDisplayTitle,
@@ -1150,24 +1151,7 @@ export default function Sidebar({
       ) : (
         <header className="sidebar-brand-row">
           <div className="brand-lockup">
-            <svg
-              className="brand-logo"
-              viewBox="0 0 22 22"
-              fill="none"
-              aria-hidden="true"
-              focusable="false"
-            >
-              <rect width="22" height="22" rx="6" fill="#102451" />
-              <path
-                d="M6 1.6C5.6 3.8 5.2 4.2 3.4 4.2V4.6C5.2 4.6 5.6 5 6 7H6.2C6.6 5 7 4.6 9.4 4.6V4.2C7 4.2 6.6 3.8 6.2 1.6H6Z"
-                fill="#FFFFFF"
-              />
-              <path
-                d="M6.8 4.2H11.6C16 4.2 18.4 6.4 18.4 9.8C18.4 13.2 15.8 14.6 11.2 14.6H9.4V17.4C9.4 19 10 19.6 11.8 19.8V20.2H3.6V19.8C5.4 19.6 6 18.6 6 17.4V7.6L9.4 5.4V13.8H10.6C13.4 13.8 14.6 12.2 14.6 9.6C14.6 6.6 13.2 4.8 10.4 4.8H6.8V4.2Z"
-                fill="#FFFFFF"
-              />
-            </svg>
-            <span className="brand-title">PilotDeck</span>
+            <BrandWordmark />
           </div>
           <button
             type="button"

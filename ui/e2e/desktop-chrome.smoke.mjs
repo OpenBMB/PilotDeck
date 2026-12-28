@@ -289,7 +289,7 @@ try {
   };
   if (!mac) {
     const caption = page.locator('#pilotdeck-window-caption');
-    await expect(caption).toHaveCSS('height', '32px');
+    await expect(caption).toHaveCSS('height', '42px');
     await command('help-about');
     const firstAbout = await app.evaluate(() => global.chromeTest.about().dialogs.at(-1));
     expect(firstAbout.detail).toContain('AGPL-3.0-only');

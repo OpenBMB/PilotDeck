@@ -87,10 +87,19 @@ html[data-appearance] :is(.pilotdeck-settings-app .nav-item.active, .file-entry[
   color: var(--pd-accent-strong);
   border-color: var(--pd-border);
 }
-html[data-appearance] :is(.primary-action.active, .project-conversation.active, .tree-row.chat-row.active, .compact-project-entry.active) {
+html[data-appearance] .primary-action.active {
   background: var(--pd-sidebar-item-bg);
-  color: var(--pd-accent-strong);
+  color: var(--pd-sidebar-ink);
   border-color: transparent;
+}
+/* Selected project and conversation titles keep the fixed title ink; the row
+   background alone marks the selection in every theme. */
+html[data-appearance] :is(.tree-row.project-row.active, .project-conversation.active, .tree-row.chat-row.active, .compact-project-entry.active) {
+  border-color: transparent;
+  color: #282433;
+}
+html[data-appearance].dark :is(.tree-row.project-row.active, .project-conversation.active, .tree-row.chat-row.active, .compact-project-entry.active) {
+  color: #d4d4d4;
 }
 html[data-appearance] :is(.icon-button, .file-entry, .hover-brand-surface):hover {
   background: var(--pd-accent-hover);
@@ -98,7 +107,7 @@ html[data-appearance] :is(.icon-button, .file-entry, .hover-brand-surface):hover
   color: var(--pd-accent-strong);
 }
 html[data-appearance] :is(.sidebar-resizer, .files-panel-resizer, .panel-splitter) { background: transparent; }
-html[data-appearance] :is(.tree-row.project-row.active, .project-chat-icon button:hover, .primary-action-icon, .project-chat-icon) { color: var(--pd-sidebar-accent); }
+html[data-appearance] :is(.project-chat-icon button:hover, .primary-action-icon, .project-chat-icon) { color: var(--pd-sidebar-icon, var(--pd-sidebar-accent)); }
 /* Project title rows keep their spec ink in custom appearance themes (conversations stay as-is). */
 html[data-appearance]:not(.dark) .tree-row.project-row:not(.active) { color: #282433; }
 html[data-appearance]:not(.dark) .tree-row.project-row:not(.active):hover { color: #282433; }
