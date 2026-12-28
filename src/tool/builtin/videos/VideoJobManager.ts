@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { link, mkdir, readFile, readdir, rename, unlink, writeFile } from "node:fs/promises";
+import { link, mkdir, readFile, readdir, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type { PilotDeckToolRuntimeContext } from "../../protocol/types.js";
 import { videoApiBaseUrl, type VideoGenerationConfig } from "../../../pilot/config/videoGenerationConfig.js";
+import { replaceFile } from "../../../runtime/replaceFile.js";
 import { VideoStore, type GeneratedVideo, type VideoPurpose } from "./VideoStore.js";
 import { videoClient, VideoApiError, VIDEO_TIMEOUT_MS, type VideoRequest } from "./openaiVideos.js";
 import { outputPath, publish } from "./videoExport.js";
@@ -30,6 +31,8 @@ const contexts = new Map<string, PilotDeckToolRuntimeContext>();
 type Options = { store: VideoStore; getConfig: () => VideoGenerationConfig | undefined; fetchImpl?: typeof fetch;
   pollMs?: number; retryMs?: number; timeoutMs?: number; requestTimeoutMs?: number; env?: NodeJS.ProcessEnv };
 
+class VideoLedgerWriteError extends Error {}
+
 /** The ledger never stores credentials or generation prompts. Only POST submits a
  * job; every recovery operation uses the saved remote ID with GET requests. */
 export class VideoJobManager {
@@ -42,10 +45,16 @@ export class VideoJobManager {
   }
   private async write(job: VideoJob) {
     const file = this.file(job.sessionId, job.id);
-    await mkdir(this.directory(job.sessionId), { recursive: true, mode: 0o700 });
     const temporary = file + "." + randomUUID() + ".tmp";
-    try { await writeFile(temporary, JSON.stringify({ ...job, updatedAt: Date.now() }), { mode: 0o600, flag: "wx" }); await rename(temporary, file); }
-    finally { await unlink(temporary).catch(() => {}); }
+    try {
+      await mkdir(this.directory(job.sessionId), { recursive: true, mode: 0o700 });
+      await writeFile(temporary, JSON.stringify({ ...job, updatedAt: Date.now() }), { mode: 0o600, flag: "wx" });
+      await replaceFile(temporary, file);
+    } catch (cause) {
+      throw new VideoLedgerWriteError("Could not save video task state.", { cause });
+    } finally {
+      await unlink(temporary).catch(() => {});
+    }
   }
   async get(sessionId: string, id: string): Promise<VideoJob> {
     const job = JSON.parse(await readFile(this.file(sessionId, id), "utf8")) as VideoJob;
@@ -135,10 +144,10 @@ export class VideoJobManager {
   }
   private async track(original: VideoJob) {
     const release = await this.lease(original); if (!release) return;
-    let job = await this.get(original.sessionId, original.id);
     const deadline = Date.now() + (this.options.timeoutMs ?? VIDEO_TIMEOUT_MS);
     let failures = 0;
     try {
+      let job = await this.get(original.sessionId, original.id);
       while (unfinishedVideoJob(job)) {
         if (Date.now() >= deadline) { job = { ...job, state: "paused", reason: "timeout" }; await this.write(job); break; }
         const config = this.options.getConfig();
@@ -182,6 +191,8 @@ export class VideoJobManager {
           await this.deliverToParents(job, video);
           job = { ...job, state: "completed", video, reason: undefined }; await this.write(job); break;
         } catch (error) {
+          // Leave the last durable record for the next scan instead of reporting a lost connection.
+          if (error instanceof VideoLedgerWriteError) throw error;
           if (error instanceof Error && /invalid MP4|exceeds the 512 MB/.test(error.message)) {
             job = { ...job, state: "paused", reason: "provider" }; await this.write(job); break;
           }
