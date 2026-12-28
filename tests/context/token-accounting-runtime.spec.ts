@@ -51,6 +51,67 @@ test("current provider count wins even when it is below the local estimate", asy
   assert.equal(counted.exact, true);
 });
 
+test("Anthropic counting appends to the Messages endpoint without repeating a version or prefix", async () => {
+  for (const [base, expected] of [
+    ["", "/v1/messages"], ["/v1/", "/v1/messages"], ["/relay", "/relay/v1/messages"],
+    ["/relay/v1", "/relay/v1/messages"], ["/relay/v1/messages/", "/relay/v1/messages"],
+  ]) {
+    const urls: string[] = [];
+    const runtime = new TokenAccountingRuntime({
+      modelConfig: modelConfig("anthropic", "https://example.com" + base),
+      fetch: async input => {
+        urls.push(String(input));
+        return Response.json({ input_tokens: 123 });
+      },
+    });
+    assert.equal((await runtime.countRequestInput(request())).tokens, 123);
+    assert.equal((await runtime.countRequestInput(request())).source, "provider");
+    assert.deepEqual(urls, ["https://example.com" + expected + "/count_tokens"]);
+  }
+});
+
+test("missing Anthropic counts back off per model and endpoint, then recover", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1000 });
+  const config = modelConfig("anthropic", "https://example.com/v1");
+  const provider = config.providers["test-provider"];
+  provider.models.other = { ...provider.models["test-model"], id: "other" };
+  let calls = 0;
+  const runtime = new TokenAccountingRuntime({
+    modelConfig: config,
+    fetch: async () => ++calls === 1 ? new Response(null, { status: 404 }) : Response.json({ input_tokens: 77 }),
+  });
+  const first = await runtime.countRequestInput(request());
+  assert.equal(first.source, "local");
+  assert.match(first.estimatorError ?? "", /404/);
+  const next = { ...request(), systemPrompt: "Another turn" };
+  assert.equal((await runtime.countRequestInput(next, { calibration: baseline(20, 18) })).source, "calibrated");
+  assert.equal(calls, 1);
+  assert.equal((await runtime.countRequestInput({ ...request(), model: "other" })).tokens, 77);
+  const previous = provider.url;
+  provider.url = "https://example.com/proxy/v1";
+  assert.equal((await runtime.countRequestInput(request())).tokens, 77);
+  provider.url = previous;
+  t.mock.timers.tick(300_001);
+  assert.equal((await runtime.countRequestInput(next)).tokens, 77);
+  assert.equal(calls, 4);
+});
+
+test("transient failures do not suppress Anthropic counts", async () => {
+  for (const status of [401, 429, 503, "timeout"]) {
+    let calls = 0;
+    const runtime = new TokenAccountingRuntime({
+      modelConfig: modelConfig("anthropic", "https://example.com/v1"),
+      fetch: async () => {
+        if (++calls > 1) return Response.json({ input_tokens: 17 });
+        if (typeof status === "string") throw new Error(status);
+        return new Response(null, { status });
+      },
+    });
+    assert.equal((await runtime.countRequestInput(request())).source, "local");
+    assert.equal((await runtime.countRequestInput(request())).tokens, 17);
+  }
+});
+
 test("official OpenAI Responses routes use the provider input-token endpoint", async () => {
   const tokenBudget = new FixedTokenBudget();
   tokenBudget.value = 50_000;
