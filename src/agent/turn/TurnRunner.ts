@@ -101,6 +101,12 @@ export class TurnRunner {
 
   async *run(options: TurnRunnerOptions): AsyncGenerator<AgentEvent, TurnRunnerResult, unknown> {
     yield { type: "turn_started", sessionId: options.sessionId, turnId: options.turnId };
+    const submitted = options.input.type === "text" ? options.input.text
+      : options.input.content.length === 1 && options.input.content[0]?.type === "text"
+        ? options.input.content[0].text : undefined;
+    if (!options.input.isMeta && submitted?.trim() === "/compact") {
+      return yield* this.runManualCompaction(options);
+    }
     let artifactCollector: FileArtifactCollector | undefined;
     let ownedPaths: string[] | undefined;
     let checkpointsFinished = false;
@@ -385,6 +391,52 @@ export class TurnRunner {
       options.closeSteerMailbox?.();
       artifactCollector?.dispose();
     }
+  }
+
+  // A session command uses the same serialized turn and cancellation channel,
+  // without recording a prompt or entering the model/tool execution loop.
+  private async *runManualCompaction(options: TurnRunnerOptions): AsyncGenerator<AgentEvent, TurnRunnerResult, unknown> {
+    const { sessionId, turnId, messages, modelOverride, abortSignal } = options;
+    yield { type: "input_accepted", sessionId, turnId, messages: [] };
+    let output: TurnRunnerResult;
+    try {
+      const run = this.loop.run({
+        sessionId, turnId, messages, modelOverride, abortSignal, manualCompact: true,
+        onModelContext: this.runtimeContext.transcriptPath
+          ? snapshot => writeModelContextSnapshot(this.runtimeContext.transcriptPath, snapshot)
+          : undefined,
+        onCompactPersisted: async ({ boundary, messages: snapshot }) => {
+          if (boundary.kind !== "compact" || boundary.subtype !== "compact_boundary" || !this.transcript.recordControlBoundary) {
+            throw new Error("Cannot save the compacted session.");
+          }
+          await this.transcript.recordControlBoundary(sessionId, turnId, {
+            ...boundary, snapshot: { version: 1, messages: snapshot },
+          });
+        },
+      });
+      try {
+        for (;;) {
+          const next = await run.next();
+          if (next.done) { output = next.value; break; }
+          if (next.value.type !== "turn_completed") yield next.value;
+        }
+      } finally {
+        await run.return(undefined as never);
+      }
+    } catch (cause) {
+      const error = abortSignal?.aborted ? agentError("agent_aborted", "Compaction cancelled.") : normalizeAgentError(cause);
+      const result = this.createErrorResult(options, error);
+      if (abortSignal?.aborted) result.type = "aborted";
+      else {
+        yield this.toAgentStatusEvent(options, await this.recordTurnFailureStatus(options, error));
+        yield { type: "turn_failed", sessionId, turnId, error };
+      }
+      output = { messages, result };
+    }
+    // A durable snapshot is already authoritative even if the turn footer fails.
+    await Promise.resolve(this.transcript.recordTurnResult(sessionId, turnId, output.result)).catch(() => {});
+    yield { type: "turn_completed", sessionId, turnId, result: output.result };
+    return output;
   }
 
   snapshotForRuntimeReload(): TurnRunnerRuntimeReloadSnapshot {

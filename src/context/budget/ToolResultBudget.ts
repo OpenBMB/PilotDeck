@@ -1,6 +1,6 @@
 import { mkdir, writeFile, access, copyFile } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
-import { basename, dirname, extname, relative, resolve } from "node:path";
+import { basename, dirname, extname, relative, resolve, sep } from "node:path";
 import type {
   CanonicalContentBlock,
   CanonicalMessage,
@@ -253,7 +253,7 @@ export class ToolResultBudget {
       const aliasPath = resolve(refsDir, `result-${String(index).padStart(4, "0")}.${normalizedExt || "txt"}`);
       try {
         await copyFile(sourcePath, aliasPath, fsConstants.COPYFILE_EXCL);
-        return relative(workspaceRoot, aliasPath);
+        return relative(workspaceRoot, aliasPath).split(sep).join("/");
       } catch (error) {
         if (isFileExistsError(error)) {
           continue;

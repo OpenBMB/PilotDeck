@@ -1,4 +1,5 @@
 import express from 'express';
+import { once } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -43,7 +44,8 @@ describe('upload routes', () => {
   it('limits repeated preview requests before file access, independently per user', async () => {
     const { app, store } = await createUploadsApp();
     const get = vi.spyOn(store, 'get').mockRejectedValue(Object.assign(new Error('missing'), { code: 'UPLOAD_NOT_FOUND' }));
-    const server = app.listen(0);
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
     try {
       const url = `http://127.0.0.1:${server.address().port}/api/uploads/upload-1/attachments/image/preview`;
       for (let i = 0; i < 600; i++) {
@@ -183,7 +185,8 @@ function uploadRecord(status) {
 }
 
 async function request(app, path, init = {}) {
-  const server = app.listen(0);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
   try {
     const { port } = server.address();
     const response = await nativeFetch(`http://127.0.0.1:${port}${path}`, init);

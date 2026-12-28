@@ -65,7 +65,7 @@ export function createEditNotebookTool(): PilotDeckToolDefinition<EditNotebookIn
       + "- edit_mode defaults to replace and supports replace, insert, or delete.\n"
       + "- insert requires cell_type and inserts after the referenced cell, or at the beginning when cell_id is omitted.\n"
       + "- cell_id may be a real notebook cell id or a synthetic index in the form cell-N.\n"
-      + "- You MUST use read_file on the notebook first; stale notebook edits are rejected.",
+      + "- tools.writeSnapshotPolicy defaults to off. strict requires a current read_file snapshot; warn allows missing/stale snapshots with a warning.",
     kind: "filesystem",
     searchHint: "edit notebook cells in ipynb files",
     inputSchema: {
@@ -257,7 +257,7 @@ export function createEditNotebookTool(): PilotDeckToolDefinition<EditNotebookIn
         return {
           content: [{
             type: "text",
-            text: buildNotebookResultText(resolved.relativePath, output.edit_mode, output.cell_id),
+            text: [buildNotebookResultText(resolved.relativePath, output.edit_mode, output.cell_id), freshness.warning].filter(Boolean).join("\n\n"),
           }],
           data: { ...output, notebook_path: resolved.absolutePath },
           metadata: {

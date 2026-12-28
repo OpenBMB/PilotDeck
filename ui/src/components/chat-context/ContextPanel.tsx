@@ -27,8 +27,8 @@ const hasUsage = (value?: TurnUsage | null): value is TurnUsage => Boolean(value
   [value.usage?.inputTokens, value.usage?.outputTokens, value.usage?.cacheReadTokens,
     value.usage?.cacheWriteTokens, value.usage?.totalTokens].some(tokens => (usageCount(tokens) ?? 0) > 0));
 
-export default function ContextPanel({ target, used, total, percent, percentLabel }: {
-  target?: ContextTarget; used: number; total: number; percent: number; percentLabel: string;
+export default function ContextPanel({ target, used, total, windowTokens, percent, percentLabel }: {
+  target?: ContextTarget; windowTokens?: number; used: number; total: number; percent: number; percentLabel: string;
 }) {
   const { t } = useTranslation('chat');
   const [snapshot, setSnapshot] = useState<{ targetKey: string; breakdown: Breakdown | null } | null>(null);
@@ -106,6 +106,11 @@ export default function ContextPanel({ target, used, total, percent, percentLabe
       </div>
     </div>
     <dl className="pd-context-legend" aria-label={t('context.estimates')}>
+      {windowTokens && windowTokens > total && total > 0 ? <>
+        <div><dt>{t('context.modelWindow')}</dt><dd>{tokenFormat.format(windowTokens)}</dd></div>
+        <div><dt>{t('context.reservedOutput')}</dt><dd>{tokenFormat.format(windowTokens - total)}</dd></div>
+      </> : null}
+      {used > total && total > 0 && <div><dt>{t('context.overBudget')}</dt><dd>{Math.ceil(used - total).toLocaleString()}</dd></div>}
       {sections.map((row, index) => <div key={row.label}>
         <dt><span className={`pd-context-swatch pd-context-${row.color}`} />{t(`context.${row.label}`)}</dt>
         <dd>{counts[index] === null ? '—' : `~${tokenFormat.format(counts[index])}`}</dd>

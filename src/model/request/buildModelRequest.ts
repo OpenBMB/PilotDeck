@@ -21,12 +21,28 @@ export function buildModelRequest(
 ): ProviderRequestBody {
   const { provider, model: configured } = validateModelRequest(request, config);
   let model = configured;
-  // The independent reviewer has a short deadline. Keep its preference local
-  // to this request and respect formats that cannot turn reasoning off.
-  if (request.metadata?.purpose === "permission_review" && request.thinking?.mode === "off"
+  // Only override reasoning on explicit internal requests. Never mutate the
+  // model pool or inherit a conversation effort when a summary cannot turn it off.
+  const summary = request.metadata?.purpose === "compaction";
+  if ((summary || request.metadata?.purpose === "permission_review") && request.thinking?.mode === "off"
     && request.thinking.enabled === false && configured.thinking) {
     const fast = { ...configured, thinking: { ...configured.thinking, state: "disabled" as const } };
-    if (!resolveThinkingPlan(request.thinking, provider, fast).unsupportedReason) model = fast;
+    if (!resolveThinkingPlan(request.thinking, provider, fast).unsupportedReason) {
+      model = fast;
+    } else if (summary) {
+      // Always-thinking models can still accept an effort. The configured
+      // efforts are normalized from lowest to highest by parseThinkingSettings.
+      const enabled = { ...configured, thinking: { ...configured.thinking, state: "enabled" as const } };
+      model = { ...configured, thinking: { ...configured.thinking, state: "default" } };
+      for (const mode of configured.thinking.efforts) {
+        const thinking = { enabled: true, mode };
+        if (!resolveThinkingPlan(thinking, provider, enabled).unsupportedReason) {
+          model = enabled;
+          request = { ...request, thinking };
+          break;
+        }
+      }
+    }
   }
 
   if (provider.protocol === "anthropic") {

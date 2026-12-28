@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import test from 'node:test';
+import { matchesGlob } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { classifyCiChanges } from './classify-ci-changes.mjs';
 
@@ -132,7 +133,13 @@ test('Python groups partition the local suite and retain native checks for each 
   const contracts = 'pnpm run test:python:contracts';
   assert.equal(assets.on.workflow_call.inputs.web_contracts.default, false);
   const step = assets.jobs.renderer.steps.find(s => s.run === contracts);
-  assert.ok(web.steps.some(s => s.run === contracts));
+  assert.ok(web.steps.some(s => s.run === 'pnpm run test:backend'));
+  assert.ok(scripts.test.includes('npm run test:backend'));
+  const patterns = [...scripts['test:backend'].matchAll(/"(dist\/tests\/[^"]+)"/g)].map(match => match[1]);
+  for (const source of [...files('test:python:contracts'), 'tests/cron/cron-schedule.test.ts']) {
+    const compiled = 'dist/' + source.replace(/\.ts$/, '.js');
+    assert.ok(patterns.some(pattern => matchesGlob(compiled, pattern)), source);
+  }
   for (const paths of [null, ['package.json'], ['apps/desktop/src/main.ts']]) {
     const values = context(paths);
     const delegated = enabled(jobs.assets.with.web_contracts, values);
@@ -156,4 +163,57 @@ test('Python groups partition the local suite and retain native checks for each 
       assert.equal(runtime, 1, platform + ' ' + architecture);
     }
   }
+});
+
+test('worker integration runs once for affected PRs even without installers', () => {
+  const standalone = jobs['remote-worker'];
+  const packaged = workflow('desktop-assets').jobs.worker;
+  assert.equal(standalone.uses, './.github/workflows/remote-worker.yml');
+  assert.equal(packaged.uses, standalone.uses);
+  assert.equal(jobs.changes.outputs.worker, '${{ steps.paths.outputs.worker }}');
+  for (const file of ['src/tool/builtin/writeFile.ts', 'src/runtime/workspace/SshWorkspace.ts',
+    'src/session/checkpoints/WorkspaceCheckpoints.ts', 'tests/runtime/remote-workspace.spec.ts',
+    'src/pilot/config/parseToolsConfig.ts', 'tests/gateway/write-snapshot-policy.spec.ts']) {
+    const values = context([file]);
+    assert.equal(enabled(standalone.if, values), true, file);
+    assert.equal(enabled(jobs.assets.if, values), false, file);
+  }
+  for (const files of [null, ['packages/remote-worker/src/main.rs'], ['package.json', 'src/tool/registry/index.ts']]) {
+    assert.equal(enabled(standalone.if, context(files)), false);
+    assert.equal(enabled(jobs.assets.if, context(files)), true);
+  }
+  assert.equal(enabled(standalone.if, context(['ui/src/App.tsx'])), false);
+});
+
+test('Windows-only subprocess cases run on exactly one Windows shard', () => {
+  for (const suite of ['tool/command-shell', 'tool/bash-command-runner', 'task/background-task-runtime']) {
+    for (const platform of os) {
+      const commands = [1, 2].flatMap(index => runsFor(platform, index));
+      assert.equal(commands.filter(run => run.includes('dist/tests/' + suite + '.spec.js')).length,
+        platform === 'windows-latest' ? 1 : 0, suite);
+    }
+  }
+});
+
+test('host-specific packaging helpers keep their native checks', () => {
+  for (const platform of ['linux', 'macos', 'windows']) {
+    const packages = Object.values(workflow('desktop-package-' + platform).jobs);
+    const suites = packages.flatMap(job => job.steps.flatMap(step =>
+      step.run?.match(/apps\/desktop\/scripts\/[\w-]+\.(?:test|spec)\.mjs/g) ?? []));
+    assert.ok(suites.length);
+    for (const suite of suites) assert.ok(classifyCiChanges([suite])[platform], suite + ' on ' + platform);
+  }
+});
+
+test('browser steps collect each Playwright spec exactly once', async () => {
+  const directory = new URL('../../../ui/e2e/', import.meta.url);
+  const expected = readdirSync(directory).filter(file => file.endsWith('.spec.mjs'));
+  const collected = [];
+  for (const step of web.steps) {
+    const config = step.run?.match(/playwright test -c e2e\/([\w-]+\.config\.mjs)/)?.[1];
+    if (!config) continue;
+    const { default: { testMatch } } = await import(new URL(config, directory));
+    collected.push(...[testMatch].flat());
+  }
+  assert.deepEqual(collected.sort(), expected.sort());
 });

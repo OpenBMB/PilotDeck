@@ -902,6 +902,7 @@ class ProjectRuntimeRegistry {
 
   constructor(private readonly options: ProjectRuntimeRegistryOptions) {
     this.python = new PythonRuntimeManager({ pilotHome: options.pilotHome, env: options.env,
+      onDiagnostic: message => console.info('[pilotdeck] Bundled Python verification:', message),
       onError: error => console.warn('[pilotdeck] Bundled Python initialization failed:', error instanceof Error ? error.message : String(error)),
     });
     this._extraTools = options.extraTools ? [...options.extraTools] : [];
@@ -1655,7 +1656,7 @@ class ProjectRuntimeRegistry {
       const tokenBudget = new TokenBudgetManager();
       const compactionEngine = new CompactionEngine({
         model: {
-          stream: (request, signal) =>
+          stream: (request, signal, prefixOwner) =>
             runtime.router.execute({
               provider: request.provider,
               model: request.model,
@@ -1667,6 +1668,7 @@ class ProjectRuntimeRegistry {
             }, request, {
               sessionId: context.sessionKey,
               turnId: "compact",
+              cacheAffinity: prefixOwner ? storage.cacheAffinity.scope(prefixOwner, "inherit") : undefined,
               projectPath: context.projectKey,
               abortSignal: signal,
               isMainAgent: false,
@@ -1904,6 +1906,7 @@ class ProjectRuntimeRegistry {
     }
     const local = !readRemoteProject(runtime.projectRoot, this.options.pilotHome);
     return {
+      writeSnapshotPolicy: runtime.snapshot.config.tools?.writeSnapshotPolicy ?? "off",
       provider: agent.model.provider,
       env: local ? runtime.python?.env : undefined,
       pythonRuntime: local ? runtime.python?.status : undefined,
@@ -1913,6 +1916,7 @@ class ProjectRuntimeRegistry {
       model: agent.model.model,
       modelMultimodal,
       cwd,
+      remoteWorkspace: !local,
       projectKey: runtime.projectRoot,
       permissionMode,
       jsonSelfCorrect: true,

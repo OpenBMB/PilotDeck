@@ -156,7 +156,19 @@ test('SSH regression gates cover desktop clients and both packaged Linux Worker 
   assert.deepEqual(worker.strategy.matrix.include.map(target => target.arch), ['x64', 'arm64']);
   const integration = worker.steps.find(step => step.run?.includes('pnpm run test:remote-worker'));
   assert.match(integration.env.PILOTDECK_TEST_WORKER_BINARY, /resources\/remote-worker\/pilotdeck-worker-linux-/);
-  assert.match(integration.run, /accessSync\(process.env.PILOTDECK_TEST_WORKER_BINARY\)/, 'a missing native binary cannot silently skip integration checks');
+  assert.equal(worker.strategy['fail-fast'], false);
+  const { scripts } = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url)));
+  const command = scripts['test:remote-worker'];
+  assert.match(command, /--import \.\/tests\/runtime\/require-worker\.mjs/);
+  // A nested --test process inherits the parent runner's recursion guard.
+  const env = { ...process.env, PILOTDECK_TEST_WORKER_BINARY: 'tests/runtime/nonexistent-worker' };
+  delete env.NODE_TEST_CONTEXT;
+  const missing = spawnSync(process.execPath, command.split(' ').slice(1), {
+    cwd: new URL('../../../', import.meta.url), encoding: 'utf8',
+    env, timeout: 15000,
+  });
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stdout + missing.stderr, /Worker is missing or not executable/);
 });
 
 test('PR checks do not inherit signing secrets or enable production signing', () => {

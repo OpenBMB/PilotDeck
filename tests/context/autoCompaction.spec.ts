@@ -843,3 +843,28 @@ function largeToolResultFixture(): CanonicalMessage[] {
   }
   return messages;
 }
+
+test("emergency summary starts at 4096 and retries once at 8192 after length", async () => {
+  const tokenBudget = new TokenBudgetManager();
+  const caps: (number | undefined)[] = [];
+  const runtime = new DefaultContextRuntime({
+    tokenBudget,
+    autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
+    maxContextTokens: 100_000,
+    compactionEngine: new CompactionEngine({
+      provider: "test", model_: "test-model", tokenBudget,
+      model: { async *stream(request) {
+        caps.push(request.maxOutputTokens);
+        yield { type: "text_delta", text: "## Objective\nCheckpoint " + caps.length };
+        yield { type: "message_end", finishReason: caps.length === 2 ? "length" : "stop" };
+      } },
+    }),
+  });
+  const result = await runtime.tryAutoCompact({
+    messages: textMessages(...Array.from({ length: 20 }, (_, index) => "turn-" + index)),
+    budgetEvaluator: async () => tokenBudget.snapshotFromTokens(caps.length === 3 ? 50000 : 95000, 100000),
+  });
+  assert.deepEqual(caps, [8192, 4096, 8192]);
+  assert.equal(result.type, "compacted");
+  assert.match(textFrom(result.messages), /Checkpoint 3/);
+});

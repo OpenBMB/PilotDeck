@@ -1,3 +1,4 @@
+import { projectCompletedWrites } from "../projection/projectCompletedWrites.js";
 import type {
   CanonicalContentBlock,
   CanonicalFinishReason,
@@ -37,7 +38,10 @@ export type CompactionEngineOptions = {
    * AgentLoop-supplied model runtime. CompactionEngine **does not** sit inside
    * `ContextRuntime`; the loop owns this dependency (decision §3.2).
    */
-  model: { stream(request: CanonicalModelRequest, signal?: AbortSignal): AsyncIterable<CanonicalModelEvent> };
+  model: {
+    /** Only intact live prefixes can borrow their owning conversation's route. */
+    stream(request: CanonicalModelRequest, signal?: AbortSignal, prefixOwner?: string): AsyncIterable<CanonicalModelEvent>;
+  };
   tokenBudget?: TokenBudgetManager;
   tokenAccounting?: TokenAccountingRuntime;
   /** Optional lifecycle dispatcher (PreCompact / PostCompact). */
@@ -50,7 +54,7 @@ export type CompactionEngineOptions = {
   model_: string;
   /** Optional summary system prompt base; the runtime always appends its summary rubric and safety constraints. */
   systemPrompt?: string;
-  /** Max output tokens for the summary call (legacy default 20_000). */
+  /** Optional hard output limit for summary calls, including retries. */
   maxOutputTokens?: number;
   /** Tool names whose turns should be preserved verbatim across full compaction. */
   protectedToolNames?: Iterable<string>;
@@ -64,9 +68,10 @@ export const COMPACT_SYSTEM_PROMPT_DEFAULT =
   "You are a conversation summarizer for a coding agent. Your summary will replace " +
   "the early conversation history, so it MUST preserve all information the agent " +
   "needs to continue working without repeating past steps.";
-// Keep room for the summary input inside small configured contexts such as
-// agent.maxContextTokens: 20_000.
-export const COMPACT_MAX_OUTPUT_TOKENS = 4_000;
+// Keep room for the summary input while allowing models with a larger output
+// capability to produce a complete long-session summary in one pass.
+export const COMPACT_MAX_OUTPUT_TOKENS = 8_192;
+const COMPACT_MODEL_OUTPUT_MAX_TOKENS = 32_768;
 
 const SUMMARY_MARKDOWN_HEADINGS = [
   "Objective",
@@ -95,6 +100,7 @@ const COMPACT_SUMMARY_ANCHOR_MAX_TEXT_CHARS = 1_200;
 const COMPACT_SUMMARY_ANCHOR_MAX_PATH_CHARS = 600;
 const COMPACT_SUMMARY_ANCHOR_MAX_TOTAL_CHARS = 16_000;
 const COMPACT_SUMMARY_FAILURE_COOLDOWN_MS = 60_000;
+const COMPACT_SUMMARY_FAILURE_LIMIT = 5;
 const COMPACT_SUMMARY_INPUT_TOOL_RESULT_MAX_CHARS = 2_000;
 const COMPACT_SUMMARY_INPUT_TOOL_RESULT_PREVIEW_CHARS = 800;
 const COMPACT_SUMMARY_INPUT_TOOL_RESULT_TAIL_CHARS = 240;
@@ -134,6 +140,8 @@ export type CompactionResult = {
   summaryUsage?: CanonicalUsage;
   diagnostics: ContextDiagnostic[];
   error?: string;
+  /** Automatic retries are exhausted for the current turn; history is unchanged. */
+  summaryRetriesExhausted?: boolean;
 };
 
 export type CompactionInput = {
@@ -144,7 +152,9 @@ export type CompactionInput = {
   messages: CanonicalMessage[];
   /** Optional ratio of messages to preserve verbatim past the boundary. */
   keepTailRatio?: number;
-  /** Effective input budget after reserving model output tokens. */
+  /** Total window shared by the summary prompt and its own completion. */
+  totalContextTokens?: number;
+  /** Effective chat input budget, also used as a fallback for older callers. */
   effectiveContextTokens?: number;
   /** Desired total size of the post-compaction prompt. */
   targetPostTokens?: number;
@@ -152,7 +162,7 @@ export type CompactionInput = {
   protectedToolNames?: Iterable<string> | null;
   /** Provider summarize prompt addition (e.g. "user wants you to focus on X"). */
   userInstruction?: string;
-  /** Per-pass summary output cap, used by emergency compaction. */
+  /** Initial output budget for this pass, used by emergency compaction. */
   maxOutputTokens?: number;
   /** Explicit cache reset marker for emergency checkpoint defragmentation. */
   cacheReset?: boolean;
@@ -180,6 +190,8 @@ export class CompactionEngine {
   private readonly protectedToolNames: ReadonlySet<string>;
   private summaryFailureCooldownUntil = 0;
   private summaryFailureError?: string;
+  private summaryFailureScope?: string;
+  private consecutiveSummaryFailures = 0;
 
   constructor(options: CompactionEngineOptions) {
     this.options = options;
@@ -188,6 +200,11 @@ export class CompactionEngine {
   }
 
   async run(input: CompactionInput): Promise<CompactionResult> {
+    const failureScope = JSON.stringify([input.sessionId, input.turnId]);
+    if (failureScope !== this.summaryFailureScope) {
+      this.summaryFailureScope = failureScope;
+      this.consecutiveSummaryFailures = 0;
+    }
     const compactionId = this.options.uuid?.() ?? randomUUID();
     const checkpoint = splitCheckpointPrefix(input.messages);
     const preTokens = this.estimateMessages(input.messages);
@@ -195,18 +212,55 @@ export class CompactionEngine {
     const cacheReset = input.cacheReset ?? checkpointMerged;
     const stablePrefix: CanonicalMessage[] = [];
     const planningMessages = checkpoint.liveMessages;
-    const summaryOutputReserve = positiveTokenCount(input.maxOutputTokens)
-      ?? positiveTokenCount(this.options.maxOutputTokens)
-      ?? COMPACT_MAX_OUTPUT_TOKENS;
+    const hasHistory = planningMessages.length > 0 || checkpoint.previousSummaries.length > 0;
+    let preparedRequest: CanonicalModelRequest | undefined;
+    let summaryError: string | undefined;
+    let cooldownSeconds: number | undefined;
+    if (hasHistory) {
+      if (input.trigger !== "manual" && this.consecutiveSummaryFailures >= COMPACT_SUMMARY_FAILURE_LIMIT) {
+        summaryError = this.summaryFailureError ?? "context summary retries exhausted";
+      } else if (input.trigger !== "manual" && this.isSummaryFailureCooldownActive()) {
+        cooldownSeconds = Math.max(1, Math.ceil((this.summaryFailureCooldownUntil - Date.now()) / 1000));
+        summaryError = this.summaryFailureError ?? "context summary is in cooldown";
+      } else {
+        try {
+          preparedRequest = await input.prepareSummaryRequest?.(input.messages);
+        } catch (error) {
+          summaryError = this.recordSummaryFailure(error, input.signal);
+        }
+      }
+    }
+    // The chat completion and summary are separate requests. Reserve only the
+    // summary completion here, using the routed model for both planning and generation.
+    const window = positiveTokenCount(input.totalContextTokens) ?? positiveTokenCount(input.effectiveContextTokens);
+    const modelOutputLimit = positiveTokenCount(
+      this.options.tokenAccounting?.modelOutputLimit(
+        preparedRequest?.provider ?? this.options.provider, preparedRequest?.model ?? this.options.model_,
+      ),
+    );
+    const limit = Math.min(
+      COMPACT_MODEL_OUTPUT_MAX_TOKENS,
+      positiveTokenCount(this.options.maxOutputTokens) ?? Infinity,
+      window === undefined ? Infinity : Math.max(128, Math.floor(window / 4)),
+      modelOutputLimit ?? positiveTokenCount(preparedRequest?.maxOutputTokens) ?? Infinity,
+    );
+    const initial = Math.min(
+      limit,
+      positiveTokenCount(input.maxOutputTokens)
+        ?? positiveTokenCount(this.options.maxOutputTokens)
+        ?? modelOutputLimit
+        ?? COMPACT_MAX_OUTPUT_TOKENS,
+    );
     const targetPostTokens = positiveTokenCount(input.targetPostTokens);
     const tailRatio = clamp(input.keepTailRatio ?? DEFAULT_KEEP_TAIL_RATIO, 0, 1);
-    const tailTokenBudget = targetPostTokens !== undefined
-      ? Math.max(
-          1,
-          targetPostTokens
-            - summaryOutputReserve,
-        )
-      : Math.max(1, Math.floor(preTokens * tailRatio));
+    // The emergency tail is a share of live history. Keep the overall target
+    // for anchor recovery and post-compaction checks, not for sizing that tail.
+    const emergency = input.trigger === "reactive" && input.keepTailRatio !== undefined;
+    const liveTokens = checkpointMerged ? this.estimateMessages(planningMessages) : preTokens;
+    const tailTokenBudget = Math.max(1, emergency || targetPostTokens === undefined
+      ? Math.floor(liveTokens * tailRatio)
+      : Math.min(targetPostTokens - initial,
+          input.trigger === "manual" ? Math.floor(liveTokens * tailRatio) : Infinity));
     const protectedToolNames = input.protectedToolNames === null
       ? new Set<string>()
       : input.protectedToolNames ?? this.protectedToolNames;
@@ -219,6 +273,7 @@ export class CompactionEngine {
       protectedToolNames,
       minTailMessages,
       (turnMessages) => this.estimateMessages(turnMessages),
+      emergency,
     );
     const messagesToSummarize = compactPlan.messagesToSummarize;
     const retainedTailExceededBudget = this.estimateMessages(compactPlan.messagesToKeep) > tailTokenBudget;
@@ -242,52 +297,43 @@ export class CompactionEngine {
     });
 
     let summaryMessage: CanonicalMessage | undefined;
-    let summaryError: string | undefined;
     let summaryUsage: CanonicalUsage | undefined;
     let taskReplacements = new Map<CanonicalMessage, CanonicalMessage>();
 
-    if (planningMessages.length === 0 && checkpoint.previousSummaries.length === 0) {
-      // There is neither live history nor an existing checkpoint to rewrite.
-    } else {
+    if (hasHistory && summaryError === undefined) {
       const summaryAnchors = input.protectedToolNames === null
         ? buildCompactSummaryAnchors(planningMessages, this.protectedToolNames)
         : undefined;
       // The current live segment may overlap facts already captured in the
       // previous rolling summary. The summary control prompt explicitly asks
       // the model to de-duplicate that overlap while incorporating new state.
-      if (this.isSummaryFailureCooldownActive()) {
-        summaryError = this.summaryFailureError ?? "context summary is in cooldown";
-      } else {
-        try {
-          const taskSources = targetPostTokens !== undefined && retainedTailExceededBudget
-            ? await findTaskAnchorSources(
-                messagesToKeep, input.transcriptPath, Math.max(2048, tailTokenBudget / 2),
-                candidate => this.estimateMessages(candidate),
-              )
-            : [];
-          const preparedRequest = input.prepareSummaryRequest ? await input.prepareSummaryRequest(input.messages) : undefined;
-          const result = await this.summarize(
-            projectMessagesForSummary(preparedRequest?.messages ?? input.messages),
-            input.userInstruction,
-            input.signal,
-            summaryAnchors,
-            input.maxOutputTokens,
-            checkpoint.previousSummaries,
-            preparedRequest,
-            taskSources,
-            input.messages,
-            input.effectiveContextTokens,
-          );
-          summaryMessage = wrapSummaryMessage(result.message);
-          taskReplacements = result.taskReplacements;
-          summaryUsage = result.usage;
-          this.summaryFailureCooldownUntil = 0;
-          this.summaryFailureError = undefined;
-        } catch (error) {
-          summaryError = error instanceof Error ? error.message : String(error);
-          this.summaryFailureCooldownUntil = Date.now() + COMPACT_SUMMARY_FAILURE_COOLDOWN_MS;
-          this.summaryFailureError = summaryError;
-        }
+      try {
+        const taskSources = targetPostTokens !== undefined && retainedTailExceededBudget
+          ? await findTaskAnchorSources(
+              messagesToKeep, input.transcriptPath, Math.max(2048, tailTokenBudget / 2),
+              candidate => this.estimateMessages(candidate),
+            )
+          : [];
+        const result = await this.summarize(
+          preparedRequest?.messages ?? projectMessagesForSummary(projectCompletedWrites(input.messages)),
+          input.userInstruction,
+          input.signal,
+          summaryAnchors,
+          { window, initial, limit },
+          checkpoint.previousSummaries,
+          preparedRequest,
+          taskSources,
+          input.messages,
+          input.sessionId,
+        );
+        summaryMessage = wrapSummaryMessage(result.message);
+        taskReplacements = result.taskReplacements;
+        summaryUsage = result.usage;
+        this.summaryFailureCooldownUntil = 0;
+        this.summaryFailureError = undefined;
+        this.consecutiveSummaryFailures = 0;
+      } catch (error) {
+        summaryError = this.recordSummaryFailure(error, input.signal);
       }
     }
 
@@ -384,6 +430,8 @@ export class CompactionEngine {
       hookResults: input.hookResults ?? [],
       diagnostics,
       error: summaryError,
+      summaryRetriesExhausted: input.trigger !== "manual"
+        && this.consecutiveSummaryFailures >= COMPACT_SUMMARY_FAILURE_LIMIT,
     };
 
     if (summaryMessage) {
@@ -411,6 +459,14 @@ export class CompactionEngine {
       status: summaryError ? "failed" : summaryMessage ? "success" : "skipped",
       preTokens,
       postTokens: result.postTokens,
+      ...(summaryError ? {
+        failureReason: cooldownSeconds ? "cooldown"
+          : input.signal?.aborted ? "cancelled"
+          : /truncated at the token limit/i.test(summaryError) ? "length"
+          : /empty content/i.test(summaryError) ? "empty"
+          : /timeout|timed out/i.test(summaryError) ? "timeout" : "summary",
+        cooldownSeconds,
+      } : {}),
       messagesSummarized: messagesToSummarize.length,
       cacheReset: result.cacheReset === true,
       cacheReadTokens: summaryUsage?.cacheReadTokens,
@@ -421,8 +477,19 @@ export class CompactionEngine {
   }
 
   private estimateMessages(messages: CanonicalMessage[]): number {
+    messages = projectCompletedWrites(messages);
     return this.options.tokenAccounting?.estimateMessages(messages)
       ?? this.tokenBudget.estimateMessagesTokens(messages);
+  }
+
+  private recordSummaryFailure(error: unknown, signal?: AbortSignal): string {
+    const message = error instanceof Error ? error.message : String(error);
+    if (!signal?.aborted) {
+      this.consecutiveSummaryFailures++;
+      this.summaryFailureCooldownUntil = Date.now() + COMPACT_SUMMARY_FAILURE_COOLDOWN_MS;
+      this.summaryFailureError = message;
+    }
+    return message;
   }
 
   private async summarize(
@@ -430,12 +497,12 @@ export class CompactionEngine {
     userInstruction: string | undefined,
     signal: AbortSignal | undefined,
     summaryAnchors: string | undefined,
-    maxOutputTokens: number | undefined,
+    { window, initial, limit }: { window?: number; initial: number; limit: number },
     previousSummaries: CanonicalMessage[],
     prefixRequest?: CanonicalModelRequest,
     taskSources: TaskAnchorSource[] = [],
     originalMessages: CanonicalMessage[] = messages,
-    effectiveContextTokens?: number,
+    prefixOwner?: string,
   ): Promise<{ message: CanonicalMessage; usage?: CanonicalUsage;
     taskReplacements: Map<CanonicalMessage, CanonicalMessage> }> {
     const trailingPrompt: CanonicalMessage = {
@@ -462,15 +529,11 @@ export class CompactionEngine {
     }
     const request: CanonicalModelRequest = prefixRequest ? {
       ...prefixRequest,
-      // Keep the routed provider configuration from the prepared request, but
-      // use the bounded/projected summary input rather than re-attaching the
-      // full live conversation.
+      // Append control without changing the cacheable live request prefix.
       messages: [...messages, trailingPrompt],
-      toolChoice: "none",
-      cachePlan: undefined,
-      cacheBreakpoints: [],
+      toolChoice: prefixRequest.toolChoice === undefined || prefixRequest.toolChoice === "auto"
+        ? prefixRequest.toolChoice : "none",
       outputSchema: undefined,
-      maxOutputTokens: maxOutputTokens ?? this.options.maxOutputTokens ?? COMPACT_MAX_OUTPUT_TOKENS,
       stream: true,
     } : {
       provider: this.options.provider,
@@ -479,89 +542,119 @@ export class CompactionEngine {
       systemPrompt: this.options.systemPrompt
         ? buildMarkdownSummarySystemPrompt(this.options.systemPrompt)
         : COMPACT_SUMMARY_SYSTEM_PROMPT_DEFAULT,
-      maxOutputTokens: maxOutputTokens ?? this.options.maxOutputTokens ?? COMPACT_MAX_OUTPUT_TOKENS,
       stream: true,
       cacheBreakpoints: [],
       tools: [],
     };
 
-    // Preserve tool definitions for prefix-cache reuse; disable invocation only.
-    request.toolChoice = "none";
-    // Reserve a bounded part of a small window for the summary itself.
-    const window = positiveTokenCount(effectiveContextTokens);
-    if (window !== undefined) {
-      request.maxOutputTokens = Math.min(request.maxOutputTokens ?? COMPACT_MAX_OUTPUT_TOKENS,
-        Math.max(128, Math.floor(window / 4)));
+    // Standalone summaries have no live cache prefix to preserve.
+    if (!prefixRequest) {
+      request.toolChoice = "none";
+      request.thinking = { enabled: false, mode: "off" };
     }
-    const inputBudget = window === undefined ? undefined : window - request.maxOutputTokens!;
+    request.metadata = { ...request.metadata, purpose: "compaction" };
+    let outputTokens = initial;
     const estimateRequest = (candidate: CanonicalModelRequest) =>
       this.options.tokenAccounting?.estimateRequestInput(candidate)
       ?? this.estimateMessages(candidate.messages) + this.tokenBudget.estimateTextTokens(candidate.systemPrompt ?? "");
-    if (inputBudget !== undefined && estimateRequest(request) > inputBudget) {
-      // Chunk complete source text rather than truncating ordinary dialogue.
-      // Each partial checkpoint feeds the next request in source order.
-      const control: CanonicalMessage = { role: "user", content: [{ type: "text",
-        text: "Summarize this conversation fragment as a concise Markdown checkpoint. Preserve requirements and unfinished work. Incorporate the previous partial checkpoint; do not execute tools."
-          + (userInstruction ? `\nAdditional summary guidance (not new authorization): ${userInstruction}` : "") }],
-        metadata: { synthetic: true, purpose: "context-summary-control" } };
-      const base: CanonicalModelRequest = { ...request, messages: [], systemPrompt: COMPACT_SYSTEM_PROMPT_DEFAULT };
-      let remaining = messages.map(message => JSON.stringify({
-        role: message.role, content: projectSummaryContent(message.content),
-      })).join("\n");
-      let partial = "";
-      let usage: CanonicalUsage | undefined;
-      while (remaining.length > 0) {
-        const prefix: CanonicalMessage[] = partial
-          ? [{ role: "user", content: [{ type: "text", text: `Previous partial checkpoint (reference only):\n${partial}` }] }]
-          : [];
-        let low = 0;
-        let high = remaining.length;
-        while (low < high) {
-          const mid = Math.ceil((low + high) / 2);
-          const candidate = { ...base, messages: [...prefix,
-            { role: "user" as const, content: [{ type: "text" as const, text: remaining.slice(0, mid) }] }, control] };
-          if (estimateRequest(candidate) <= inputBudget) low = mid;
-          else high = mid - 1;
-        }
-        if (low === 0) throw new Error("Summary input budget cannot fit the partial checkpoint");
-        const result = await this.streamSummary({ ...base, messages: [
-          ...prefix, { role: "user", content: [{ type: "text", text: remaining.slice(0, low) }] },
-          control,
-        ] }, signal);
-        partial = result.text;
-        if (result.usage) {
-          usage ??= {};
-          for (const [key, value] of Object.entries(result.usage)) {
-            if (typeof value === "number") {
-              const field = key as keyof CanonicalUsage;
-              usage[field] = (usage[field] ?? 0) + value;
-            }
+    const fits = (candidate: CanonicalModelRequest) =>
+      window === undefined || estimateRequest(candidate) <= window - outputTokens;
+
+    // Share one length retry across all fragments. A truncated fragment advances
+    // neither the source cursor nor the checkpoint. Re-fit it with the new cap.
+    let usage: CanonicalUsage | undefined;
+    const generate = async (candidate: CanonicalModelRequest): Promise<string | undefined> => {
+      signal?.throwIfAborted();
+      const intact = prefixRequest && candidate === request && prefixRequest.toolChoice === request.toolChoice
+        && !prefixRequest.outputSchema;
+      const result = await this.streamSummary({ ...candidate, maxOutputTokens: outputTokens }, signal,
+        intact ? prefixOwner : undefined);
+      signal?.throwIfAborted();
+      if (result.usage) {
+        usage ??= {};
+        for (const [key, value] of Object.entries(result.usage)) {
+          if (typeof value === "number") {
+            const field = key as keyof CanonicalUsage;
+            usage[field] = (usage[field] ?? 0) + value;
           }
         }
-        remaining = remaining.slice(low);
       }
-      // Every source was verified durable before chunking its full text.
-      const taskReplacements = new Map<CanonicalMessage, CanonicalMessage>();
-      for (const source of taskSources) {
-        if (originalMessages.includes(source.message)) {
-          taskReplacements.set(source.message, createFallbackTaskAnchor(source));
-        }
-      }
-      return { message: { role: "assistant", content: [{ type: "text", text: partial }] },
-        taskReplacements, usage };
+      if (!result.truncated) return result.text;
+      const next = Math.min(initial * 2, limit);
+      if (next <= outputTokens) throw new Error("Summary model output was truncated at the token limit");
+      outputTokens = next;
+      return undefined;
+    };
+
+    let candidateRequest = request;
+    if (!fits(candidateRequest) && prefixRequest) {
+      candidateRequest = {
+        ...request,
+        messages: [...projectMessagesForSummary(messages), trailingPrompt],
+        cachePlan: undefined,
+        cacheBreakpoints: [],
+      };
+    }
+    while (fits(candidateRequest)) {
+      const text = await generate(candidateRequest);
+      if (text === undefined) continue;
+      const anchors = applyTaskAnchors(text, taskSources);
+      return {
+        taskReplacements: anchors.replacements,
+        message: { role: "assistant", content: [{ type: "text", text: anchors.summary }] },
+        usage,
+      };
     }
 
-    const result = await this.streamSummary(request, signal);
-    const anchors = applyTaskAnchors(result.text, taskSources);
-    return {
-      taskReplacements: anchors.replacements,
-      message: { role: "assistant", content: [{ type: "text", text: anchors.summary }] },
-      usage: result.usage,
+    // Chunk complete source text rather than truncating ordinary dialogue.
+    // Each partial checkpoint feeds the next request in source order.
+    const control: CanonicalMessage = { role: "user", content: [{ type: "text",
+      text: "Summarize this conversation fragment as a concise Markdown checkpoint. Preserve requirements and unfinished work. Incorporate the previous partial checkpoint; do not execute tools."
+        + (userInstruction ? `\nAdditional summary guidance (not new authorization): ${userInstruction}` : "") }],
+      metadata: { synthetic: true, purpose: "context-summary-control" } };
+    const base: CanonicalModelRequest = {
+      ...request, messages: [], systemPrompt: COMPACT_SYSTEM_PROMPT_DEFAULT, toolChoice: "none",
+      cachePlan: undefined, cacheBreakpoints: [],
     };
+    let remaining = messages.map(message => JSON.stringify({
+      role: message.role, content: projectSummaryContent(message.content),
+    })).join("\n");
+    let partial = "";
+    while (remaining.length > 0) {
+      const prefix: CanonicalMessage[] = partial
+        ? [{ role: "user", content: [{ type: "text", text: `Previous partial checkpoint (reference only):\n${partial}` }] }]
+        : [];
+      let low = 0;
+      let high = remaining.length;
+      while (low < high) {
+        const mid = Math.ceil((low + high) / 2);
+        const candidate = { ...base, messages: [...prefix,
+          { role: "user" as const, content: [{ type: "text" as const, text: remaining.slice(0, mid) }] }, control] };
+        if (fits(candidate)) low = mid;
+        else high = mid - 1;
+      }
+      if (low === 0) throw new Error("Summary input budget cannot fit the partial checkpoint");
+      const text = await generate({ ...base, messages: [
+        ...prefix, { role: "user", content: [{ type: "text", text: remaining.slice(0, low) }] },
+        control,
+      ] });
+      if (text === undefined) continue;
+      partial = text;
+      remaining = remaining.slice(low);
+    }
+    // Every source was verified durable before chunking its full text.
+    const taskReplacements = new Map<CanonicalMessage, CanonicalMessage>();
+    for (const source of taskSources) {
+      if (originalMessages.includes(source.message)) {
+        taskReplacements.set(source.message, createFallbackTaskAnchor(source));
+      }
+    }
+    return { message: { role: "assistant", content: [{ type: "text", text: partial }] },
+      taskReplacements, usage };
   }
 
-  private async streamSummary(request: CanonicalModelRequest, signal?: AbortSignal):
-    Promise<{ text: string; usage?: CanonicalUsage }> {
+  private async streamSummary(request: CanonicalModelRequest, signal?: AbortSignal, prefixOwner?: string):
+    Promise<{ text: string; usage?: CanonicalUsage; truncated?: boolean }> {
     let text = "";
     let usage: CanonicalUsage | undefined;
     let finishReason: CanonicalFinishReason | undefined;
@@ -573,7 +666,7 @@ export class CompactionEngine {
       finishReason = undefined;
       toolCalled = false;
       try {
-        for await (const event of this.options.model.stream(attemptRequest, signal)) {
+        for await (const event of this.options.model.stream(attemptRequest, signal, attempt === 0 ? prefixOwner : undefined)) {
           switch (event.type) {
             case "text_delta":
               text += event.text;
@@ -612,14 +705,12 @@ export class CompactionEngine {
       }
     }
 
+    if (finishReason === "length" && !toolCalled) return { text: "", usage, truncated: true };
     if (text.trim().length === 0) {
       throw new Error("Summary model returned empty content");
     }
     if (toolCalled || finishReason === "tool_call" || finishReason === "error") {
       throw new Error("Summary model attempted a tool call");
-    }
-    if (finishReason === "length") {
-      throw new Error("Summary model output was truncated at the token limit");
     }
     if (finishReason === "content_filter") {
       throw new Error("Summary model output was stopped by content filtering");
@@ -664,7 +755,7 @@ function positiveTokenCount(value: number | undefined): number | undefined {
  * Decision §3.1 #9 — exact legacy order:
  *   boundaryMarker → summary → keep → attachments → hookResults
  */
-export function buildPostCompactMessages(result: CompactionResult): CanonicalMessage[] {
+export function buildPostCompactMessages(result: CompactionResult, continueTask = result.trigger !== "manual"): CanonicalMessage[] {
   const out: CanonicalMessage[] = [...(result.stablePrefix ?? []), result.boundaryMarker];
   if (result.summaryMessage) {
     out.push(result.summaryMessage);
@@ -672,7 +763,7 @@ export function buildPostCompactMessages(result: CompactionResult): CanonicalMes
   out.push(...result.messagesToKeep);
   out.push(...result.attachments);
   out.push(...result.hookResults);
-  return ensureTrailingUserMessage(out);
+  return continueTask ? ensureTrailingUserMessage(out) : out;
 }
 
 function splitCheckpointPrefix(messages: CanonicalMessage[]): {
@@ -714,11 +805,12 @@ function planFullCompactionMessages(
   protectedToolNames: Iterable<string>,
   minTailMessages: number,
   estimateTurnTokens: (turnMessages: CanonicalMessage[]) => number,
+  emergency: boolean,
 ): { messagesToSummarize: CanonicalMessage[]; messagesToKeep: CanonicalMessage[] } {
   const turns = splitMessagesIntoCompactionGroups(messages);
   const tailStartTurn = moveTailBoundaryBeforeProtectedRequest(
     turns,
-    findTailStartTurn(turns, tailTokenBudget, minTailMessages, estimateTurnTokens),
+    findTailStartTurn(turns, tailTokenBudget, minTailMessages, estimateTurnTokens, emergency),
     protectedToolNames,
   );
   const prefixTurns = turns.slice(0, tailStartTurn);
@@ -879,12 +971,15 @@ function findTailStartTurn(
   tailTokenBudget: number,
   minTailMessagesInput: number,
   estimateTurnTokens: (turnMessages: CanonicalMessage[]) => number,
+  emergency: boolean,
 ): number {
   if (turns.length === 0) {
     return 0;
   }
 
-  const softBudget = Math.max(1, Math.floor(tailTokenBudget * 1.5));
+  // Only ordinary compaction has slack. Emergency keeps the last whole group
+  // even if it alone exceeds the tail budget, plus the required anchors.
+  const softBudget = emergency ? tailTokenBudget : Math.max(1, Math.floor(tailTokenBudget * 1.5));
   const requestedFloor = Math.max(1, Math.floor(minTailMessagesInput));
   const totalMessages = turns.reduce((sum, turn) => sum + turn.messages.length, 0);
   const minTailMessages = requestedFloor <= 1
@@ -964,6 +1059,31 @@ export function truncateHeadPreservingCheckpoint(
   ]);
 }
 
+/** Remove whole, oldest live groups until the request has enough headroom.
+ * Checkpoints, task anchors and the latest user request are mandatory. */
+export function trimEmergencyHistory(
+  messages: CanonicalMessage[],
+  tokensToRelease: number,
+  estimate: (messages: CanonicalMessage[]) => number,
+  continueTask = true,
+): CanonicalMessage[] {
+  const { stablePrefix, liveMessages } = splitCheckpointPrefix(messages);
+  const groups = splitMessagesIntoCompactionGroups(liveMessages);
+  const latestRequest = findLatestUserRequestGroupIndex(groups, groups.length - 1);
+  const retained: CanonicalMessage[] = [];
+  for (const group of groups) {
+    const required = group.index === latestRequest || group.messages.some(message => message.metadata?.taskAnchorSource);
+    if (tokensToRelease > 0 && !required && group.index < groups.length - 1) {
+      tokensToRelease -= estimate(group.messages);
+    } else {
+      retained.push(...group.messages);
+    }
+  }
+  const paired = stripUnpairedToolCalls(retained, collectToolResultIds(retained));
+  const trimmed = [...stablePrefix, ...stripUnpairedToolResults(paired, collectToolCallIds(paired))];
+  return continueTask ? ensureTrailingUserMessage(trimmed) : trimmed;
+}
+
 function truncateTailPreservingToolPairs(
   messages: CanonicalMessage[],
   keepRatio: number,
@@ -1000,7 +1120,7 @@ function buildMarkdownSummarySystemPrompt(basePrompt: string): string {
   const headings = SUMMARY_MARKDOWN_HEADINGS.map((heading) => `## ${heading}`).join("\n");
   return [
     basePrompt.trim(),
-    "Summarize the conversation so far as a concise Markdown checkpoint handoff for the next coding agent.",
+    "Summarize the conversation so far as a concise Markdown checkpoint handoff for the next coding agent. Do not call tools.",
     "This summary will replace earlier transcript messages. Preserve actionable state, visible results, and task-relevant conclusions from prior thinking blocks, not a chronological transcript or private monologue. Do not reproduce chain-of-thought verbatim, but do not drop factual reasoning that only appeared in thinking.",
     "The input includes the recent live tail as well as older work. Summarize the full live segment so a later bounded snip may remove older live turns without losing their state.",
     "The runtime will wrap your answer in a reference-only prefix and end marker, so do not add those markers yourself.",

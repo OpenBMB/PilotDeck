@@ -785,3 +785,12 @@ describe('turn-wide process disclosure', () => {
     expect(() => project(raw)).not.toThrow();
   });
 });
+
+it('retains a single cooldown notice within a turn and keeps the original failure', () => {
+  const messages = normalizedToChatMessages(['empty', 'cooldown', 'cooldown'].map((failureReason, i) => ({
+    ...normalizedText('compact-' + i, 'assistant', ''), kind: 'compact_boundary' as const,
+    turnId: 't1', compactionId: 'c' + i, compactMetadata: { status: 'failed', failureReason, cooldownSeconds: 60 - i },
+  })));
+  expect(messages.map(m => m.compactFailure)).toEqual(['empty', 'cooldown']);
+  expect(messages[1].compactCooldownSeconds).toBe(58);
+});

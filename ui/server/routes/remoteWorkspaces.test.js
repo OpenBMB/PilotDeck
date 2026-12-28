@@ -1,6 +1,6 @@
 import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-const mocks = vi.hoisted(() => ({ release: vi.fn(), reconnect: vi.fn(), project: vi.fn(), list: vi.fn(), read: vi.fn(), stat: vi.fn(), mkdir: vi.fn(), call: vi.fn() }));
+const mocks = vi.hoisted(() => ({ release: vi.fn(), reconnect: vi.fn(), project: vi.fn(), list: vi.fn(), read: vi.fn(), stat: vi.fn(), call: vi.fn() }));
 vi.mock('../../../src/runtime/workspace/SshWorkspace.js', () => ({
   reconnectProject: mocks.reconnect,
   connectionFor: () => ({ retain: () => mocks.release, connect: async () => ({ home: '/home/test' }) }),
@@ -87,9 +87,17 @@ describe('remote folder picker API', () => {
   it('creates a child folder and rejects invalid names before any mutation', async () => {
     const url = await fixture(); mocks.stat.mockResolvedValue({ type: 'directory' });
     const create = name => fetch(url + '/folders', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ parentPath: '/srv', name }) });
-    expect((await create('../escape')).status).toBe(400); expect(mocks.mkdir).not.toHaveBeenCalled();
+    expect((await create('../escape')).status).toBe(400); expect(mocks.call).not.toHaveBeenCalled();
     expect(mocks.release).toHaveBeenCalledOnce();
-    expect((await create('new folder')).status).toBe(200); expect(mocks.mkdir).toHaveBeenCalledWith('/srv/new folder');
+    mocks.call.mockResolvedValueOnce({ created: true });
+    const response = await create('new folder');
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ path: '/srv/new folder' });
+    expect(mocks.call).toHaveBeenCalledWith('fs.mkdir', { path: '/srv/new folder', exclusive: true });
+    mocks.call.mockResolvedValueOnce({ created: false });
+    expect((await create('new folder')).status).toBe(409);
+    mocks.call.mockResolvedValueOnce({ path: '/srv/unconfirmed' });
+    expect((await create('unconfirmed')).status).toBe(400);
   });
 });
 

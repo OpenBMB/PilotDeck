@@ -1,5 +1,6 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, screen } from '@testing-library/react';
 import { afterEach, expect, it } from 'vitest';
+import { renderReview as render } from './reviewTestUtils';
 import CheckpointDiffViewer, { numberedDiffLines, type CheckpointDiff } from './CheckpointDiffViewer';
 
 afterEach(cleanup);
@@ -46,4 +47,11 @@ it('identifies directory observations as uncertain instead of claiming conversat
   rerender(<CheckpointDiffViewer diff={{ ...diff, uncertain: true, segments: [{ ...diff, source: 'observed' }, { ...diff, source: 'file_tool' }] }} />);
   expect(screen.getByLabelText('查看记录的文件变化')).toBeTruthy();
   expect(screen.getByRole('status').textContent).toContain('无法确认归属');
+});
+
+it('labels the next batch of a large diff with the number of lines the click reveals', () => {
+  const lines = Array.from({ length: 2001 }, () => ({ type: 'add' as const, text: 'line' }));
+  render(<CheckpointDiffViewer diff={{ ...diff, path: 'large.txt', hunks: [{ ...diff.hunks![0], lines }] }} />);
+  fireEvent.click(screen.getByText('再显示 1000 行'));
+  expect(screen.getByText('再显示 1 行')).toBeTruthy();
 });

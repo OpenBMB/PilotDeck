@@ -91,12 +91,22 @@ router.get('/python-runtime', async (_req, res) => {
   } catch { res.status(503).json({ error: 'Python runtime status is unavailable' }); }
 });
 
-router.post('/python-runtime/check', async (_req, res) => {
+router.post('/python-runtime/check', async (req, res) => {
+  let timer;
   try {
     const gateway = await getPilotDeckGateway();
     if (!gateway?.getPythonRuntimeStatus) return res.status(503).json({ error: 'Python runtime status is unavailable' });
-    res.json(await gateway.getPythonRuntimeStatus());
+    const check = gateway.getPythonRuntimeStatus();
+    if (req.get('Prefer') !== 'respond-async') return res.json(await check);
+    // Keep the full check running in the Gateway. Only hand off to metadata
+    // reads once the host confirms it has started verification.
+    const progress = new Promise(resolve => { timer = setTimeout(resolve, 2000); })
+      .then(() => gateway.getPythonRuntimeStatus({ initialize: false }))
+      .then(status => status.state === 'initializing' ? status : check);
+    const status = await Promise.race([check, progress]);
+    res.status(status.state === 'initializing' ? 202 : 200).json(status);
   } catch { res.status(503).json({ error: 'Python runtime status is unavailable' }); }
+  finally { clearTimeout(timer); }
 });
 
 router.get('/git-runtime', async (_req, res) => {

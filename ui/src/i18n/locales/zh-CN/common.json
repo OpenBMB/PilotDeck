@@ -644,6 +644,7 @@
       "browseFolders": "浏览文件夹",
       "noSubfolders": "未找到子文件夹",
       "loadFailed": "加载文件夹失败",
+      "alreadyExists": "已存在同名文件或文件夹",
       "createFailed": "创建文件夹失败",
       "preview": "文件预览",
       "previewHint": "选择文件可查看内容；选择文件夹可浏览下一层。",

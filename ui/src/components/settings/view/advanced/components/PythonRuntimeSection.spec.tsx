@@ -91,3 +91,39 @@ it('bounds a metadata read without leaving the settings card checking forever', 
   expect(screen.getByText('pythonRuntime.statusTimedOut')).toBeTruthy();
   expect((screen.getByRole('button', { name: 'pythonRuntime.refresh' }) as HTMLButtonElement).disabled).toBe(false);
 });
+
+it('follows slow manual verification with metadata reads and stops when ready', async () => {
+  fetchMock.mockResolvedValueOnce(response({ state: 'available' }))
+    .mockResolvedValueOnce(response({ state: 'initializing' }))
+    .mockResolvedValueOnce(response({ state: 'initializing' }))
+    .mockResolvedValueOnce(response({ state: 'ready' }));
+  render(<PythonRuntimeSection config={{}} onSave={vi.fn()} saving={false} />);
+  await screen.findByText('pythonRuntime.available');
+  vi.useFakeTimers();
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'pythonRuntime.refresh' })); });
+  expect(fetchMock).toHaveBeenLastCalledWith('/api/config/python-runtime/check', expect.objectContaining({
+    method: 'POST', headers: { Prefer: 'respond-async' },
+  }));
+  await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+  expect(screen.getByText('pythonRuntime.initializing')).toBeTruthy();
+  await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+  expect(screen.getByText('pythonRuntime.ready')).toBeTruthy();
+  expect(fetchMock.mock.calls.map(([, options]) => (options as RequestInit)?.method)).toEqual(['GET', 'POST', 'GET', 'GET']);
+});
+
+it('stops following background initialization on unmount and after the overall deadline', async () => {
+  vi.useFakeTimers();
+  fetchMock.mockResolvedValue(response({ state: 'initializing' }));
+  const view = render(<PythonRuntimeSection config={{}} onSave={vi.fn()} saving={false} />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  view.unmount();
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  render(<PythonRuntimeSection config={{}} onSave={vi.fn()} saving={false} />);
+  await act(async () => { await vi.advanceTimersByTimeAsync(7 * 60_000); });
+  expect(screen.getByText('pythonRuntime.statusTimedOut')).toBeTruthy();
+  const calls = fetchMock.mock.calls.length;
+  await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+  expect(fetchMock).toHaveBeenCalledTimes(calls);
+  expect(fetchMock.mock.calls.every(([, options]) => (options as RequestInit)?.method === 'GET')).toBe(true);
+});

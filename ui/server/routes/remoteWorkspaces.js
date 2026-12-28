@@ -142,7 +142,9 @@ router.post('/connections/:id/folders', filesystemRoute(async (req, res, workspa
   const parent = resolvePath(parentPath, home);
   if ((await workspace.stat(parent)).type !== 'directory') throw new Error('Choose a parent directory.');
   const path = posix.join(parent, name.trim());
-  await workspace.mkdir(path);
+  const { created } = await workspace.call('fs.mkdir', { path, exclusive: true });
+  if (created === false) return res.status(409).json({ error: 'Folder already exists' });
+  if (created !== true) throw new Error('Folder creation was not confirmed by the remote worker.');
   res.json({ path: (await workspace.call('fs.realpath', { path })).path });
 }));
 router.get('/connections/:id/preview', filesystemRoute(async (req, res, workspace, home) => {

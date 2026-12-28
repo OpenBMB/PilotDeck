@@ -1,13 +1,13 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Project, ProjectSession } from '../../types/app';
+import { renderReview as render, reviewI18n } from './reviewTestUtils';
 import { ChatReviewProvider, REVIEW_RESTORED_EVENT, useChatReview, type ReviewOpenRequest } from './ChatReviewContext';
 import TurnChangesCard from './TurnChangesCard';
 import ChatReviewSidePanel from './ChatReviewSidePanel';
 
 const mocks = vi.hoisted(() => ({ fetch: vi.fn() }));
 vi.mock('../../utils/api', () => ({ authenticatedFetch: mocks.fetch }));
-vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
 const changes = ['ready.txt', 'conflict.txt'].map(path => ({ path, operation: 'updated', source: 'file_tool', added: 1, removed: 1, restorable: true, binary: false }));
@@ -91,7 +91,7 @@ it('interleaves all history events by time across dates and keeps each action bo
   await screen.findByRole('dialog');
   const [, preview] = mocks.fetch.mock.calls.find(([, options]) => options?.body && JSON.parse(options.body).action === 'preview')!;
   expect(JSON.parse(preview.body)).toMatchObject({ checkpointId: 'older-turn', scope: 'turn' });
-  fireEvent.click(within(screen.getByRole('dialog')).getByLabelText('confirmDialog.close'));
+  fireEvent.click(within(screen.getByRole('dialog')).getByLabelText('关闭'));
   fireEvent.click(within(events[0]).getByText('撤销此次操作'));
   await screen.findByRole('dialog');
   const [, undo] = mocks.fetch.mock.calls.find(([, options]) => options?.body && JSON.parse(options.body).action === 'undo')!;
@@ -312,4 +312,66 @@ it.each(['preview', 'undo'] as const)('keeps the pending %s across a background 
   await waitFor(() => expect(mocks.fetch.mock.calls.filter(([, options]) => options?.body && JSON.parse(options.body).action === 'list')).toHaveLength(2));
   await complete();
   expect(await screen.findByRole('dialog')).toBeTruthy();
+});
+
+it('updates an open restore preview in place and preserves file selection across languages', async () => {
+  setup();
+  const card = await screen.findByTestId('turn-changes-card');
+  fireEvent.click(within(card).getByText('撤销'));
+  const dialog = within(await screen.findByRole('dialog'));
+  const selected = dialog.getByRole('checkbox', { name: /ready.txt/ }) as HTMLInputElement;
+  fireEvent.click(selected);
+  await act(async () => { await reviewI18n.changeLanguage('en'); });
+  expect(within(card).getByText('2 files changed')).toBeTruthy();
+  expect(within(card).getByText('View changes')).toBeTruthy();
+  expect(dialog.getByText('Restore preview')).toBeTruthy();
+  expect(dialog.getByLabelText('Restore mode')).toBeTruthy();
+  expect(dialog.getByText('Keep this file because it was edited later')).toBeTruthy();
+  expect(dialog.getByText('Delete file added in this turn')).toBeTruthy();
+  expect((dialog.getByRole('button', { name: 'Restore 0 files' }) as HTMLButtonElement).disabled).toBe(true);
+  expect(selected.checked).toBe(false);
+  fireEvent.click(selected);
+  expect(dialog.getByRole('button', { name: 'Restore 1 file' })).toBeTruthy();
+  await act(async () => { await reviewI18n.changeLanguage('zh-CN'); });
+  expect(dialog.getByText('确认恢复 1 个文件')).toBeTruthy();
+  expect(selected.checked).toBe(true);
+});
+
+it('localizes the timeline, diff and Gateway activity without changing a recorded filename', async () => {
+  await reviewI18n.changeLanguage('en');
+  setup([{ ...changes[0], path: '新增.txt' }], plan, [], 750);
+  const previous = mocks.fetch.getMockImplementation()!;
+  mocks.fetch.mockImplementation(async (url, options) => {
+    const response = await previous(url, options);
+    if (!options?.body || JSON.parse(options.body).action !== 'list') return response;
+    return Response.json({ ...await response.json(), busy: true, busyReason: '正在写入项目文件' });
+  });
+  const card = await screen.findByTestId('turn-changes-card');
+  expect(within(card).getByText('1 file changed')).toBeTruthy();
+  fireEvent.click(within(card).getByText('View changes'));
+  fireEvent.click(screen.getByLabelText('Refresh changes and Git status'));
+  expect(await screen.findByText('No text changes.')).toBeTruthy();
+  expect(screen.getByLabelText('Toggle word wrap')).toBeTruthy();
+  expect(screen.getByLabelText('View changed file').textContent).toContain('新增.txt');
+  expect(screen.getAllByText('Writing project files').length).toBeGreaterThan(0);
+  fireEvent.click(screen.getByLabelText('Checkpoint history'));
+  const timeline = screen.getByRole('list', { name: 'Version timeline' });
+  expect(within(timeline).getByText('1 file · Complete')).toBeTruthy();
+  const day = new Date(checkpoint.createdAt).toLocaleDateString('en', { year: 'numeric', month: 'long', day: 'numeric' });
+  expect(within(timeline).getByRole('heading', { name: day })).toBeTruthy();
+});
+
+it('localizes an expired restore preview without rewriting the changed path', async () => {
+  setup();
+  const card = await screen.findByTestId('turn-changes-card');
+  const original = mocks.fetch.getMockImplementation()!;
+  const error = 'docs/报告.md changed after the preview. Review it again.';
+  mocks.fetch.mockImplementation((url, options) => options?.body && JSON.parse(options.body).action === 'restore'
+    ? Promise.resolve(Response.json({ error }, { status: 409 })) : original(url, options));
+  fireEvent.click(within(card).getByText('撤销'));
+  const dialog = within(await screen.findByRole('dialog'));
+  fireEvent.click(dialog.getByText('确认恢复 1 个文件'));
+  expect((await dialog.findByRole('alert')).textContent).toBe('docs/报告.md 在预览后发生了变化，请重新预览。');
+  await act(async () => { await reviewI18n.changeLanguage('en'); });
+  expect(dialog.getByRole('alert').textContent).toBe(error);
 });

@@ -18,9 +18,37 @@ export type PythonRuntimeStatus = {
 export type PythonRuntimeSnapshot = { readonly env: NodeJS.ProcessEnv; readonly status: Readonly<PythonRuntimeStatus> };
 export type PythonRuntimeStatusInput = { initialize?: boolean };
 type Manifest = { schemaVersion: number; id: string; platform: string; arch: string; version: string; python: string; uv: string; packages: Record<string, string>; modules: string[] };
-type Run = (command: string, args: string[], env: NodeJS.ProcessEnv) => Promise<string>;
+type Run = (command: string, args: string[], env: NodeJS.ProcessEnv, signal: AbortSignal) => Promise<string>;
+type Phase = 'create' | 'imports' | 'identity';
+const COMMAND_TIMEOUT_MS = 60_000;
+const WINDOWS_IMPORT_TIMEOUT_MS = 180_000;
 const exec = promisify(execFile);
-const run: Run = async (command, args, env) => (await exec(command, args, { env, windowsHide: true, timeout: 60000, maxBuffer: 1024 * 1024 })).stdout;
+const run: Run = async (command, args, env, signal) => {
+  const pending = exec(command, args, { env, windowsHide: true, signal, maxBuffer: 1024 * 1024 });
+  // Abort rejects execFile before the process has necessarily released its venv.
+  const closed = new Promise<void>(resolve => pending.child.once('close', () => resolve()));
+  try { return (await pending).stdout; }
+  catch (error) {
+    if (signal.aborted && error instanceof Error && error.name === 'AbortError') {
+      await closed;
+      Object.assign(error, { killed: pending.child.killed, signal: pending.child.signalCode });
+    }
+    throw error;
+  }
+};
+
+// Never log the command, environment, paths or arbitrary output from imported code.
+function failureDetails(error: unknown) {
+  const { code, signal, killed, stderr } = (error ?? {}) as { code?: unknown; signal?: unknown; killed?: unknown; stderr?: unknown };
+  const output = typeof stderr === 'string' ? stderr : '';
+  return {
+    code: typeof code === 'number' || (typeof code === 'string' && /^[A-Z0-9_]+$/.test(code)) ? code : null,
+    signal: typeof signal === 'string' && /^SIG[A-Z]+$/.test(signal) ? signal : null,
+    killed: killed === true,
+    category: /DLL load failed/i.test(output) ? 'DLL load failed'
+      : output.match(/^(?:ModuleNotFoundError|ImportError|OSError|RuntimeError|SyntaxError)(?=:)/m)?.[0],
+  };
+}
 const exists = async (path: string) => access(path).then(() => true, () => false);
 const BACKGROUND_RETRY_DELAY_MS = 60_000;
 
@@ -56,7 +84,14 @@ export class PythonRuntimeManager {
   private baseFiles: string[] = [];
   private readonly env: NodeJS.ProcessEnv;
   private readonly home: string;
-  constructor(private readonly options: { pilotHome: string; env: NodeJS.ProcessEnv; onError?: (error: unknown) => void; /** @internal Native process seam for regression tests. */ run?: Run }) {
+  constructor(private readonly options: {
+    pilotHome: string;
+    env: NodeJS.ProcessEnv;
+    onError?: (error: unknown) => void;
+    onDiagnostic?: (message: string) => void;
+    /** @internal Native process seam for regression tests. */
+    run?: Run;
+  }) {
     this.env = { ...options.env };
     this.home = resolve(options.pilotHome);
   }
@@ -122,6 +157,28 @@ export class PythonRuntimeManager {
     await Promise.all([access(basePython), access(uv)]);
     return { root, manifest, basePython, uv };
   }
+  private async execute(phase: Phase, command: string, args: string[], env: NodeJS.ProcessEnv): Promise<string> {
+    // A first Windows scan of the bundled libraries can exceed a minute. A retry
+    // reuses the same venv and warm files without publishing an unchecked runtime.
+    const imports = phase === 'imports';
+    for (let attempt = 1; ; attempt++) {
+      const timeoutMs = imports && process.platform === 'win32' && attempt === 1 ? WINDOWS_IMPORT_TIMEOUT_MS : COMMAND_TIMEOUT_MS;
+      const deadline = AbortSignal.timeout(timeoutMs);
+      const start = performance.now();
+      const timing = () => ({ phase, attempt, timeoutMs, elapsedMs: Math.round(performance.now() - start) });
+      try {
+        const output = await (this.options.run ?? run)(command, args, env, deadline);
+        this.options.onDiagnostic?.(JSON.stringify({ ...timing(), result: 'ok' }));
+        return output;
+      } catch (error) {
+        const timedOut = deadline.aborted && error instanceof Error && error.name === 'AbortError';
+        const retry = imports && timedOut && attempt === 1;
+        const detail = JSON.stringify({ ...timing(), ...failureDetails(error), timedOut, retry });
+        if (!retry) throw new Error(detail);
+        this.options.onDiagnostic?.(detail);
+      }
+    }
+  }
   private async prepare(): Promise<PythonRuntimeSnapshot> {
     const { root, manifest, basePython, uv } = await this.installation();
     this.baseFiles = [basePython, uv];
@@ -148,7 +205,6 @@ export class PythonRuntimeManager {
     setEnv(env, 'PYTHONUTF8', '1');
     if (!env.MPLCONFIGDIR) env.MPLCONFIGDIR = join(this.home, 'cache', 'matplotlib');
     if (!env.MPLBACKEND) env.MPLBACKEND = 'Agg';
-    const execute = this.options.run ?? run;
     await mkdir(parent, { recursive: true });
     let verifiedPublication = false;
     if (!(await exists(marker))) {
@@ -156,12 +212,12 @@ export class PythonRuntimeManager {
       try {
         const creationEnv = { ...env };
         for (const key of Object.keys(creationEnv)) if (key.toUpperCase().startsWith('UV_VENV_')) delete creationEnv[key];
-        await execute(uv, ['venv', '--no-config', '--offline', '--no-python-downloads', '--python', basePython,
+        await this.execute('create', uv, ['venv', '--no-config', '--offline', '--no-python-downloads', '--python', basePython,
           '--system-site-packages', '--relocatable', staging], creationEnv);
         const stagedBin = join(staging, process.platform === 'win32' ? 'Scripts' : 'bin');
         const stagedPython = join(stagedBin, process.platform === 'win32' ? 'python.exe' : 'python');
         if (process.platform === 'win32') await copyFile(stagedPython, join(stagedBin, 'python3.exe'));
-        await this.probe(execute, stagedPython, env, manifest);
+        await this.probe(stagedPython, env, manifest);
         await writeFile(join(staging, '.pilotdeck-ready'), manifest.id);
         try {
           await rename(staging, environment);
@@ -180,11 +236,11 @@ export class PythonRuntimeManager {
     // staging. Recheck relocation identity without importing heavy libraries
     // a second time on the first turn. Existing or concurrently published
     // environments still need the full check before they can be advertised.
-    await this.probe(execute, executable, env, manifest, !verifiedPublication);
+    await this.probe(executable, env, manifest, !verifiedPublication);
     return snapshot(env, { enabled: true, state: 'ready', version: manifest.version, executable, environment, packages: { ...manifest.packages } });
   }
-  private async probe(execute: Run, executable: string, env: NodeJS.ProcessEnv, manifest: Manifest, importModules = true): Promise<void> {
-    const identity = JSON.parse(await execute(executable, ['-I', '-B', '-c',
+  private async probe(executable: string, env: NodeJS.ProcessEnv, manifest: Manifest, importModules = true): Promise<void> {
+    const identity = JSON.parse(await this.execute(importModules ? 'imports' : 'identity', executable, ['-I', '-B', '-c',
       `import json,sys,platform; ${importModules ? `import importlib,ssl,sqlite3,pip; modules=json.loads(${JSON.stringify(JSON.stringify(manifest.modules))}); [importlib.import_module(m) for m in modules]; ` : ''}print(json.dumps({"version":platform.python_version(),"prefix":sys.prefix}))`], env));
     if (identity.version !== manifest.version || await realpath(identity.prefix) !== await realpath(dirname(dirname(executable)))) throw new Error('Python environment mismatch');
   }

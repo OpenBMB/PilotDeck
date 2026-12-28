@@ -34,6 +34,21 @@ it('returns Python capability from the executing Gateway and handles disconnecte
   expect((await requestStatus('/api/config/python-runtime')).status).toBe(503);
 });
 
+it('returns 202 for an opted-in slow Python check and allows read-only follow-up', async () => {
+  const pending = { enabled: true, state: 'initializing' };
+  const ready = { enabled: true, state: 'ready' };
+  let finish;
+  const check = new Promise(resolve => { finish = resolve; });
+  const pythonStatus = vi.fn().mockReturnValueOnce(check).mockResolvedValueOnce(pending).mockResolvedValue(ready);
+  const { requestStatus } = await createConfigApp({ pythonStatus });
+  try {
+    const result = await requestStatus('/api/config/python-runtime/check', { method: 'POST', headers: { Prefer: 'respond-async' } });
+    expect(result).toEqual({ status: 202, body: pending });
+  } finally { finish(ready); }
+  expect((await requestStatus('/api/config/python-runtime')).body).toEqual(ready);
+  expect(pythonStatus.mock.calls).toEqual([[], [{ initialize: false }], [{ initialize: false }]]);
+});
+
 it('performs a full Python check only on explicit POST and reports Gateway Git', async () => {
   const pythonStatus = vi.fn().mockResolvedValue({ enabled: true, state: 'ready' });
   const git = { state: 'ready', source: 'bundled', executable: '/host/git', version: '2.51.2' };
@@ -1525,7 +1540,11 @@ describe('config model reference and rename routes', () => {
     const { requestStatus, writePilotDeckConfig } = await createConfigApp({ config: baseConfig });
     const nextConfig = structuredClone(baseConfig);
     nextConfig.model.providers = {
-      'new-provider': { ...nextConfig.model.providers['old-provider'], models: { 'new-model': {} } },
+      'new-provider': {
+        ...nextConfig.model.providers['old-provider'],
+        models: { 'new-model': {} },
+        cacheAffinity: { enabled: true, header: 'X-Route', models: ['old-model'] },
+      },
     };
     const response = await requestStatus('/api/config', {
       method: 'PUT',
@@ -1538,6 +1557,9 @@ describe('config model reference and rename routes', () => {
     expect(response.status).toBe(200);
     const saved = writePilotDeckConfig.mock.calls[0][0];
     expect(saved.agent.model).toBe('new-provider/new-model');
+    expect(saved.model.providers['new-provider'].cacheAffinity).toEqual({
+      enabled: true, header: 'X-Route', models: ['new-model'],
+    });
     expect(saved.router.tokenSaver.tiers.fast.model).toBe('new-provider/new-model');
     expect(saved.router.stats.modelPricing).toEqual({ 'new-provider/new-model': { input: 1, output: 2 } });
     expect(saved.router.stats.baselineModel).toEqual({ provider: 'new-provider', model: 'new-model' });

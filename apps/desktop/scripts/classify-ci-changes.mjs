@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { isDeveloperDoc, isTestInput } from './build-inputs.mjs';
 
 // Narrow only known inputs. Unrecognized desktop, build or runtime changes
 // retain all targets, including when mixed with a platform-specific deletion.
@@ -9,14 +10,17 @@ const helperTests = new Set([
   'appearance', 'appearance-storage', 'benchmark-fixtures', 'create-release-manifest',
   'desktop-about', 'desktop-smoke-workflow', 'detect-release', 'notifications',
   'release-version', 'retry-release-build', 'set-ci-version', 'verify-release-assets',
-  'workflow-boundaries',
+  'workflow-boundaries', 'window-appearance', 'windows-architecture', 'desktop-fixture-dependencies',
+  'file-picker', 'open-directory', 'ssh-identity-picker', 'runtime-diagnostics', 'icon-assets',
+  'build-inputs',
 ].map(name => 'apps/desktop/scripts/' + name + '.test.mjs'));
 const checksOnly = file => helperTests.has(file)
+  || file.startsWith('packages/config/tests/')
   || /^scripts\/(audit-ui-reachability|benchmark-session-list|benchmark-startup|smoke-llm-center-protocols)\.mjs$/.test(file)
-  || /^scripts\/lib\/[^/]+\.test\.mjs$/.test(file);
+  || file === 'apps/desktop/scripts/runtime-log-export.spec.mjs';
 
 function nativeTargets(file) {
-  if (documentation(file) || checksOnly(file)) return [];
+  if (isDeveloperDoc(file) || checksOnly(file) || (file.startsWith('ui/') && isTestInput(file))) return [];
   const workflow = /^\.github\/workflows\/desktop-(?:package-)?(linux|macos|windows)\.yml$/.exec(file);
   if (workflow) return [workflow[1]];
   // These inputs execute against the installed interpreter on every target.
@@ -24,6 +28,12 @@ function nativeTargets(file) {
     || file.startsWith('tests/runtime/fixtures/python-')) return platforms;
   if (file.startsWith('apps/desktop/')) {
     const path = file.slice('apps/desktop/'.length);
+    // These tests also run on the named native hosts. Keep those checks while
+    // avoiding unrelated platform builds for a test-only change.
+    if (/^scripts\/(copy-files|windows-node-options|runtime-environment|startup-network|computer-use-extract|process-identity)\.test\.mjs$/.test(path)) return ['windows'];
+    if (/^scripts\/(download-node|prepare-electron|verify-runtime-pty|linux-desktop-entry|rpm-scriptlets)\.test\.mjs$/.test(path)) return ['linux'];
+    if (path === 'scripts/process-scope.test.mjs') return ['macos', 'windows'];
+    if (path === 'scripts/desktop-lifecycle.test.mjs') return ['linux', 'windows'];
     if (/^resources\/(installer\/|installer[^/]*\.nsh$|PilotDeck\.VisualElementsManifest\.xml$)/.test(path)
       || /^scripts\/(windows-signing\.|setup-cloud-signing\.ps1$|verify-windows-|verify-installer|prepare-windows-installer\.|check-windows-build-host\.)/.test(path)
       || path === 'scripts/verify-update-download.cjs') return ['windows'];
@@ -45,20 +55,19 @@ export function needsNativePackaging(files) {
 }
 
 const dependencyInput = file => /^(package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|tsconfig\.json|\.npmrc|ui\/package\.json)$/.test(file);
-const sharedAppearance = file => /^apps\/desktop\/src\/(lightAppearance|interfacePreferences|appearance|startupPresentation|startupStyle|brand)\./.test(file);
-const routingInput = file => /^apps\/desktop\/scripts\/classify-ci-changes(?:\.test)?\.mjs$/.test(file);
-const documentation = file => /^(docs\/|README[^/]*\.md$|CONTRIBUTING\.md$|AGENTS\.md$)/.test(file)
-  || ['apps/desktop/README.md', 'ui/README.md', 'src/README.md'].includes(file)
-  || /^\.github\/scripts\/[^/]+\.md$/.test(file);
+const sharedAppearance = file => /^apps\/desktop\/src\/(lightAppearance|interfacePreferences|appearance|appearancePalette|themeScales|layoutPreferences|startupPresentation|startupStyle|brand)\./.test(file);
+const routingInput = file => /^apps\/desktop\/scripts\/(?:classify-ci-changes(?:\.test)?|build-inputs)\.mjs$/.test(file);
+const workerInput = file => /^(src\/(runtime\/workspace|session\/checkpoints|tool|permission)\/|src\/pilot\/config\/parseToolsConfig\.|tests\/runtime\/(remote-|require-worker\.)|tests\/gateway\/write-snapshot-policy\.|tests\/session\/.*checkpoint)/.test(file);
 
 /** Select execution boundaries, not individual tests; relevant suites stay intact. */
 export function classifyCiChanges(files) {
-  const changed = files.filter(file => file && !documentation(file));
-  const shared = changed.some(file => dependencyInput(file) || routingInput(file) || file.startsWith('packages/'));
+  const changed = files.filter(file => file && !isDeveloperDoc(file));
+  const shared = changed.some(file => dependencyInput(file) || routingInput(file) || (file.startsWith('packages/') && !isTestInput(file)));
   const webWorkflow = changed.includes('.github/workflows/web-regression.yml');
   const targets = new Set(changed.flatMap(nativeTargets));
   return {
     packaging: targets.size > 0,
+    worker: targets.size > 0 || changed.some(workerInput),
     linux: targets.has('linux'),
     macos: targets.has('macos'),
     windows: targets.has('windows'),
@@ -69,10 +78,10 @@ export function classifyCiChanges(files) {
       || /^apps\/desktop\/(src\/computerUse|scripts\/computer-use)/.test(file)
       || file === 'ui/scripts/fix-node-pty.js' || file === '.github/workflows/desktop-smoke.yml'),
     web: shared || webWorkflow || changed.some(file => /^(ui\/|src\/|tests\/|packages\/|scripts\/|skills\/|resources\/)/.test(file) || sharedAppearance(file)),
-    browser: shared || webWorkflow || changed.some(file => /^ui\/(src\/|e2e\/|shared\/|vite\.config\.)/.test(file) || sharedAppearance(file)),
-    docker: shared || webWorkflow || changed.some(file => /^(Dockerfile|\.dockerignore|docker-entrypoint\.sh|docker-compose[^/]*|compose[^/]*)$/.test(file)
+    browser: shared || webWorkflow || changed.some(file => /^(ui\/(src\/|e2e\/|shared\/|vite\.config\.)|tests\/tool\/fixtures\/|src\/tool\/builtin\/bash\/)/.test(file) || sharedAppearance(file)),
+    docker: shared || webWorkflow || changed.filter(file => !isTestInput(file)).some(file => /^(Dockerfile|\.dockerignore|docker-entrypoint\.sh|docker-compose[^/]*|compose[^/]*)$/.test(file)
       || /^(src\/|packages\/|scripts\/|skills\/|resources\/|ui\/(server\/|shared\/|scripts\/|vite\.config\.))/.test(file)
-      || sharedAppearance(file) || file === '.github/workflows/docker-build.yml'),
+      || sharedAppearance(file)),
   };
 }
 

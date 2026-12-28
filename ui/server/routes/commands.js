@@ -194,6 +194,12 @@ async function scanSkillsDirectory(dir, namespace) {
  */
 const webOnlyBuiltInCommands = [
   {
+    name: '/compact',
+    description: 'Summarize the current conversation',
+    namespace: 'builtin',
+    metadata: { type: 'builtin', passthrough: true }
+  },
+  {
     name: '/clear',
     description: 'Clear the conversation history',
     namespace: 'builtin',
@@ -349,6 +355,7 @@ Custom commands can be created in:
     };
   },
 
+  '/compact': async () => ({ type: 'builtin', action: 'compact' }),
   '/clear': async (args, context) => {
     return {
       type: 'builtin',

@@ -6,7 +6,7 @@
     "toggleHint": "默认开启。切换对后续轮次生效，正在运行的任务继续使用原环境。后续安装的包保存在用户目录中。",
     "checking": "正在检查执行主机的 Python 环境…",
     "available": "已安装内置 Python。任务需要时自动准备环境，也可手动检查。",
-    "initializing": "正在准备 Python 环境，可稍后重新检查结果。",
+    "initializing": "正在准备 Python 环境，完成后会自动更新状态。",
     "statusTimedOut": "环境检查耗时过长，可重新检查；正在进行的初始化仍可在后台完成。",
     "ready": "执行主机上的环境已就绪",
     "disabled": "后续轮次已停用内置 Python",
@@ -1271,6 +1271,8 @@
           "thinkingEfforts": "支持的推理强度",
           "thinkingEffortsHelp": "仅勾选接口支持的档位。不勾选任何档位时，聊天框只显示“默认”，不发送 effort。",
           "thinkingAdvanced": "高级设置",
+          "cacheAffinity": "会话亲和",
+          "cacheAffinityHelp": "为同一会话发送固定的随机标识，帮助支持此功能的网关优先使用同一渠道，复用上下文缓存。",
           "thinkingFormat": "思考参数格式",
           "thinkingFormatHelp": "按供应商接口选择格式。自定义 OpenAI 兼容接口默认使用 OpenAI 标准；Qwen 可选择云端或自部署格式。不支持的参数可能被接口拒绝。",
           "thinkingHelp": {

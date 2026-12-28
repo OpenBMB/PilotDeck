@@ -1858,6 +1858,7 @@ function mapAgentEventForTurn(event: AgentEvent, runId: string): GatewayEvent[] 
           preTokens: event.preTokens,
           postTokens: event.postTokens,
           messagesSummarized: event.messagesSummarized,
+          ...(event.failureReason ? { failureReason: event.failureReason, cooldownSeconds: event.cooldownSeconds } : {}),
         },
       }];
     case "context_budget":

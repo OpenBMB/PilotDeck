@@ -15,7 +15,7 @@ async function renderToolMessage(message: ChatMessage, language = 'en') {
   return render(
     <I18nextProvider i18n={i18n}><MessageComponent
       message={message}
-      prevMessage={null}
+      prevMessageType={null}
       createDiff={() => []}
       provider="pilotdeck"
       onShowSettings={() => {}}

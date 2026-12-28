@@ -18,7 +18,7 @@ function renderToolMessage(
   return render(
     <MessageComponent
       message={message}
-      prevMessage={null}
+      prevMessageType={null}
       createDiff={() => []}
       provider="pilotdeck"
       onShowSettings={() => {}}

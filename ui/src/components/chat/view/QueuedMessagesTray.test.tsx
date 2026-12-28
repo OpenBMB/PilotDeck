@@ -34,6 +34,15 @@ function renderTray(state: InputQueueState) {
 }
 
 describe('QueuedMessagesTray overflow menu', () => {
+  it('only offers steering for ordinary queued messages', () => {
+    renderTray({
+      sessionId: 'web:s_test', revision: 1, paused: false,
+      items: [item('one', '/compact'), item('two', 'Continue testing')],
+    });
+    const buttons = screen.getAllByRole('button', { name: 'Adjust direction' }) as HTMLButtonElement[];
+    expect(buttons.map(button => button.disabled)).toEqual([true, false]);
+  });
+
   it('does not show a meaningless more menu when the queue has one item', () => {
     renderTray({
       sessionId: 'web:s_test',

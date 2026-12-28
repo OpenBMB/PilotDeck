@@ -325,6 +325,19 @@ describe('readPilotDeckConfigFile fallback behavior', () => {
 });
 
 describe('optional feature defaults', () => {
+    it('validates affinity before saving and preserves it when editing another setting', async () => {
+        useTempConfig('schemaVersion: 1\n');
+        const cacheAffinity = { enabled: true, header: 'X-Session-Affinity', models: ['small'] };
+        const provider = { protocol: 'openai', url: 'https://example.test/v1', apiKey: 'fixture', models: { small: {} }, cacheAffinity };
+        const config = { ...buildDefaultPilotDeckConfig(), agent: { model: 'local/small' }, model: { providers: { local: provider } } };
+        await writePilotDeckConfig(config);
+        const read = readPilotDeckConfigFile().config;
+        await writePilotDeckConfig({ ...read, cron: { enabled: false } });
+        expect(readPilotDeckConfigFile().config.model.providers.local.cacheAffinity).toEqual(cacheAffinity);
+        provider.cacheAffinity.header = 'Authorization';
+        expect(validatePilotDeckConfig(config).errors.join(' ')).toContain('cacheAffinity');
+    });
+
     it.each(['', 'cron:\n', 'cron: {}\n', 'cron:\n  timezone: Asia/Shanghai\n'])('enables cron when YAML omits its switch: %j', (raw) => {
         const configPath = useTempConfig(raw);
         const { config } = readPilotDeckConfigFile();

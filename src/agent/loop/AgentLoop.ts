@@ -6,6 +6,8 @@ import { recoveryTranscriptPath } from "../../session/transcript/RecoveryTranscr
 import { createModelContextSnapshot, type ModelContextSnapshot } from '../../session/context/ModelContextSnapshot.js';
 import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
+import { buildTurnEnvironment, prepareTurnEnvironment } from "../runtime/toolDefaults.js";
+export { buildTurnEnvironment, prepareTurnEnvironment } from "../runtime/toolDefaults.js";
 import { randomUUID } from "node:crypto";
 import {
   applyModelEventToAssembler,
@@ -35,11 +37,12 @@ import {
   SUBAGENT_DEFINITIONS,
   getSubagentDefinition,
 } from "../sub/builtinSubagentTypes.js";
-import { agentError } from "../protocol/errors.js";
+import { agentError, AgentRuntimeError } from "../protocol/errors.js";
 import type { AgentEvent } from "../protocol/events.js";
 import type { AgentPermissionDenial, AgentTurnResult } from "../protocol/result.js";
 import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
 import type { AgentRuntimeDependencies } from "../runtime/AgentRuntimeDependencies.js";
+import { SessionCacheAffinity } from "../../session/storage/SessionCacheAffinity.js";
 import type { LifecycleDispatchResult } from "../../lifecycle/index.js";
 import type { PilotDeckHookEvent } from "../../extension/hooks/protocol/events.js";
 import type { AgentContextRuntime } from "../../context/ContextRuntime.js";
@@ -109,6 +112,7 @@ type AgentStatusMessage = {
 };
 
 export type AgentLoopInput = {
+  manualCompact?: boolean;
   sessionId: string;
   turnId: string;
   messages: CanonicalMessage[];
@@ -140,6 +144,8 @@ export type AgentLoopInput = {
   onSteerApplied?: (itemId: string) => void;
 };
 
+type CompactCompletion = Extract<AgentEvent, { type: "compact_completed" }>;
+
 export type AgentLoopRunResult = {
   result: AgentTurnResult;
   messages: CanonicalMessage[];
@@ -153,6 +159,7 @@ export type AgentLoopSeedState = {
 };
 
 export class AgentLoop {
+  private readonly cacheAffinity: SessionCacheAffinity;
   private readonly approvalHistory: ApprovalHistory;
   private readonly readFileState: PilotDeckReadFileStateMap;
   private readonly writeSnapshots: PilotDeckWriteSnapshotMap;
@@ -170,6 +177,7 @@ export class AgentLoop {
     private readonly dependencies: AgentRuntimeDependencies,
     seedState?: AgentLoopSeedState,
   ) {
+    this.cacheAffinity = dependencies.cacheAffinity ?? new SessionCacheAffinity();
     this.approvalHistory = seedState?.approvalHistory ?? new ApprovalHistory();
     this.readFileState = cloneReadFileStateMap(seedState?.readFileState);
     this.writeSnapshots = cloneWriteSnapshotMap(seedState?.writeSnapshots);
@@ -216,6 +224,7 @@ export class AgentLoop {
   }
 
   private async *runOrdered(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
+    if (input.manualCompact) return yield* this.compactManually(input);
     if (input.interactiveRequest !== undefined) this.approvalHistory.begin(input.turnId, input.interactiveRequest);
     this.clearTurnScopedTokenCaps();
     this.applyRunModeOverride(input.runMode);
@@ -359,15 +368,20 @@ export class AgentLoop {
     const contextOverflowAfterEmergency = async (
       compact: Extract<Awaited<ReturnType<NonNullable<AgentContextRuntime["tryAutoCompact"]>>>, { type: "compacted" }>,
     ): Promise<{ error: ReturnType<typeof agentError>; result: AgentTurnResult }> => {
+      const retriesExhausted = compact.error === "context_summary_retries_exhausted";
       const error = agentError(
         "agent_context_recovery_failed",
-        describeContextOverflowAfterEmergency(compact.snapshot),
+        retriesExhausted
+          ? "Context summarization failed 5 consecutive times in this turn. Automatic retries stopped; conversation history is unchanged."
+          : describeContextOverflowAfterEmergency(compact.snapshot),
         {
           code: compact.error,
           snapshot: compact.snapshot,
           diagnostics: compact.result?.diagnostics,
         },
-        "The context is still too large after emergency compaction. Start a new session or reduce the request and retry.",
+        retriesExhausted
+          ? "Check the summary model settings, then run /compact or start a new turn to retry."
+          : "The context is still too large after emergency compaction. Start a new session or reduce the request and retry.",
       );
       await this.dispatchLifecycle(input, "StopFailure", { error: error.message });
       const result = this.createTurnResult(input, {
@@ -503,6 +517,7 @@ export class AgentLoop {
               reason: "auto_compact",
             };
             if (compact.error) {
+              yield { type: "context_budget", sessionId: input.sessionId, turnId: input.turnId, snapshot: compact.snapshot };
               const failure = await contextOverflowAfterEmergency(compact);
               yield { type: "stop_failure", sessionId: input.sessionId, turnId: input.turnId, error: failure.error.message };
               yield await emitStatus(createModelRequestFailedStatus({ error: failure.error }));
@@ -698,6 +713,7 @@ export class AgentLoop {
       let omittedImages = 0;
       try {
         for await (const event of this.dependencies.router.execute(decision, request, {
+          cacheAffinity: this.cacheAffinity.scope(input.sessionId, "session"),
           retryBudget,
           sessionId: input.sessionId,
           turnId: input.turnId,
@@ -1140,6 +1156,7 @@ export class AgentLoop {
                 this.tokenCalibrationByRoute.clear();
                 await this.persistCompactSnapshot(input, { ...compact, messages });
                 if (compact.error) {
+                  yield { type: "context_budget", sessionId: input.sessionId, turnId: input.turnId, snapshot: compact.snapshot };
                   const failure = await contextOverflowAfterEmergency(compact);
                   yield { type: "stop_failure", sessionId: input.sessionId, turnId: input.turnId, error: failure.error.message };
                   yield await emitStatus(createModelRequestFailedStatus({ error: failure.error }));
@@ -1877,6 +1894,74 @@ export class AgentLoop {
     }
   }
 
+  private async *compactManually(input: AgentLoopInput): AsyncGenerator<AgentEvent, AgentLoopRunResult, unknown> {
+    const { sessionId, turnId, messages, abortSignal } = input;
+    const startedAt = this.now().toISOString();
+    const context = this.dependencies.context;
+    const target = input.modelOverride ?? this.config;
+    this.clearTurnScopedTokenCaps();
+    const maxContextTokens = Math.min(this.currentMaxContextTokens(target.provider, target.model),
+      this.getModelTokenLimits(target.provider, target.model)?.maxContextTokens ?? Infinity);
+    const reservedOutputTokens = this.getReservedOutputTokens(target.provider, target.model);
+    const prepare = this.createCandidatePreparation(input);
+    const prepareRequest = async (candidate: CanonicalMessage[]) => prepare
+      ? (await prepare(candidate)).request
+      : this.createModelRequest(candidate, input, { emitInstructionEvents: false, previewOnly: true });
+    if (!context?.tryAutoCompact || !messages.length) {
+      throw new AgentRuntimeError("agent_context_recovery_failed", "No conversation history is available to compact.");
+    }
+    const evaluate = this.createBudgetEvaluator(input, { prepareRequest, maxContextTokens, reservedOutputTokens });
+    // A generated summary is only a candidate. Keep progress live, but don't
+    // advertise a smaller budget until the replacement is durable.
+    const pending: CompactCompletion[] = [];
+    let compact;
+    try {
+      compact = yield* this.awaitCompactionWithEvents(context.tryAutoCompact({
+        manual: true, sessionId, turnId, messages, abortSignal,
+        transcriptPath: this.config.transcriptPath, maxContextTokens, reservedOutputTokens,
+        prepareSummaryRequest: prepareRequest,
+        budgetEvaluator: evaluate,
+      }), pending);
+      abortSignal?.throwIfAborted();
+      if (compact.type !== "compacted" || compact.error || !compact.result?.summaryMessage || compact.result.error) {
+        yield { type: "context_budget", sessionId, turnId, snapshot: compact.snapshot };
+        if (compact.type === "skipped") {
+          throw new AgentRuntimeError("agent_context_recovery_failed", "Compaction would not reduce the current input. The original history has been preserved.");
+        }
+        throw new AgentRuntimeError("agent_context_recovery_failed", compact.error
+          ? describeContextOverflowAfterEmergency(compact.snapshot)
+          : "Manual compaction failed. The original history has been preserved.");
+      }
+      try {
+        await this.persistCompactSnapshot(input, compact);
+      } catch (error) {
+        if (evaluate) yield { type: "context_budget", sessionId, turnId, snapshot: await evaluate(messages) };
+        throw new AgentRuntimeError("agent_transcript_error", "Cannot save the compacted session.", error);
+      }
+    } catch (error) {
+      for (const event of pending) {
+        yield { ...event, status: "failed", postTokens: undefined,
+          failureReason: abortSignal?.aborted ? "cancelled" : "summary" };
+      }
+      throw error;
+    }
+    for (const event of pending) yield { ...event, postTokens: compact.snapshot.tokens };
+    this.tokenCalibrationByRoute.clear();
+    if (input.onModelContext) {
+      try {
+        const request = await prepareRequest(compact.messages);
+        await input.onModelContext(createModelContextSnapshot(request, turnId,
+          this.dependencies.tokenAccounting?.estimateRequestBreakdown?.(request)));
+      } catch { /* The inspection sidecar is optional after the checkpoint is committed. */ }
+    }
+    yield { type: "context_budget", sessionId, turnId, snapshot: compact.snapshot };
+    const result = this.createTurnResult(input, {
+      type: "success", stopReason: "completed", turns: 0, startedAt, usage: {}, permissionDenials: [],
+    });
+    yield { type: "turn_completed", sessionId, turnId, result };
+    return { messages: compact.messages, result };
+  }
+
   private async persistCompactSnapshot(
     input: AgentLoopInput,
     compact: Extract<Awaited<ReturnType<NonNullable<AgentContextRuntime["tryAutoCompact"]>>>, { type: "compacted" }>,
@@ -1912,10 +1997,12 @@ export class AgentLoop {
         },
       },
     };
-    await Promise.resolve(input.onCompactPersisted({
+    const persisted = Promise.resolve(input.onCompactPersisted({
       boundary,
       messages: markCompactReplacementMessages(compact.messages, compact.result.compactionId),
-    })).catch(() => {});
+    }));
+    if (input.manualCompact) await persisted;
+    else await persisted.catch(() => {});
   }
 
   private applyTokenCapsToRequest(request: CanonicalModelRequest, provider: string, model: string): CanonicalModelRequest {
@@ -1968,6 +2055,7 @@ export class AgentLoop {
       now: this.now,
       ...this.turnEnvironment(input),
       maxResultBytes: this.config.maxResultBytes,
+      writeSnapshotPolicy: this.config.writeSnapshotPolicy ?? "off",
       // Tools that need a secondary model call (e.g. `agent` subagents in
       // fallback mode, `web_fetch` extraction) get a thin adapter that
       // funnels into the router's stream so subagents inherit fallback /
@@ -2179,13 +2267,16 @@ export class AgentLoop {
 
   private turnEnvironment(input: AgentLoopInput) {
     const { pythonLease, cwd, env } = this.config;
+    if (this.config.remoteWorkspace) return { env };
     const build = (base?: NodeJS.ProcessEnv) => buildTurnEnvironment(base, cwd, input.sessionId, input.turnId);
     return {
       env: build(pythonLease?.current().env ?? env),
-      resolveCommandEnv: pythonLease && (async () => {
-        const python = await awaitWithAbort(input.abortSignal, () => pythonLease.ready);
-        return build(python.env);
-      }),
+      resolveCommandEnv: async () => {
+        const base = pythonLease
+          ? (await awaitWithAbort(input.abortSignal, () => pythonLease.ready)).env
+          : env;
+        return prepareTurnEnvironment(base, cwd, input.sessionId, input.turnId);
+      },
     };
   }
 
@@ -2216,26 +2307,27 @@ export class AgentLoop {
   }
 
   /** Keep compaction progress live while its summary model request is pending. */
-  private async *awaitCompactionWithEvents<T>(operation: Promise<T>): AsyncGenerator<AgentEvent, T, unknown> {
+  private async *awaitCompactionWithEvents<T>(operation: Promise<T>, pending?: CompactCompletion[]): AsyncGenerator<AgentEvent, T, unknown> {
     let settled = false;
     const completion = operation.then(
       value => ({ ok: true as const, value }),
       error => ({ ok: false as const, error }),
     ).finally(() => { settled = true; });
     while (!settled) {
-      yield* this.drainEventBuffer();
+      yield* this.drainEventBuffer(pending);
       await Promise.race([completion, sleep(TOOL_EVENT_PUMP_INTERVAL_MS)]);
     }
-    yield* this.drainEventBuffer();
+    yield* this.drainEventBuffer(pending);
     const result = await completion;
     if (!result.ok) throw result.error;
     return result.value;
   }
 
-  private *drainEventBuffer(): Generator<AgentEvent> {
+  private *drainEventBuffer(pending?: CompactCompletion[]): Generator<AgentEvent> {
     const events = this.dependencies.drainEvents?.() ?? [];
     for (const event of events) {
-      yield event;
+      if (pending && event.type === "compact_completed" && event.status === "success") pending.push(event);
+      else yield event;
     }
   }
 
@@ -2407,31 +2499,6 @@ export class AgentLoop {
   }
 
   private readonly now = (): Date => this.dependencies.now?.() ?? new Date();
-}
-
-export function buildTurnEnvironment(
-  baseEnv: NodeJS.ProcessEnv | undefined,
-  cwd: string,
-  sessionId: string,
-  turnId: string,
-): NodeJS.ProcessEnv {
-  return {
-    ...(baseEnv ?? process.env),
-    PILOTDECK_SESSION_ID: sessionId,
-    PILOTDECK_TURN_ID: turnId,
-    PILOTDECK_WORK_DIR: path.join(
-      path.resolve(cwd),
-      ".pilotdeck",
-      "work",
-      safeWorkPathSegment(sessionId),
-      safeWorkPathSegment(turnId),
-    ),
-  };
-}
-
-function safeWorkPathSegment(value: string): string {
-  const normalized = value.normalize("NFKC").replace(/[^a-zA-Z0-9._-]+/g, "-");
-  return normalized.replace(/^[-.]+|[-.]+$/g, "").slice(0, 96) || "unknown";
 }
 
 function mergeUserRules(target: PermissionRule[], userRules: PermissionRule[] | undefined): void {

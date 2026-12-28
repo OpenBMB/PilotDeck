@@ -72,6 +72,7 @@ export const pickNativeFolder = async () => {
 
 export const createFolderInFilesystem = async (folderPath: string) => {
   const response = await api.createFolder(folderPath);
+  if (response.status === 409) return null;
   const data = await parseJson<CreateFolderResponse>(response);
 
   if (!response.ok) {

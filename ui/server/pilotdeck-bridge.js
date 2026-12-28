@@ -2295,6 +2295,9 @@ export function resumeInputQueueState(
 
 export function getQueuedInputSteerError(state, item) {
     if (state?.queuePaused) return 'The queue is paused; resume it before adjusting direction.';
+    if (item?.status === 'queued' && item.command?.trim() === '/compact') {
+        return 'The /compact command must run as a separate queued turn.';
+    }
     if (item?.status === 'queued') return null;
     if (item?.status === 'dispatching') return 'This message is already being sent.';
     if (item?.status === 'steering') return 'This message is already being added to the active turn.';

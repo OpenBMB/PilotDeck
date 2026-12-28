@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import ModelSettingsModal from './ModelSettingsModal';
+import ModelSettingsModal, { type ModelSettingsPatch } from './ModelSettingsModal';
 vi.mock('react-i18next', () => ({useTranslation: () => ({t:(key:string)=>key})}));
 afterEach(cleanup);
 const initial = {maxOutputTokens:8192,maxContextTokens:128000,supportsImage:false};
-const props = () => ({modelId:'one',initial,testDisabled:false,onTest:vi.fn(async (_patch?: typeof initial) => ({ok:true})),onCancelTest:vi.fn(),onSave:vi.fn(async()=>({ok:true})),onClose:vi.fn()});
+const props = () => ({modelId:'one',initial,testDisabled:false,onTest:vi.fn(async (_patch?: ModelSettingsPatch) => ({ok:true})),onCancelTest:vi.fn(),onSave:vi.fn(async()=>({ok:true})),onClose:vi.fn()});
 const task = (imageInput: string) => ({id:'task',modelId:'one',providerId:'HXAPI',status:'success' as const,result:{models:[{modelId:'one',textInput:'supported',imageInput}]}});
 it('does not overwrite a manual choice made while testing or by repeated polling', () => {
   const p = props();
@@ -61,6 +61,26 @@ it('models default, enabled and disabled as mutually exclusive choices, preservi
   fireEvent.click(screen.getByRole('button', {name:'pilotDeckConfig.panels.models.modelSettings.save'}));
   await waitFor(() => expect(p.onSave).toHaveBeenCalledWith({...initial, thinking:{state:'enabled',efforts:['low','xhigh'],format:'qwen-local'}}));
 });
+it.each(['anthropic', 'google', 'openai-responses'])('hides session affinity on %s', protocol => {
+  render(<ModelSettingsModal {...props()} protocol={protocol} />);
+  fireEvent.click(screen.getByText('pilotDeckConfig.panels.models.modelSettings.thinkingAdvanced'));
+  expect(screen.queryByRole('switch')).toBeNull();
+});
+
+it('marks only an actual affinity change dirty and saves it before a connection test', async () => {
+  const p = props();
+  render(<ModelSettingsModal {...p} />);
+  fireEvent.click(screen.getByText('pilotDeckConfig.panels.models.modelSettings.thinkingAdvanced'));
+  const toggle = screen.getByRole('switch', { name: 'pilotDeckConfig.panels.models.modelSettings.cacheAffinity' });
+  expect(toggle.getAttribute('aria-checked')).toBe('false');
+  fireEvent.click(toggle);
+  fireEvent.click(toggle);
+  expect(screen.getByRole('button', {name:'pilotDeckConfig.panels.models.testConnection'})).toBeTruthy();
+  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole('button', {name:'pilotDeckConfig.panels.models.modelSettings.saveAndTest'}));
+  await waitFor(() => expect(p.onTest).toHaveBeenCalledWith({cacheAffinity:true}));
+});
+
 it('restricts advanced formats to the selected request protocol', () => {
   render(<ModelSettingsModal {...props()} protocol="anthropic" />);
   const select = screen.getByLabelText('pilotDeckConfig.panels.models.modelSettings.thinkingFormat') as HTMLSelectElement;

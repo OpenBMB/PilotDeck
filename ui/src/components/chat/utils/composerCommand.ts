@@ -8,7 +8,7 @@ export function getSubmittedCommand(input: string, selected: SlashCommand[], com
 }
 
 export function isModelIndependentCommand(command?: SlashCommand): boolean {
-  if (!command || command.path || command.metadata?.passthrough) return false;
+  if (!command || command.name === '/compact' || command.path || command.metadata?.passthrough) return false;
   // Pinned/frequent are display groups; keep the underlying command type.
   const kind = command.type || command.metadata?.type || command.namespace;
   return kind === 'builtin';
