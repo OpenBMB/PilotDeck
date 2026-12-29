@@ -90,9 +90,14 @@ cacheAffinity:
   header: X-PilotDeck-Cache-Key
 ```
 
-An explicit `models` list enables only the listed models on an enabled provider.
-Both list options require nonempty lists of exact final wire model IDs. A method entry
-alone does not enable a model. To use a custom header, set `header` once for
+Both lists require nonempty lists of exact model IDs. An explicit `models` list
+matches only the final model sent to the provider. With a native default and no
+allowlist, `disabledModels` covers both the selected ID and the final ID after
+`extraBody.model` overrides. A method set for the final ID takes precedence over
+the selected ID. A method entry alone does not enable a model.
+
+A static `X-PilotDeck-Cache-Key` provider header suppresses the automatic native
+key. To use a custom header, set `header` once for
 the provider. It defaults to the name shown above. A static provider header
 with the same name conflicts even if its casing differs. Authentication,
 forwarding and HTTP control headers are unsuitable. Requests with generated

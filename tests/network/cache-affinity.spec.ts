@@ -95,6 +95,43 @@ test("the final body controls eligibility and a shared runtime cannot lend its o
   assert.deepEqual(seen, [null, seen[1], null]);
 });
 
+for (const protocol of ["openai", "openai-responses"]) {
+  const send = async (overrides: Record<string, unknown>) => {
+    const cfg = parseModelConfig({ providers: {
+      gateway: { protocol, url: "https://example.test/v1", apiKey: "fixture", models: { small: {} }, ...overrides },
+    } });
+    const seen: { model: string; native?: string; route: string | null }[] = [];
+    const runtime = createModelRuntime(cfg, { fetch: async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      seen.push({ model: body.model, native: body.prompt_cache_key, route: new Headers(init?.headers).get(header) });
+      return Response.json(protocol === "openai-responses"
+        ? { status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }] }
+        : { choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] });
+    } });
+    await runtime.complete(request, { cacheAffinity: new SessionCacheAffinity().scope("owner", "session") });
+    assert.equal(seen.length, 1);
+    return seen[0];
+  };
+
+  test(`${protocol} preserves a static provider route without adding a second key`, async () => {
+    const result = await send({ headers: { "X-PilotDeck-CACHE-Key": "fixed" } });
+    assert.deepEqual(result, { model: "small", native: undefined, route: "fixed" });
+  });
+
+  test(`${protocol} respects native default exceptions when extraBody remaps the model`, async () => {
+    const remap = (options: Record<string, unknown>) => send({
+      extraBody: { model: "wire" }, cacheAffinity: { enabled: true, defaultMethod: "prompt_cache_key", ...options },
+    });
+    for (const id of ["small", "wire"]) {
+      assert.deepEqual(await remap({ disabledModels: [id] }), { model: "wire", native: undefined, route: null });
+    }
+    const result = await remap({ methods: { small: "header" } });
+    assert.equal(result.native, undefined);
+    assert.ok(result.route);
+    assert.ok((await remap({})).native);
+  });
+}
+
 test("32 concurrent owners stay on their simulated channels over 20 turns", async () => {
   const routes = new Map<string, number>();
   const cfg = config();

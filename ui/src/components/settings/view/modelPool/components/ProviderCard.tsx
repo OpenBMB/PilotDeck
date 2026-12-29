@@ -132,7 +132,7 @@ export default function ProviderCard({
   // Preview protocol changes without dropping settings if the user switches back before saving.
   const compatibleAffinity = (source: V2Provider) => source.cacheAffinity
     ? affinityForProtocol(source.cacheAffinity, Object.keys(source.models ?? {}), affinityMethodsForProtocol(protocol))
-    : defaultCacheAffinity(protocol);
+    : defaultCacheAffinity(protocol, source.headers);
   const effectiveUrl = draftProvider.url || effectiveCatalogEntry?.defaultUrl || "";
   const enabledModels = Object.keys(draftProvider.models ?? {});
   const providerRequiresApiKeyInForm = trimmedProviderId === "ollama"

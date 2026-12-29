@@ -778,7 +778,7 @@ async function sendProviderRequest(
   const prepareBody = (payload: typeof body) => sanitizeProviderBody({ ...payload, ...provider.extraBody });
   try {
     const finalBody = prepareBody(body);
-    const affinity = await resolveCacheAffinity(provider, finalBody, options.cacheAffinity);
+    const affinity = await resolveCacheAffinity(provider, finalBody, options.cacheAffinity, request.model);
     // Apply the same request-scoped patch to every wire variant, never the canonical request.
     const serialize = (payload: Record<string, unknown>) =>
       JSON.stringify(affinity?.body ? { ...payload, ...affinity.body } : payload);

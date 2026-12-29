@@ -85,6 +85,13 @@ describe("ProviderCard custom model add", () => {
     expect(onSave.mock.calls[1][1].cacheAffinity).toEqual({ enabled: true, defaultMethod: 'prompt_cache_key' });
   });
 
+  it('does not show automatic affinity for a provider with a static routing header', () => {
+    const provider = { protocol: 'openai' as const, url: 'https://example.test/v1', apiKey: 'key',
+      headers: { 'X-PilotDeck-CACHE-Key': 'fixed' }, models: { one: {} } };
+    render(<ProviderCard providerId="proxy" provider={provider} onSave={vi.fn()} onRemove={vi.fn()} />);
+    expect(openAffinity('one').getAttribute('aria-checked')).toBe('false');
+  });
+
   it('keeps an existing header route until explicitly opting one model into the native key', async () => {
     const cacheAffinity = { enabled: true, header: 'X-Existing-Route' };
     const provider = { protocol: 'openai' as const, url: 'https://example.test/v1', apiKey: 'key', models: { one: {}, two: {} }, cacheAffinity };
