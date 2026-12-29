@@ -95,8 +95,12 @@ jobs:
         run: pnpm install --frozen-lockfile --filter pilotdeck --filter pilotdeck-ui
       - name: Build Gateway and regression tests
         run: pnpm run build
+      # Web Regression runs every compiled backend test on Ubuntu. Standalone
+      # runs and PRs without Web still need the focused Linux suites below.
       - name: Test MCP transport, observations and managed computer use
-        if: matrix.shard == 1
+        if: &compiled-backend >-
+          matrix.shard == 1 && (runner.os != 'Linux' || github.event_name != 'pull_request' ||
+          needs.changes.outputs.web != 'true')
         run: pnpm run test:mcp
       - name: Test Python runtime changes on hosts without a package build
         if: >-
@@ -118,11 +122,11 @@ jobs:
           (runner.os == 'Windows' && needs.changes.outputs.windows != 'true'))
         run: node --test apps/desktop/scripts/computer-use.test.mjs
       - name: Test checkpoints, restore, Git operations and internal ignore rules
-        if: matrix.shard == 1
+        if: *compiled-backend
         run: pnpm run test:checkpoints
 
       - name: Test workspace cwd and cross-process temporary paths
-        if: matrix.shard == 1
+        if: *compiled-backend
         run: >-
           node --test --test-timeout 60000
           dist/tests/runtime/temp-path-diagnostic.spec.js
@@ -147,7 +151,7 @@ jobs:
           dist/tests/task/background-task-runtime.spec.js
 
       - name: Test persistent terminal processes, permissions and session ownership
-        if: matrix.shard == 1
+        if: *compiled-backend
         run: pnpm run test:terminal
       - name: Test SSH tools, recovery, connection profiles and port forwarding
         if: matrix.shard == 1
