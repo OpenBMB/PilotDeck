@@ -44,8 +44,8 @@ job-level conditions retain existing check names for unrelated changes.
 | Chat/UI components and styles | Full Web/client suite and browser acceptance; no unrelated checkpoint matrix, desktop helpers or Docker rebuild |
 | Backend, workspace or checkpoint paths | Web regression and the existing three-platform checkpoint suite; Docker for runtime/image inputs |
 | Remote workspace, tool, permission or checkpoint implementation | Linux x64 and ARM64 Worker integration, through shared desktop assets when packaging is already selected |
-| Shared desktop, runtime, or release inputs | Desktop helper checks and all eight native package targets |
-| Platform-specific installer, signature or build files | Desktop checks and both architectures for every affected OS, including both Linux formats |
+| Shared desktop, runtime, or release inputs | Desktop helper checks and all four native package targets |
+| Platform-specific installer, signature or build files | Desktop checks and native builds for each affected OS (Windows x64, macOS arm64, Linux x64 and arm64 DEBs) |
 | Selected helper tests and diagnostic scripts | Desktop checks without native packaging. Web and Docker selection is independent. |
 | Dependency locks, shared package inputs or routing policy | All affected execution boundaries |
 | Maintained documentation | Routing checks; runtime skills/resources Markdown still selects builds |
