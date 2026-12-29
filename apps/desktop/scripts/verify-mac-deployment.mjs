@@ -6,7 +6,8 @@ import { fileURLToPath } from 'node:url';
 // Inspect the arm64 slices in the packaged app. Target flags alone cannot
 // lower a prebuilt wheel, runtime, driver, framework or native addon.
 export function minimumVersion(loadCommands) {
-  const match = loadCommands.match(/\bcmd\s+LC_BUILD_VERSION\s+cmdsize\s+\d+\s+platform\s+(?:macos|1)\s+minos\s+(\d+(?:\.\d+){0,2})\b/i)
+  // LLVM prints the SDK before minos. Apple otool-classic prints it after.
+  const match = loadCommands.match(/\bcmd\s+LC_BUILD_VERSION\s+cmdsize\s+\d+\s+platform\s+(?:macos|1)\s+(?:sdk\s+\S+\s+)?minos\s+(\d+(?:\.\d+){0,2})\b/i)
     ?? loadCommands.match(/\bcmd\s+LC_VERSION_MIN_MACOSX\s+cmdsize\s+\d+\s+version\s+(\d+(?:\.\d+){0,2})\b/);
   if (!match) throw new Error('No minimum macOS version in load commands');
   return match[1];

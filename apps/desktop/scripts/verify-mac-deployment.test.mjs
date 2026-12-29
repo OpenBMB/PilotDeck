@@ -16,6 +16,14 @@ test('uses the minimum OS rather than the linked SDK and handles legacy macOS lo
   assert.throws(() => minimumVersion('cmd LC_UUID\ncmdsize 24'), /No minimum/);
 });
 
+test('reads minos after the SDK in LLVM output without treating the SDK as the target', () => {
+  const llvm = 'cmd LC_BUILD_VERSION\n  cmdsize 32\n platform 1\n      sdk 26.0\n    minos 13.0\n   ntools 1';
+  assert.equal(minimumVersion(llvm), '13.0');
+  assert.equal(minimumVersion(llvm.replace('26.0', 'n/a')), '13.0');
+  assert.throws(() => minimumVersion(llvm.replace('minos 13.0', '')), /No minimum/);
+  assert.throws(() => minimumVersion(llvm.replace('platform 1', 'platform 2')), /No minimum/);
+});
+
 test('only the Apple Silicon slice counts, including helpers and native modules with spaces in paths', () => {
   const root = resolve('Fixture App.app');
   const bin = join(root, 'Contents', 'MacOS', 'PilotDeck');
