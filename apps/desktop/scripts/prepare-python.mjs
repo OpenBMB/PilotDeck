@@ -3,7 +3,8 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import verifier from './verify-python-runtime.cjs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { downloadDriverArchive as downloadArchive } from '../../../scripts/prepare-computer-use.mjs';
 
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -31,6 +32,22 @@ function removeOwned(root, target) {
 export function pythonBuildIdentity(target, lock) {
   return createHash('sha256').update(JSON.stringify({ layout: 1, python: pythonPin.pythonVersion, uv: pythonPin.uvVersion, target, packages })).update(lock).digest('hex');
 }
+// Python stages into its own directory. Keep its downloads and native checks
+// running while the parent is blocked in synchronous Gateway and UI builds.
+export async function withPythonPreparation(desktopRoot, buildSources) {
+  const python = spawn(process.execPath, [join(desktopRoot, 'scripts/prepare-python.mjs')], {
+    cwd: desktopRoot, stdio: 'inherit',
+  });
+  const finished = once(python, 'close');
+  try {
+    await buildSources();
+  } finally {
+    // Even a failed build must not leave a child replacing the next build's files.
+    await finished;
+  }
+  if (python.exitCode !== 0) throw new Error(`Python preparation failed (${python.signalCode || python.exitCode})`);
+}
+
 export async function preparePython({ platform = process.platform, arch = process.env.PILOTDECK_DESKTOP_NODE_ARCH || process.arch,
   destination = join(desktop, 'resources/python-runtime'), env = process.env, bootstrapOnly = false } = {}) {
   const target = selectPythonTarget(platform, arch);

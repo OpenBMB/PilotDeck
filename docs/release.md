@@ -26,7 +26,9 @@ and pending-run migration behavior.
 ## Bundled Python
 
 `apps/desktop/scripts/prepare-python.mjs` builds the native `resources/python-runtime`
-payload on matching Windows, macOS and Linux x64/ARM64 hosts. `scripts/python/runtime.json`
+payload on matching Windows, macOS and Linux x64/ARM64 hosts. Python setup
+runs alongside the desktop source build in an independent staging directory.
+Both must finish successfully before runtime assembly. `scripts/python/runtime.json`
 pins CPython 3.12 and uv release archives by SHA-256. Per-target `requirements-*.txt`
 lock wheel versions and hashes; source builds and runtime downloads are not used.
 `requirements.in` defines the curated direct dependencies; `packages.json` defines the

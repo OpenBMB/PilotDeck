@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import verifier from './verify-python-runtime.cjs';
 import { createHash } from 'node:crypto';
-import { pythonPin, selectPythonTarget, verifyPythonArchive, pythonBuildIdentity } from './prepare-python.mjs';
+import { pythonPin, selectPythonTarget, verifyPythonArchive, pythonBuildIdentity, withPythonPreparation } from './prepare-python.mjs';
 
 test('all supported native targets have fixed archives and hash-pinned Python 3.12 wheels', () => {
   assert.match(pythonPin.pythonVersion, /^3\.12\.\d+$/);
@@ -41,4 +42,31 @@ test('archive integrity rejects tampering before extraction', () => {
   const asset = { name: 'python.tar.gz', sha256: createHash('sha256').update(bytes).digest('hex') };
   verifyPythonArchive(bytes, asset);
   assert.throws(() => verifyPythonArchive(Buffer.from('tampered'), asset), /checksum mismatch/);
+});
+
+test('runtime inputs overlap and both must finish successfully before staging', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'pilotdeck-runtime-inputs-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'scripts'));
+  const script = join(root, 'scripts', 'prepare-python.mjs');
+  writeFileSync(script, `
+    import { existsSync, writeFileSync } from 'node:fs';
+    import { setTimeout as delay } from 'node:timers/promises';
+    writeFileSync('started', '');
+    for (let i = 0; i < 200 && !existsSync('built'); i++) await delay(25);
+    if (!existsSync('built')) process.exit(1);
+    writeFileSync('prepared', '');
+  `);
+  await withPythonPreparation(root, async () => {
+    const started = join(root, 'started');
+    for (let i = 0; i < 200 && !existsSync(started); i++) await delay(25);
+    assert.ok(existsSync(started), 'Python must start before the build finishes');
+    writeFileSync(join(root, 'built'), '');
+  });
+  assert.ok(existsSync(join(root, 'prepared')));
+  rmSync(join(root, 'prepared'));
+  await assert.rejects(withPythonPreparation(root, () => { throw new Error('build failed'); }), /build failed/);
+  assert.ok(existsSync(join(root, 'prepared')), 'Failed builds still wait for Python');
+  writeFileSync(script, 'process.exit(7)');
+  await assert.rejects(withPythonPreparation(root, () => {}), /Python preparation failed \(7\)/);
 });
