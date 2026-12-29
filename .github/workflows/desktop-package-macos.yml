@@ -193,11 +193,18 @@ jobs:
           sudo pfctl -s info
           sudo pfctl -sr
 
+      # PR caches are private to the merge ref. Only main populates the shared cache.
       - name: Cache pinned CPython and uv archives
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
-        with:
+        with: &python-archives
           path: ${{ runner.temp }}/python-archives
           key: python-archives-v1-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('scripts/python/runtime.json') }}
+
+      - name: Restore pinned CPython and uv archives
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
+        with: *python-archives
 
       - name: Build macOS ${{ matrix.arch }} installer
         shell: bash

@@ -147,11 +147,18 @@ jobs:
         shell: pwsh
         run: ./apps/desktop/scripts/setup-cloud-signing.ps1
 
+      # PR caches are private to the merge ref. Only main populates the shared cache.
       - name: Cache pinned CPython and uv archives
+        if: github.ref == 'refs/heads/main'
         uses: actions/cache@v6
-        with:
+        with: &python-archives
           path: ${{ runner.temp }}/python-archives
           key: python-archives-v1-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('scripts/python/runtime.json') }}
+
+      - name: Restore pinned CPython and uv archives
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
+        with: *python-archives
 
       # The fixture builds a separate temporary project without signing.
       # Join it before any real installer can use the signing session.

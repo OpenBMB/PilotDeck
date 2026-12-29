@@ -171,6 +171,21 @@ test('SSH regression gates cover desktop clients and both packaged Linux Worker 
   assert.match(missing.stdout + missing.stderr, /Worker is missing or not executable/);
 });
 
+test('only main saves Python archives and PRs restore the same verified inputs', () => {
+  for (const job of [workflow('desktop-package-macos').jobs.macos, workflow('desktop-package-windows').jobs.build]) {
+    const selected = ref => job.steps.filter(step => step.with?.path?.endsWith('/python-archives')
+      && (!step.if || runInNewContext(step.if, { github: { ref } })));
+    const main = selected('refs/heads/main');
+    const pr = selected('refs/pull/123/merge');
+    assert.deepEqual(pr.map(step => step.uses), ['actions/cache/restore@v6']);
+    assert.deepEqual(main.map(step => step.uses), ['actions/cache@v6']);
+    assert.deepEqual(pr[0].with, main[0].with);
+    const build = job.steps.find(step => step.env?.PILOTDECK_PYTHON_ARCHIVE_CACHE);
+    assert.equal(build.env.PILOTDECK_PYTHON_ARCHIVE_CACHE, pr[0].with.path);
+    assert.ok(job.steps.indexOf(pr[0]) < job.steps.indexOf(build));
+  }
+});
+
 test('PR checks do not inherit signing secrets or enable production signing', () => {
   const pr = workflow('desktop-smoke');
   assert.equal(pr.permissions.contents, 'read');
