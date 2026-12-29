@@ -76,6 +76,34 @@ test("manual runs keep the original task, schedule and prompt snapshot, using on
   } finally { await f.close(); }
 });
 
+test("one-time tasks reject impossible calendar dates before applying the UTC offset", async () => {
+  const f = await fixture();
+  try {
+    const once = (runAt: string) => ({ type: "once" as const, runAt });
+    await assert.rejects(f.create({ schedule: once("2027-02-29T10:00:00Z") }), /Invalid Cron absolute time/);
+    assert.deepEqual((await f.runtime.listTasks({})).tasks, []);
+
+    const { task, nextRuns } = await f.create({ schedule: once("2028-02-29T00:30:00.123+02:00") });
+    assert.deepEqual(nextRuns, ["2028-02-28T22:30:00.123Z"]);
+    await assert.rejects(f.runtime.updateTask({
+      taskId: task.taskId, projectKey: f.project, expectedRevision: 0, message: task.message,
+      schedule: once("2028-04-31T08:00:00+10:00"),
+    }), /Invalid Cron absolute time/);
+    const [saved] = (await f.runtime.listTasks({})).tasks;
+    assert.equal(saved.nextRunAt, "2028-02-28T22:30:00.123Z");
+    assert.equal(saved.revision, 0);
+  } finally { await f.close(); }
+});
+
+test("one-time tasks reject midnight rollover but keep valid minute-precision offsets", async () => {
+  const f = await fixture();
+  try {
+    await assert.rejects(f.create({ schedule: { type: "once", runAt: "2027-06-01T24:00:00Z" } }), /Invalid Cron absolute time/);
+    const { task } = await f.create({ schedule: { type: "once", runAt: "2027-06-01T23:30-02:00" } });
+    assert.equal(task.nextRunAt, "2027-06-02T01:30:00.000Z");
+  } finally { await f.close(); }
+});
+
 test("a persisted calendar task runs at each exact time and advances to the next selected weekday", async () => {
   const f = await fixture();
   try {

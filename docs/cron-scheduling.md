@@ -34,7 +34,11 @@ never the configuration directory as its working directory.
 
 Agent creation accepts `once` (an RFC 3339 instant with an offset), `delay`
 (positive amount and second/minute/hour/day unit), `calendar`, `cron` and
-`interval`. Delays normalize to one-time instants. New Agent intervals use
+`interval`. For `once`, preview, creation and edits validate the calendar date
+and clock time before converting to UTC. For example, `2027-02-29T10:00:00Z`
+and `24:00` are rejected instead of rolling into the next day. Minute precision
+with an explicit offset (such as `2028-02-29T09:30+08:00`) is also accepted.
+Delays normalize to one-time instants. New Agent intervals use
 `everySeconds` in positive multiples of 60. The editor accepts whole minutes,
 hours, or days, with a day equal to 24 hours of elapsed time. Intervals persist
 their `anchorAt`, which late execution does not move.

@@ -612,9 +612,18 @@ export function normalizeSchedule(input: CronScheduleInput, configTimezone: stri
   if (!input.schedule || typeof input.schedule !== "object") throw new Error("Cron schedule is required.");
   const schedule = input.schedule;
   if (schedule.type === "once") {
-    if (typeof schedule.runAt !== "string" || !/(Z|[+-]\d{2}:\d{2})$/i.test(schedule.runAt)
-      || !Number.isFinite(Date.parse(schedule.runAt))) throw new Error("Invalid Cron absolute time: include an explicit timezone offset.");
-    return { type: "once", runAt: new Date(schedule.runAt).toISOString() };
+    const { runAt } = schedule;
+    const absoluteTime = /^\d{4}-\d{2}-\d{2}[T ](?:[01]\d|2[0-3]):\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/i;
+    if (typeof runAt !== "string" || !absoluteTime.test(runAt)) {
+      throw new Error("Invalid Cron absolute time: include a date, time and explicit timezone offset.");
+    }
+    // Date rolls February 29 in a non-leap year into March. Check the written date, not the offset-adjusted UTC day.
+    const date = runAt.slice(0, 10);
+    const instant = new Date(runAt.replace(" ", "T"));
+    if (!Number.isFinite(instant.getTime()) || new Date(date).getUTCDate() !== Number(date.slice(8))) {
+      throw new Error("Invalid Cron absolute time: use a valid calendar date and time.");
+    }
+    return { type: "once", runAt: instant.toISOString() };
   }
   if (schedule.type === "delay") {
     const runAt = computeNextRunAt(schedule, now);
