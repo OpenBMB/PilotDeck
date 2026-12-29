@@ -1,4 +1,4 @@
-// Run with the Node.js binary inside an installed PilotDeck DEB or RPM.
+// Run with the Node.js binary inside the installed PilotDeck DEB.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -10,15 +10,15 @@ const resources = path.join(installRoot, 'resources');
 const runtime = path.join(resources, 'runtime');
 const expectedArch = process.argv[2];
 require('./verify-cua-driver.cjs').verifyCuaDriver(resources, expectedArch);
-const packageType = process.argv[3] || "deb";
-assert.ok(["deb", "rpm"].includes(packageType));
+assert.equal(process.argv.length, 3, 'Usage: verify-linux-package.cjs <x64|arm64>');
+assert.ok(['x64', 'arm64'].includes(expectedArch));
 assert.equal(process.platform, 'linux');
 assert.equal(process.arch, expectedArch);
 assert.equal(execFileSync('ps', ['-p', String(process.pid), '-o', 'pid='], {
   encoding: 'utf8', timeout: 5000,
 }).trim(), String(process.pid), 'process management requires ps from the package dependencies');
 assert.equal(fs.realpathSync(process.execPath), fs.realpathSync(path.join(resources, 'node/bin/node')));
-assert.equal(fs.readFileSync(path.join(resources, 'package-type'), 'utf8').trim(), packageType);
+assert.equal(fs.readFileSync(path.join(resources, 'package-type'), 'utf8').trim(), 'deb');
 assert.ok(fs.statSync(path.join(resources, 'app.asar')).size > 0);
 for (const size of [16, 32, 48, 64, 128, 256, 512]) {
   const dimensions = `${size}x${size}`;
@@ -68,7 +68,7 @@ async function main() {
     .png().toBuffer();
   assert.equal((await sharp(image).metadata()).width, 2);
   await verifyPty();
-  console.log(`PASS: installed Linux ${expectedArch} ${packageType.toUpperCase()}, launcher, icon and native modules`);
+  console.log(`PASS: installed Linux ${expectedArch} DEB, launcher, icon and native modules`);
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -28,6 +28,20 @@ function setup(overrides: Record<string, unknown> = {}) {
   return { controller, updater, cancel, release, latestRelease, prepareToInstall, recoverRuntime, verifyFile };
 }
 describe('automatic update policy', () => {
+  it.each([['darwin', 'x64', ''], ['win32', 'arm64', ''], ['linux', 'x64', 'rpm'], ['linux', 'arm64', 'rpm']])(
+    'never migrates a retired %s %s %s installation to another target', async (platform, arch, linuxPackageType) => {
+      const release: Release = { ...releaseFor(), assets: [
+        ...releaseFor().assets, ...releaseFor('win32', 'x64').assets,
+        ...['x64', 'arm64'].map(cpu => ({ ...asset('linux', cpu), name: 'PilotDeck-linux-' + cpu + '.deb' })),
+      ] };
+      const { controller, updater } = setup({ platform, arch, linuxPackageType, latestRelease: async () => release });
+      expect(await controller.check()).toMatchObject({ hasUpdate: true, canDownload: false, reason: 'noCompatibleInstaller' });
+      controller.start(); await controller.wait();
+      expect(updater.checkForUpdates).not.toHaveBeenCalled();
+      expect(updater.downloadUpdate).not.toHaveBeenCalled();
+      expect(updater.quitAndInstall).not.toHaveBeenCalled();
+    },
+  );
   it('requires explicit differential capability and a compatible checksummed map', async () => {
     for (const mode of ['enabled', 'legacy', 'disabled', 'local-disabled', 'wrong-arch', 'invalid-hash', 'missing-map']) {
       const { controller, updater, release } = setup({ disableDifferentialUpdates: mode === 'local-disabled' });

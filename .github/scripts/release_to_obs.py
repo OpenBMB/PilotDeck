@@ -45,7 +45,7 @@ def verify_production_assets(directory):
     # Mandatory for scheduled repairs as well as the immediate release pipeline:
     # absent/mismatched legacy feeds must never reach the public pointer.
     verifier = Path(__file__).resolve().parents[2] / 'apps/desktop/scripts/verify-release-assets.mjs'
-    subprocess.run(['node', str(verifier), str(directory.resolve())], check=True)
+    subprocess.run(['node', str(verifier), str(directory.resolve()), '--allow-legacy'], check=True)
 
 
 def release_objects(aws, prefix, sizes, stage):

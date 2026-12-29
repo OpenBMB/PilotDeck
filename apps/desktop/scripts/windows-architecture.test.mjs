@@ -1,6 +1,19 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import architecture from './windows-architecture.cjs';
+
+test('Windows packaging rejects retired targets before runtime preparation', () => {
+  const check = fileURLToPath(new URL('./check-windows-build-host.mjs', import.meta.url));
+  for (const target of ['arm64', 'ia32']) {
+    const result = spawnSync(process.execPath, [check, target], { encoding: 'utf8' });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /only published for x64/);
+  }
+  const x64 = spawnSync(process.execPath, [check, 'x64'], { encoding: 'utf8' });
+  assert.equal(x64.status === 0, process.platform === 'win32' && process.arch === 'x64');
+});
 
 for (const [arch, machine] of [['x64', 0x8664], ['arm64', 0xaa64], ['ia32', 0x14c]]) {
   test(`identifies ${arch} executable headers instead of trusting filenames`, () => {

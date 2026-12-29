@@ -12,9 +12,7 @@ const job = (name, conclusion) => ({ name, conclusion, status: 'completed' });
 const jobs = [
   job('detect', 'success'), job('Desktop assets / renderer', 'success'),
   job('Linux / DEB x64', 'success'), job('Linux / DEB arm64', 'success'),
-  job('Linux / RPM x64', 'success'), job('Linux / RPM arm64', 'success'),
-  job('Windows / arm64', 'success'), job('macOS / arm64', 'success'),
-  job('macOS / x64', 'success'), job('Windows / x64', 'failure'),
+  job('macOS / arm64', 'success'), job('Windows / x64', 'failure'),
   job('release', 'skipped'), job('skipped', 'skipped'),
 ];
 
@@ -52,12 +50,12 @@ test('accepts the legacy build prefix for a run started before the workflow rena
 });
 
 test('multiple failed platforms are retried with one request', async () => {
-  const f = fixture({ results: jobs.map(j => j.name === 'macOS / x64' ? { ...j, conclusion: 'timed_out' } : j) });
+  const f = fixture({ results: jobs.map(j => j.name === 'macOS / arm64' ? { ...j, conclusion: 'timed_out' } : j) });
   assert.equal((await f.execute()).retried, true);
   assert.equal(f.calls.filter(c => c.route.startsWith('POST ')).length, 1);
 });
 
-for (const name of ['Linux / RPM arm64', 'macOS / x64']) {
+for (const name of ['Linux / DEB arm64', 'macOS / arm64']) {
   test(`retries an isolated timeout in ${name}`, async () => {
     const results = jobs.map(j => {
       if (j.name === name) return job(j.name, 'timed_out');
@@ -173,7 +171,7 @@ test('never treats a manual cancellation, mixed failure or stale attempt as an a
     { cancelled: { ...unassigned, runner_id: 1 } },
     { cancelled: { ...unassigned, steps: [{ name: 'Set up job' }] } },
     { extra: [job('Windows / x64', 'failure')] },
-    { extra: [job('Linux / RPM arm64', 'cancelled')] },
+    { extra: [job('Linux / DEB arm64', 'cancelled')] },
     { extra: [job('release', 'success')] },
     { current: { ...run, run_attempt: 2 } },
   ]) {
