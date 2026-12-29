@@ -91,6 +91,6 @@ test('real Windows runtime starts from a Unicode/spaced path despite stale PATH 
     assert.deepEqual(JSON.parse(result.stdout), { execPath: node });
   } finally {
     assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   }
 });

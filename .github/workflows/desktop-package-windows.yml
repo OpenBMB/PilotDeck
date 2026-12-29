@@ -127,9 +127,6 @@ jobs:
       - name: Verify installer extraction, commit and progress
         run: node apps/desktop/scripts/verify-installer-payload.cjs
 
-      - name: Install, upgrade and uninstall an isolated NSIS fixture
-        run: node apps/desktop/scripts/verify-installer-e2e.cjs
-
       - name: Set desktop release metadata
         id: metadata
         run: node apps/desktop/scripts/set-ci-version.mjs
@@ -150,13 +147,39 @@ jobs:
         shell: pwsh
         run: ./apps/desktop/scripts/setup-cloud-signing.ps1
 
-      - name: Build Windows runtime and desktop sources
+      # PR caches are private to the merge ref. Only main populates the shared cache.
+      - name: Cache pinned CPython and uv archives
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache@v6
+        with: &python-archives
+          path: ${{ runner.temp }}/python-archives
+          key: python-archives-v1-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('scripts/python/runtime.json') }}
+
+      - name: Restore pinned CPython and uv archives
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
+        with: *python-archives
+
+      # The fixture builds a separate temporary project without signing.
+      # Join it before any real installer can use the signing session.
+      - name: Build Windows runtime and desktop sources alongside isolated NSIS tests
         shell: pwsh
+        env:
+          PILOTDECK_PYTHON_ARCHIVE_CACHE: ${{ runner.temp }}/python-archives
         run: |
-          pnpm --filter pilotdeck-desktop run build:runtime
-          if ($LASTEXITCODE -ne 0) { throw 'Runtime build failed.' }
-          pnpm --filter pilotdeck-desktop run compile
-          if ($LASTEXITCODE -ne 0) { throw 'Desktop compile failed.' }
+          $start = [Diagnostics.ProcessStartInfo]::new((Get-Command node.exe).Source, 'apps/desktop/scripts/verify-installer-e2e.cjs')
+          $start.UseShellExecute = $false
+          $start.WorkingDirectory = $PWD.Path
+          $fixture = [Diagnostics.Process]::Start($start)
+          try {
+            pnpm --filter pilotdeck-desktop run build:runtime
+            if ($LASTEXITCODE -ne 0) { throw 'Runtime build failed.' }
+            pnpm --filter pilotdeck-desktop run compile
+            if ($LASTEXITCODE -ne 0) { throw 'Desktop compile failed.' }
+          } finally {
+            $fixture.WaitForExit()
+          }
+          if ($fixture.ExitCode -ne 0) { throw 'Isolated NSIS install, upgrade or uninstall failed.' }
 
       # One DebUpdater loopback fixture covers both Windows hosts. Native
       # NSIS downloads, installer acceptance and signature checks run on both.

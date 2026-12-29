@@ -64,6 +64,9 @@ to verify selection and workflow dependencies.
 
 When Web Regression runs, its full Ubuntu Vitest suite covers the focused
 checkpoint files. Desktop runs those files on Ubuntu for standalone checks.
+Desktop keeps the compiled MCP, checkpoint, workspace path and terminal
+suites on `ubuntu-latest` even when Web Regression runs on Ubuntu 24.04.
+These suites exercise native processes and filesystems on both images.
 The macOS checkpoint job leaves overlapping Computer Use service tests to
 macOS packaging when selected. Windows retains the two full Vitest shards.
 Native Computer Use lifecycle tests run in Desktop Checks on Ubuntu and

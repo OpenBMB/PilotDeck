@@ -193,9 +193,23 @@ jobs:
           sudo pfctl -s info
           sudo pfctl -sr
 
+      # PR caches are private to the merge ref. Only main populates the shared cache.
+      - name: Cache pinned CPython and uv archives
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache@v6
+        with: &python-archives
+          path: ${{ runner.temp }}/python-archives
+          key: python-archives-v1-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('scripts/python/runtime.json') }}
+
+      - name: Restore pinned CPython and uv archives
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
+        with: *python-archives
+
       - name: Build macOS ${{ matrix.arch }} installer
         shell: bash
         env:
+          PILOTDECK_PYTHON_ARCHIVE_CACHE: ${{ runner.temp }}/python-archives
           # Vite's document-preview chunks exceed Node's ~2 GiB ARM heap default.
           # Scope the larger budget to packaging, including its bundled Node child.
           NODE_OPTIONS: --max-old-space-size=4096

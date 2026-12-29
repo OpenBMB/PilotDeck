@@ -26,8 +26,13 @@ and pending-run migration behavior.
 ## Bundled Python
 
 `apps/desktop/scripts/prepare-python.mjs` builds the native `resources/python-runtime`
-payload on matching Windows, macOS and Linux x64/ARM64 hosts. `scripts/python/runtime.json`
-pins CPython 3.12 and uv release archives by SHA-256. Per-target `requirements-*.txt`
+payload on matching Windows, macOS and Linux x64/ARM64 hosts. Python setup
+runs alongside the desktop source build in an independent staging directory.
+Both must finish successfully before runtime assembly. `scripts/python/runtime.json`
+pins CPython 3.12 and uv release archives by SHA-256. Windows and macOS CI
+cache only these two downloads per OS, architecture and pin file. Only builds
+on `main` populate the shared archive cache. PRs restore it when available.
+A missing or mismatched archive is downloaded and verified before use. Per-target `requirements-*.txt`
 lock wheel versions and hashes; source builds and runtime downloads are not used.
 `requirements.in` defines the curated direct dependencies; `packages.json` defines the
 imports and package versions validated before packaging. Keep CPython, uv and wheel
@@ -132,8 +137,11 @@ If the first Daily Release attempt fails only during builds,
 `.github/workflows/release-retry.yml` requests one automatic retry of the failed
 jobs on fresh runners. Successful platform builds and the original source SHA,
 release date, and revision are retained. Publishing proceeds after the retried
-builds succeed. Detection failures, publication failures, cancelled jobs, and
-second or later attempts are not automatically retried. The retry decision is
+builds succeed. If a failed run has a single cancelled build with no runner
+and no steps, the workflow checks GitHub's annotations. A confirmed hosted
+runner allocation failure alone triggers a retry of that job and its dependents.
+Manual cancellations, mixed failures involving cancellations, detection and
+publication failures, and second or later attempts do not qualify. The retry decision is
 recorded in the separate **Retry Release Build** workflow summary; both build
 attempts remain visible in the original run. This applies to scheduled and
 manually started Daily Release runs once the retry workflow is on `main`.
@@ -662,6 +670,11 @@ Repository administrator setup:
    artifact upload and block the entire release. PR checks retain the reusable
    workflow's unsigned default. Manual Desktop Build exposes
    `require_windows_signing` and only uploads build artifacts, never a Release.
+
+On each Windows host the unsigned NSIS install, upgrade and uninstall fixture
+runs in its own temporary project alongside runtime compilation. Both checks
+must pass before installer packaging. Signed architecture jobs stay serialized
+because the same Certum one-time password cannot be used twice.
 
 The independent published-signature audit remains a second check after release;
 it is not a substitute for the build-time signing and verification gate. Sign

@@ -7,6 +7,7 @@ import os
 import subprocess
 from pathlib import Path
 import tempfile
+import threading
 import time
 import unittest
 from unittest.mock import patch
@@ -23,7 +24,12 @@ class FakeAWS:
         self.failure, self.corrupt = failure, corrupt
         self.deadline = time.monotonic() + 60
         self.calls = []
+        self.workers = production.READBACK_WORKERS
+        self.stopped = False
         self.latest = json.dumps({"tag": "v2026.10.17", "assets": [{"name": "old.exe"}]}).encode()
+
+    def stop(self):
+        self.stopped = True
 
     def run(self, stage, args, **kwargs):
         self.calls.append(stage)
@@ -88,6 +94,39 @@ class ProductionTests(unittest.TestCase):
         production.publish(aws, self.release, Path("assets"), self.hashes)
         self.assertEqual(aws.calls.count("publish-latest"), 2)
         self.assertNotIn("delete", " ".join(aws.calls))
+
+    def test_parallel_readbacks_gate_publication(self):
+        self.files["image.dmg"] = b"image"
+        self.release["assets"].append({"name": "image.dmg", "size": 5})
+        self.hashes["image.dmg"] = hashlib.sha256(b"image").hexdigest()
+        for corrupt in (False, True):
+            with self.subTest(corrupt=corrupt):
+                aws = FakeAWS(dict(self.files))
+                if corrupt:
+                    aws.files["image.dmg"] = b"wrong"
+                call = aws.run
+                barrier = threading.Barrier(2, timeout=5)
+                complete = set()
+
+                def run(stage, args, **kwargs):
+                    if stage == "readback" and kwargs["file"] in self.files:
+                        barrier.wait()
+                        result = call(stage, args, **kwargs)
+                        complete.add(kwargs["file"])
+                        return result
+                    if stage == "publish-latest":
+                        self.assertEqual(complete, set(self.files))
+                    return call(stage, args, **kwargs)
+
+                with patch.object(aws, "run", side_effect=run):
+                    if corrupt:
+                        with self.assertRaises(RuntimeError):
+                            production.publish(aws, self.release, Path("assets"), self.hashes)
+                        self.assertTrue(aws.stopped)
+                        self.assertNotIn("publish-latest", aws.calls)
+                    else:
+                        production.publish(aws, self.release, Path("assets"), self.hashes)
+                        self.assertEqual(aws.calls.count("publish-latest"), 1)
 
     def test_failure_before_publish_keeps_original_pointer(self):
         for stage in ("backup-latest", "upload", "list", "readback"):

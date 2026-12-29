@@ -171,6 +171,21 @@ test('SSH regression gates cover desktop clients and both packaged Linux Worker 
   assert.match(missing.stdout + missing.stderr, /Worker is missing or not executable/);
 });
 
+test('only main saves Python archives and PRs restore the same verified inputs', () => {
+  for (const job of [workflow('desktop-package-macos').jobs.macos, workflow('desktop-package-windows').jobs.build]) {
+    const selected = ref => job.steps.filter(step => step.with?.path?.endsWith('/python-archives')
+      && (!step.if || runInNewContext(step.if, { github: { ref } })));
+    const main = selected('refs/heads/main');
+    const pr = selected('refs/pull/123/merge');
+    assert.deepEqual(pr.map(step => step.uses), ['actions/cache/restore@v6']);
+    assert.deepEqual(main.map(step => step.uses), ['actions/cache@v6']);
+    assert.deepEqual(pr[0].with, main[0].with);
+    const build = job.steps.find(step => step.env?.PILOTDECK_PYTHON_ARCHIVE_CACHE);
+    assert.equal(build.env.PILOTDECK_PYTHON_ARCHIVE_CACHE, pr[0].with.path);
+    assert.ok(job.steps.indexOf(pr[0]) < job.steps.indexOf(build));
+  }
+});
+
 test('PR checks do not inherit signing secrets or enable production signing', () => {
   const pr = workflow('desktop-smoke');
   assert.equal(pr.permissions.contents, 'read');
@@ -202,6 +217,21 @@ test('only the final release job can publish after all platform checks succeed',
   const verification = steps.findIndex(step => step.run?.includes('verify-release-assets.mjs'));
   const publication = steps.findIndex(step => step.run?.includes('gh release create'));
   assert.ok(verification >= 0 && publication > verification);
+});
+
+test('both Windows installers wait for the unsigned isolated NSIS fixture', () => {
+  const build = workflow('desktop-package-windows').jobs.build;
+  const index = build.steps.findIndex(step => step.run?.includes('verify-installer-e2e.cjs'));
+  assert.ok(index >= 0);
+  const fixture = build.steps[index];
+  assert.equal(fixture.if, undefined);
+  assert.equal(fixture['continue-on-error'], undefined);
+  assert.equal(build.env.PILOTDECK_WINDOWS_SIGNING, 'off');
+  assert.match(fixture.run, /Process\]::Start[\s\S]+run build:runtime[\s\S]+finally [\s\S]+WaitForExit\(\)/);
+  assert.match(fixture.run, /if \(\$fixture.ExitCode -ne 0\) \{ throw/);
+  for (const prefix of ['Build signed Windows', 'Build Windows ${{ matrix.arch }}']) {
+    assert.ok(build.steps.findIndex(step => step.name?.startsWith(prefix)) > index);
+  }
 });
 
 test('Windows release signing failures block artifact upload and publication', () => {
