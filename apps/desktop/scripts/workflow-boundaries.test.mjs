@@ -104,6 +104,8 @@ test('Linux manual acceptance selects native ARM64 while shared builds default t
   const build = job.steps.find(step => step.run?.includes('build-linux-deb.sh'));
   assert.match(build.run, /debian:bullseye-slim/);
   const script = readFileSync(new URL('./build-linux-deb.sh', import.meta.url), 'utf8');
+  assert.match(script, /archive\.debian\.org\/debian-security bullseye-security[\s\S]*APT::Update::Error-Mode=any update/);
+  assert.doesNotMatch(script, /--allow-unauthenticated|trusted=yes|Check-Valid-Until=false/i);
   for (const check of ['verify-linux-abi.mjs', 'verify-linux-package.cjs', 'verify-python-runtime.cjs', 'run-linux-display-smoke.sh x11']) {
     assert.ok(script.includes(check), check);
   }
