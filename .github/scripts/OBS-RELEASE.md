@@ -15,7 +15,8 @@ derive YML from `release.json`; old releases remain valid if their files and
 checksums agree. Every asset, including ZIP, YML, JSON and checksums, is mirrored.
 Missing YML aborts before credentials or upload; it is never silently omitted.
 The production entry reuses the tested AWS runner, virtual-host settings and seekable
-temporary-file readback. All operations run serially within the shorter of
+temporary-file readback. Up to two assets are read back in parallel. Uploads and
+latest-pointer operations stay serial. All operations share the shorter of
 50 minutes and the remaining credential lifetime minus two minutes.
 Listing, backup and readback can run up to three CLI attempts on timeout or
 client/network failure. Each attempt has at most five minutes. The entire read
