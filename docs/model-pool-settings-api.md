@@ -27,7 +27,7 @@ Provider IDs and model IDs are exact, case-sensitive map keys. Display-name chan
 Metadata must match both maps. Missing sources, occupied targets, repeated or cross-provider model renames return 400 RENAME_INVALID. Under the configuration write lock, rename and reference updates succeed atomically for:
 
 - agent.model, agent.subagents.default and memory.model;
-- explicit `cacheAffinity.models` entries and `cacheAffinity.methods` keys on the renamed model's provider;
+- explicit `cacheAffinity.models` and `cacheAffinity.disabledModels` entries and `cacheAffinity.methods` keys on the renamed model's provider;
 - router.scenarios.*, router.tokenSaver.judge and router.tokenSaver.tiers.*.model;
 - router.stats.modelPricing keys and router.stats.baselineModel (object or supported legacy string).
 
@@ -37,15 +37,16 @@ Auto routing consults the available models in this pool after trying the eligibl
 
 ## Prompt cache affinity
 
-In **Model settings → Advanced settings**, enable **Session affinity** for
-each model that should send a conversation key. It defaults to off. Choose a
-method the receiving service understands.
+When a provider omits `cacheAffinity`, both existing and new models inherit
+the protocol default without a settings save. If a service rejects the
+native field, turn off **Session affinity** in **Model settings → Advanced
+settings** or choose a routing header supported by the gateway.
 
-| Provider protocol | Default for a new UI opt-in | Alternative |
+| Provider protocol | Default | Available methods |
 | --- | --- | --- |
-| `openai` (Chat Completions) | `prompt_cache_key` | `header` |
-| `openai-responses` | `prompt_cache_key` | `header` |
-| `anthropic` (Messages) | `header` | `metadata.user_id` |
+| `openai` (Chat Completions) | On, `prompt_cache_key` | `prompt_cache_key`, `header` |
+| `openai-responses` | On, `prompt_cache_key` | `prompt_cache_key`, `header` |
+| `anthropic` (Messages) | Off | `header`, `metadata.user_id` |
 
 Use `metadata.user_id` only with gateways that explicitly route on that field.
 It normally identifies a user. It does not enable Anthropic prompt caching or
@@ -54,8 +55,29 @@ change `cache_control`. PilotDeck preserves existing `metadata.user_id` and
 Google has no affinity setting. Switching protocols retains compatible methods
 and disables incompatible selections.
 
-Configure `cacheAffinity` under `model.providers.<provider>`. Existing
-configurations without `methods` continue to use the header. This example
+An explicit `cacheAffinity` under `model.providers.<provider>` takes precedence.
+Use `cacheAffinity: { enabled: false }` to turn off affinity for the entire
+provider. To restore native defaults for every Chat or Responses model, remove
+the provider's whole `cacheAffinity` block if you no longer need its overrides.
+Removing only `models` keeps the legacy header default for models without a
+method override.
+
+For OpenAI protocols the UI records individual opt-outs in `disabledModels`
+so future models still inherit the native key. For example, this disables
+`small`, uses a header for `large` and sends the native key for all other models.
+
+```yaml
+cacheAffinity:
+  enabled: true
+  defaultMethod: prompt_cache_key
+  disabledModels: [small]
+  methods:
+    large: header
+```
+
+The only supported `defaultMethod` is `prompt_cache_key`. Use `disabledModels`
+only with this default and omit `models` when using it. An explicit policy
+without `defaultMethod` retains the legacy header default. This example
 sends `prompt_cache_key` for `small` and the original header for `large`
 on an OpenAI-compatible provider.
 
@@ -68,17 +90,18 @@ cacheAffinity:
   header: X-PilotDeck-Cache-Key
 ```
 
-Omitting `models` enables every model on an enabled provider. A supplied list
-must be nonempty and matches final wire model IDs exactly. A method entry
+An explicit `models` list enables only the listed models on an enabled provider.
+Both list options require nonempty lists of exact final wire model IDs. A method entry
 alone does not enable a model. To use a custom header, set `header` once for
 the provider. It defaults to the name shown above. A static provider header
 with the same name conflicts even if its casing differs. Authentication,
 forwarding and HTTP control headers are unsuitable. Requests with generated
 keys reject redirects.
 
-A routing-only save preserves the existing context limit. For provider-wide
-affinity, turning one model off selects only the other currently configured
-models. Turning off the last selected model disables affinity. The switch
+A routing-only save preserves the existing context limit. For a legacy
+provider-wide header policy, turning one model off selects only the other
+currently configured models. Turning off the last model in an explicit
+allowlist disables the provider's affinity policy. The switch
 remembers each model's method, including a legacy header, so turning it back
 on restores the previous selection. Removing a model deletes its preference.
 Connection tests do not use a conversation key.

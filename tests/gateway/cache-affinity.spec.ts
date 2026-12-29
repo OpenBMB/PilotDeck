@@ -7,7 +7,9 @@ import { createLocalGateway } from "../../src/cli/createLocalGateway.js";
 import { createModelRuntime } from "../../src/model/ModelRuntime.js";
 import type { PilotConfigSnapshot } from "../../src/pilot/config/types.js";
 
-for (const native of [false, true]) test(`gateway keeps the ${native ? "native key" : "header"} across tools, turns and resume while isolating titles and sessions`, async t => {
+for (const policy of ["default", "native", "header"]) test(`gateway keeps the ${policy} route across tools, turns and resume while isolating titles and sessions`, async t => {
+  const native = policy !== "header";
+  const affinity = policy === "default" ? "" : `cacheAffinity: { enabled: true${native ? ", methods: { small: prompt_cache_key, large: prompt_cache_key }" : ""} }`;
   const home = await mkdtemp(join(tmpdir(), "pd-affinity-"));
   await mkdir(join(home, "skills"));
   await writeFile(join(home, "example.txt"), "A synthetic fixture");
@@ -24,7 +26,7 @@ model:
       protocol: openai
       url: https://example.test/v1
       apiKey: test-key
-      cacheAffinity: { enabled: true${native ? ", methods: { small: prompt_cache_key, large: prompt_cache_key }" : ""} }
+      ${affinity}
       models: { small: {}, large: {} }
 router:
   enabled: true

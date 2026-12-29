@@ -17,17 +17,46 @@ async function resolveCacheHeader(provider: ReturnType<typeof config>, model: st
   return (await resolveCacheAffinity(provider, { model }, scope))?.header;
 }
 
-test("affinity requires explicit opt-in and a compatible, unambiguous routing header", async () => {
+test("unconfigured OpenAI providers use native keys only on scoped calls and respect explicit policies", async () => {
+  const scope = new SessionCacheAffinity().scope("owner", "session");
+  for (const protocol of ["openai", "openai-responses"]) {
+    const provider = config(undefined, { protocol });
+    const body = { model: "small" };
+    assert.equal(await resolveCacheAffinity(provider, body), undefined);
+    const first = await resolveCacheAffinity(provider, body, scope);
+    assert.match(String(first?.body?.prompt_cache_key), /^[a-f0-9-]{36}$/);
+    assert.equal(first?.header, undefined);
+    assert.deepEqual(await resolveCacheAffinity(provider, body, scope), first);
+    assert.equal(await resolveCacheAffinity(provider, { ...body, prompt_cache_key: "existing" }, scope), undefined);
+    assert.equal(await resolveCacheAffinity(config({ enabled: false }, { protocol }), body, scope), undefined);
+
+    const policy = config({ enabled: true, defaultMethod: "prompt_cache_key", disabledModels: ["small"],
+      methods: { small: "header", large: "header" } }, { protocol });
+    assert.equal(await resolveCacheAffinity(policy, body, scope), undefined);
+    assert.equal((await resolveCacheHeader(policy, "large", scope))?.[0], "x-pilotdeck-cache-key");
+    assert.ok((await resolveCacheAffinity(policy, { model: "future" }, scope))?.body?.prompt_cache_key);
+  }
+});
+
+test("affinity validates explicit policies and skips disabled or unsupported routes", async () => {
   for (const raw of [null, true, {}, { enabled: "true" }, { enabled: true, model: "small" },
     ...["Host", "Cookie", "X-Api-Key", "Authorization", "user-agent", "Content-Length", "X-session\nkey", "X-Forwarded-For"]
       .map(header => ({ enabled: true, header })),
     ...[[], [""], [1], "small"].map(models => ({ enabled: true, models }))]) {
     assert.throws(() => config(raw), /cacheAffinity/);
   }
+  const native = { enabled: true, defaultMethod: "prompt_cache_key" };
+  assert.throws(() => config(native, { protocol: "anthropic" }), /cacheAffinity/);
+  assert.throws(() => config({ ...native, defaultMethod: "bad" }), /cacheAffinity/);
+  assert.throws(() => config({ ...native, models: ["small"], disabledModels: ["large"] }), /cacheAffinity/);
+  for (const disabledModels of [[], "small", [" "], [0]]) {
+    assert.throws(() => config({ ...native, disabledModels }), /cacheAffinity/);
+  }
   assert.throws(() => config({ enabled: true }, { headers: { "x-pilotdeck-cache-KEY": "fixed" } }), /conflicts/);
   assert.throws(() => config({ enabled: true }, { protocol: "google" }), /does not support google/);
   const scope = { mode: "session" as const, keyFor: async () => assert.fail("unexpected identity lookup") };
-  for (const provider of [config(undefined), config({ enabled: false }), config({ enabled: true, models: ["large"] })]) {
+  for (const provider of [config(undefined, { protocol: "anthropic" }), config(undefined, { protocol: "google" }),
+    config({ enabled: false }), config({ enabled: true, models: ["large"] })]) {
     assert.equal(await resolveCacheHeader(provider, "small", scope), undefined);
   }
   assert.equal(await resolveCacheHeader(config({ enabled: true }), "small"), undefined);

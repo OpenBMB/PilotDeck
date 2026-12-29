@@ -1,4 +1,4 @@
-import { affinityMethodsForProtocol } from '../../../../../../../src/model/cache/CacheAffinity.js';
+import { affinityMethodsForProtocol, defaultCacheAffinity } from '../../../../../../../src/model/cache/CacheAffinity.js';
 import { parseThinkingSettings } from '../../../../../../../src/model/thinking/settings.js';
 import { affinityForProtocol, forgetModelAffinity, modelAffinityEnabled, setModelAffinity } from '../../../../../../shared/modelCacheAffinity.js';
 import { useEffect, useRef, useState } from "react";
@@ -130,8 +130,9 @@ export default function ProviderCard({
   const isMaskedKey = isMaskedSecret(draftProvider.apiKey);
   const protocol = draftProvider.protocol ?? effectiveCatalogEntry?.protocol ?? "openai";
   // Preview protocol changes without dropping settings if the user switches back before saving.
-  const compatibleAffinity = (source: V2Provider) => source.cacheAffinity &&
-    affinityForProtocol(source.cacheAffinity, Object.keys(source.models ?? {}), affinityMethodsForProtocol(protocol));
+  const compatibleAffinity = (source: V2Provider) => source.cacheAffinity
+    ? affinityForProtocol(source.cacheAffinity, Object.keys(source.models ?? {}), affinityMethodsForProtocol(protocol))
+    : defaultCacheAffinity(protocol);
   const effectiveUrl = draftProvider.url || effectiveCatalogEntry?.defaultUrl || "";
   const enabledModels = Object.keys(draftProvider.models ?? {});
   const providerRequiresApiKeyInForm = trimmedProviderId === "ollama"
@@ -678,7 +679,7 @@ export default function ProviderCard({
           maxContextTokens: tokenValue(modelSettingsId, 'maxContextTokens'),
           supportsImage: modelSupportsImage(modelSettingsId),
           cacheAffinity: modelAffinityEnabled(draftAffinity, modelSettingsId),
-          affinityMethod: draftAffinity?.methods?.[modelSettingsId],
+          affinityMethod: draftAffinity?.methods?.[modelSettingsId] ?? draftAffinity?.defaultMethod,
           affinityHeader: draftAffinity?.header,
           thinking: (() => { try { return parseThinkingSettings(asModelRecord(draftProvider.models?.[modelSettingsId]).thinking, protocol); } catch { return undefined; } })(),
         }}

@@ -146,9 +146,7 @@ async function exercise(page, platform, resize) {
   const method = page.getByRole('combobox', { name: '亲和方式', exact: true });
   await expect(affinity).toBeHidden();
   await advanced.click();
-  await expect(affinity).not.toBeChecked();
   await expect(affinity).toHaveCSS('width', '43px');
-  await affinity.click();
   await expect(affinity).toBeChecked();
   await expect(method).toHaveValue('prompt_cache_key');
   await expect(affinity).toHaveCSS('background-color','rgb(83, 113, 166)');
@@ -159,7 +157,7 @@ async function exercise(page, platform, resize) {
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect.poll(()=>config.model.providers['HX API'].models['qwen3.6/27b'].capabilities.maxContextTokens).toBe(64000);
   await expect.poll(()=>config.agent.maxContextTokens).toBeUndefined();
-  expect(readAffinity()).toEqual({enabled:true,models:[modelParts.join('/')],methods:{[modelParts.join('/')]: 'prompt_cache_key'}});
+  expect(readAffinity()).toBeUndefined();
   await page.reload();await openModelSettings();
   await expect(contextLimit).toHaveValue('64000');
   await advanced.click();
@@ -173,7 +171,7 @@ async function exercise(page, platform, resize) {
     await expect.poll(()=>page.getByRole('dialog').evaluate(e=>e.scrollWidth-e.clientWidth)).toBeLessThanOrEqual(1);
   }
   await page.getByRole('dialog').getByRole('button',{name:'取消',exact:true}).click();
-  expect(readAffinity().enabled).toBe(true);
+  expect(readAffinity()).toBeUndefined();
   // Save and reload between toggles, just as a user pausing a custom route would.
   const saveAndReopen = async () => {
     await page.getByRole('dialog').getByRole('button', {name:'保存',exact:true}).click();
@@ -185,6 +183,12 @@ async function exercise(page, platform, resize) {
   await page.reload();
   await openModelSettings();
   await advanced.click();
+  await affinity.click();
+  await saveAndReopen();
+  await expect(affinity).not.toBeChecked();
+  expect(readAffinity()).toEqual({enabled:true,defaultMethod:'prompt_cache_key',disabledModels:[modelParts.join('/')]});
+  await affinity.click();
+  await expect(method).toHaveValue('prompt_cache_key');
   await method.selectOption('header');
   const headerName = page.getByLabel('请求头名称（此供应商共用）', {exact:true});
   await headerName.fill('X-Session-Route');

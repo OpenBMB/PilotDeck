@@ -56,20 +56,33 @@ describe("ProviderCard custom model add", () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
   };
 
-  it('saves affinity only for the chosen model and preserves inherited limits and connection metadata', async () => {
-    const provider = { protocol: 'openai' as const, url: 'https://example.test/v1', apiKey: 'key',
+  it.each(['openai', 'openai-responses'] as const)('defaults %s to native affinity and persists only explicit opt-outs', async protocol => {
+    const provider = { protocol, url: 'https://example.test/v1', apiKey: 'key',
       models: { 'vendor/one': {connectionTest:{status:'passed'}}, two: null } };
-    const onSave = vi.fn(async () => ({ok:true}));
-    render(<ProviderCard providerId="proxy" provider={provider} onSave={onSave} onRemove={vi.fn()} />);
+    const onSave = vi.fn(async (_id: string, _next: V2Provider) => ({ ok: true }));
+    const view = render(<ProviderCard providerId="proxy" provider={provider} onSave={onSave} onRemove={vi.fn()} />);
     fireEvent.click(openAffinity('vendor/one'));
     fireEvent.click(screen.getByRole('button', { name: 'confirmDialog.cancel' }));
     expect(onSave).not.toHaveBeenCalled();
     const toggle = openAffinity('vendor/one');
-    expect(toggle.getAttribute('aria-checked')).toBe('false');
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByDisplayValue('pilotDeckConfig.panels.models.modelSettings.affinityPromptKey')).toBeTruthy();
     fireEvent.click(toggle);
     await saveModal();
-    expect(onSave).toHaveBeenCalledWith('proxy', { ...provider, cacheAffinity:{enabled:true, models:['vendor/one'], methods:{'vendor/one':'prompt_cache_key'}} });
-    expect(openAffinity('two').getAttribute('aria-checked')).toBe('false');
+    expect(onSave).toHaveBeenCalledWith('proxy', { ...provider, cacheAffinity: {
+      enabled: true, defaultMethod: 'prompt_cache_key', disabledModels: ['vendor/one'],
+    } });
+    expect(openAffinity('two').getAttribute('aria-checked')).toBe('true');
+    view.unmount();
+    const saved = { ...onSave.mock.calls[0][1], models: { ...provider.models, future: {} } };
+    render(<ProviderCard providerId="proxy" provider={saved} onSave={onSave} onRemove={vi.fn()} />);
+    expect(openAffinity('future').getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'confirmDialog.cancel' }));
+    const reopen = openAffinity('vendor/one');
+    expect(reopen.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(reopen);
+    await saveModal();
+    expect(onSave.mock.calls[1][1].cacheAffinity).toEqual({ enabled: true, defaultMethod: 'prompt_cache_key' });
   });
 
   it('keeps an existing header route until explicitly opting one model into the native key', async () => {
@@ -138,6 +151,20 @@ describe("ProviderCard custom model add", () => {
     await waitFor(() => expect(onSave).toHaveBeenCalledWith('proxy', {
       ...provider, protocol, cacheAffinity: protocol === 'anthropic'
         ? { enabled: true, header: 'X-Route', models: ['two'] } : cacheAffinity,
+    }));
+  });
+
+  it('retains only explicitly active headers when leaving native defaults for Anthropic', async () => {
+    const cacheAffinity: Affinity = { enabled: true, defaultMethod: 'prompt_cache_key',
+      disabledModels: ['one'], methods: { one: 'header', two: 'header' } };
+    const provider = { protocol: 'openai' as const, url: 'https://example.test/v1', apiKey: 'key',
+      models: { one: {}, two: {}, three: {} }, cacheAffinity };
+    const onSave = vi.fn(async () => ({ ok: true }));
+    render(<ProviderCard providerId="proxy" initialEditing provider={provider} onSave={onSave} onRemove={vi.fn()} />);
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'anthropic' } });
+    fireEvent.click(screen.getByRole('button', { name: 'actions.saveChanges' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith('proxy', {
+      ...provider, protocol: 'anthropic', cacheAffinity: { enabled: true, models: ['two'] },
     }));
   });
 
@@ -481,7 +508,7 @@ describe("ProviderCard connection badge", () => {
     fireEvent.click(button);
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(onSave).toHaveBeenCalledWith(mode === 'renamed' ? 'renamed-provider' : 'test-provider', expect.objectContaining({
-      cacheAffinity:{enabled:true,models:['one'],methods:{one:'prompt_cache_key'}},
+      cacheAffinity:{enabled:true,defaultMethod:'prompt_cache_key',disabledModels:['one']},
       apiKey:'updated-key',models:expect.objectContaining({one:expect.objectContaining({capabilities:expect.objectContaining({maxContextTokens:180000})}),two:provider.models.two}),
     }));
     expect(mocks.authenticatedFetch.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);

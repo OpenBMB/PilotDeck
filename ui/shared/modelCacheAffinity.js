@@ -7,6 +7,7 @@
  */
 export function modelAffinityEnabled(config, modelId) {
   return config?.enabled === true
+    && !config.disabledModels?.includes(modelId)
     && (config.models === undefined || (Array.isArray(config.models) && config.models.includes(modelId)));
 }
 
@@ -43,23 +44,28 @@ function withSelectedModels(config, models) {
  */
 export function setModelAffinity(config, providerModels, modelId, enabled, method = 'header', header) {
   const active = modelAffinityEnabled(config, modelId);
-  if (!enabled) {
-    if (!config || !active) return config;
-    // A saved opt-out must remember even an implicit legacy header. Otherwise
-    // reopening the switch would apply the new-model default for this protocol.
-    const models = (config.models ?? providerModels).filter(id => id !== modelId);
-    const methods = { ...config.methods, [modelId]: config.methods?.[modelId] ?? 'header' };
-    return withSelectedModels({ ...config, methods }, models);
-  }
   const next = { ...config, enabled: true };
-  if (!active) next.models = [...(config?.enabled ? config.models ?? [] : []), modelId];
-  const methods = { ...config?.methods };
-  if (method === 'header') {
-    delete methods[modelId];
-    if (header) next.header = header;
-  } else {
-    methods[modelId] = method;
+  if (config?.enabled && config.defaultMethod && !config.models) {
+    // A single opt-out must not disable models added later.
+    const disabled = (config.disabledModels ?? []).filter(id => id !== modelId);
+    if (!enabled) disabled.push(modelId);
+    if (disabled.length) next.disabledModels = disabled;
+    else delete next.disabledModels;
+    if (!enabled) return next;
+  } else if (!enabled) {
+    if (!config || !active) return config;
+    // Remember even an implicit header when narrowing a legacy provider.
+    const models = (config.models ?? providerModels).filter(id => id !== modelId);
+    const methods = { ...config.methods, [modelId]: config.methods?.[modelId] ?? config.defaultMethod ?? 'header' };
+    return withSelectedModels({ ...config, methods }, models);
+  } else if (!active) {
+    delete next.disabledModels;
+    next.models = [...(config?.enabled ? config.models ?? [] : []), modelId];
   }
+  const methods = { ...config?.methods };
+  if (method === (next.defaultMethod ?? 'header')) delete methods[modelId];
+  else methods[modelId] = method;
+  if (method === 'header' && header) next.header = header;
   return withMethods(next, methods);
 }
 
@@ -73,6 +79,10 @@ export function forgetModelAffinity(config, modelId) {
   const methods = { ...config.methods };
   delete methods[modelId];
   const next = withMethods(config, methods);
+  if (config.disabledModels?.includes(modelId)) {
+    next.disabledModels = config.disabledModels.filter(id => id !== modelId);
+    if (!next.disabledModels.length) delete next.disabledModels;
+  }
   if (!config.models?.includes(modelId)) return next;
   return withSelectedModels(next, config.models.filter(id => id !== modelId));
 }
@@ -85,6 +95,12 @@ export function forgetModelAffinity(config, modelId) {
  * @returns {Affinity}
  */
 export function affinityForProtocol(config, models, allowed) {
+  if (config.defaultMethod && !allowed.includes(config.defaultMethod)) {
+    // Only explicitly selected, active headers survive a move away from OpenAI.
+    const headers = models.filter(id => allowed.includes('header') && modelAffinityEnabled(config, id)
+      && config.methods?.[id] === 'header');
+    return withSelectedModels({ enabled: true, ...(config.header && { header: config.header }) }, headers);
+  }
   if (!allowed.length) return withMethods({ ...config, enabled: false }, {});
   let next = config;
   for (const [id, method] of Object.entries(config.methods ?? {})) {
