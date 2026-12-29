@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import verifier from './verify-python-runtime.cjs';
 import { createHash } from 'node:crypto';
-import { pythonPin, selectPythonTarget, verifyPythonArchive, pythonBuildIdentity, fetchPythonArchive, withPythonPreparation } from './prepare-python.mjs';
+import { pythonPin, selectPythonTarget, pythonWheelTarget, verifyPythonArchive, pythonBuildIdentity, fetchPythonArchive, withPythonPreparation } from './prepare-python.mjs';
 
 test('all supported native targets have fixed archives and hash-pinned Python 3.12 wheels', () => {
   assert.match(pythonPin.pythonVersion, /^3\.12\.\d+$/);
@@ -22,6 +22,25 @@ test('all supported native targets have fixed archives and hash-pinned Python 3.
     assert.notEqual(pythonBuildIdentity(target, lock), pythonBuildIdentity(target, lock + '\n'));
   }
   assert.throws(() => selectPythonTarget('win32', 'ia32'), /Unsupported/);
+});
+
+test('wheel selection targets the deployment baseline while retaining the pinned native CPU', () => {
+  for (const [arch, cpu] of [['x64', 'x86_64'], ['arm64', 'aarch64']]) {
+    assert.deepEqual(pythonWheelTarget(selectPythonTarget('linux', arch)), { platform: `${cpu}-manylinux_2_31` });
+    assert.deepEqual(pythonWheelTarget(selectPythonTarget('darwin', arch)), {
+      platform: `${cpu}-apple-darwin`, macosDeploymentTarget: '13.0',
+    });
+    assert.deepEqual(pythonWheelTarget(selectPythonTarget('win32', arch)), { platform: `${cpu}-pc-windows-msvc` });
+  }
+});
+
+test('changing the wheel baseline invalidates a staged Python runtime even with the same lock', () => {
+  const linux = selectPythonTarget('linux', 'x64');
+  const mac = selectPythonTarget('darwin', 'arm64');
+  assert.notEqual(pythonBuildIdentity(linux, 'lock'), pythonBuildIdentity(linux, 'lock', { platform: 'x86_64-manylinux_2_34' }));
+  assert.notEqual(pythonBuildIdentity(mac, 'lock'), pythonBuildIdentity(mac, 'lock', {
+    ...pythonWheelTarget(mac), macosDeploymentTarget: '14.0',
+  }));
 });
 
 test('Windows verification rejects missing or incorrect app-local VC++ libraries before running Python', t => {
