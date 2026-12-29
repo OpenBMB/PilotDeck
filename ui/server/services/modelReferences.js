@@ -277,8 +277,10 @@ export function rewriteModelReferences(config, { providerRenames = new Map(), mo
     const affinity = config?.model?.providers?.[target.providerId]?.cacheAffinity;
     const oldId = parseModelRef(source)?.modelId;
     if (!oldId || !affinity || oldId === target.modelId) continue;
-    if (affinity.models?.includes(oldId)) {
-      affinity.models = [...new Set(affinity.models.map(id => id === oldId ? target.modelId : id))];
+    for (const field of ['models', 'disabledModels']) {
+      if (affinity[field]?.includes(oldId)) {
+        affinity[field] = [...new Set(affinity[field].map(id => id === oldId ? target.modelId : id))];
+      }
     }
     if (affinity.methods && Object.hasOwn(affinity.methods, oldId)) {
       const { [oldId]: method, ...others } = affinity.methods;

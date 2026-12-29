@@ -8,11 +8,23 @@ export type CacheAffinityConfig = {
   enabled: boolean;
   header?: string;
   models?: string[];
-  /** Overrides by final model ID. Missing entries keep the original header behavior. */
+  /** Explicit configurations without a default method retain legacy header routing. */
+  defaultMethod?: "prompt_cache_key";
+  disabledModels?: string[];
+  /** Method overrides by model ID. */
   methods?: Record<string, CacheAffinityMethod>;
 };
 
-// The first entry is the UI recommendation for a new opt-in, never a migration.
+function hasHeader(headers: Record<string, string>, name: string): boolean {
+  return Object.keys(headers).some(key => key.toLowerCase() === name.toLowerCase());
+}
+
+/** A static routing header already supplies the provider's affinity key. */
+export function defaultCacheAffinity(protocol: string, headers: Record<string, string> = {}): CacheAffinityConfig | undefined {
+  if ((protocol === "openai" || protocol === "openai-responses") && !hasHeader(headers, defaultAffinityHeader)) {
+    return { enabled: true, defaultMethod: "prompt_cache_key" };
+  }
+}
 export function affinityMethodsForProtocol(protocol: string): readonly CacheAffinityMethod[] {
   switch (protocol) {
     case "openai":
@@ -47,15 +59,28 @@ export function parseCacheAffinity(
   const invalid = (reason: string) => new ModelConfigError("invalid_config_value",
     `Provider ${provider} cacheAffinity ${reason}.`, { providerId: provider });
   if (!isRecord(raw) || typeof raw.enabled !== "boolean") throw invalid("requires a boolean enabled");
-  if (Object.keys(raw).some(key => !["enabled", "models", "header", "methods"].includes(key))) throw invalid("has an unknown option");
+  if (Object.keys(raw).some(key => !["enabled", "models", "header", "methods", "defaultMethod", "disabledModels"].includes(key))) throw invalid("has an unknown option");
   const header = raw.header === undefined ? defaultAffinityHeader : raw.header;
   if (typeof header !== "string" || !routingHeader(header))
     throw invalid("requires a routing header name");
-  if (raw.models !== undefined && (!Array.isArray(raw.models) || raw.models.length === 0
-    || raw.models.some(model => typeof model !== "string" || !model.trim() || model.trim() !== model))) {
-    throw invalid("models must be a non-empty list of model IDs");
-  }
   const allowed = affinityMethodsForProtocol(protocol);
+  if (raw.defaultMethod !== undefined && (raw.defaultMethod !== "prompt_cache_key" || !allowed.includes(raw.defaultMethod))) {
+    throw invalid(`unsupported default method for ${protocol}`);
+  }
+  if (raw.disabledModels !== undefined && (!raw.defaultMethod || raw.models !== undefined)) {
+    throw invalid("disabledModels requires a native default without a models list");
+  }
+  const modelList = (field: string) => {
+    const ids = raw[field];
+    if (ids === undefined) return;
+    if (!Array.isArray(ids) || !ids.length
+      || ids.some(model => typeof model !== "string" || !model.trim() || model.trim() !== model)) {
+      throw invalid(`${field} must be a non-empty list of model IDs`);
+    }
+    return ids;
+  };
+  const models = modelList("models");
+  const disabledModels = modelList("disabledModels");
   if (raw.methods !== undefined) {
     if (!isRecord(raw.methods)) throw invalid("methods must map model IDs to affinity methods");
     for (const [model, method] of Object.entries(raw.methods)) {
@@ -63,24 +88,30 @@ export function parseCacheAffinity(
         throw invalid(`methods requires a valid model ID and a supported method for ${protocol}`);
     }
   }
-  if (!raw.enabled) return;
+  if (!raw.enabled) return { enabled: false };
   if (!allowed.length) throw invalid(`does not support ${protocol}`);
-  if (Object.keys(headers).some(name => name.toLowerCase() === header.toLowerCase())) {
+  if (hasHeader(headers, header)) {
     throw invalid("header conflicts with a configured provider header");
   }
-  return { enabled: true, header, models: raw.models, methods: raw.methods as CacheAffinityConfig["methods"] };
+  return { enabled: true, header, models, defaultMethod: raw.defaultMethod,
+    disabledModels, methods: raw.methods as CacheAffinityConfig["methods"] };
 }
 
 type AffinityPatch = { header?: [string, string]; body?: Record<string, unknown> };
 
 /** Resolve once against the final wire model, including any provider body overrides. */
 export async function resolveCacheAffinity(
-  provider: ProviderConfig, body: Record<string, unknown>, context?: CacheAffinityContext,
+  provider: ProviderConfig, body: Record<string, unknown>, context?: CacheAffinityContext, selectedModel?: string,
 ): Promise<AffinityPatch | undefined> {
-  const config = provider.cacheAffinity;
+  const config = provider.cacheAffinity ?? defaultCacheAffinity(provider.protocol, provider.headers);
   const model = body.model;
-  if (!context || !config?.enabled || typeof model !== "string" || (config.models && !config.models.includes(model))) return;
-  const method = config.methods && Object.hasOwn(config.methods, model) ? config.methods[model] : "header";
+  if (!context || !config?.enabled || typeof model !== "string") return;
+  if ((config.models && !config.models.includes(model)) || config.disabledModels?.includes(model)) return;
+  // The UI saves native default exceptions under the selected ID, before extraBody can rename it.
+  const alias = config.defaultMethod && !config.models && selectedModel !== model ? selectedModel : undefined;
+  if (alias && config.disabledModels?.includes(alias)) return;
+  const methodFor = (id?: string) => id && config.methods && Object.hasOwn(config.methods, id) ? config.methods[id] : undefined;
+  const method = methodFor(model) ?? methodFor(alias) ?? config.defaultMethod ?? "header";
   if (!affinityMethodsForProtocol(provider.protocol).includes(method)) return;
   const header = (config.header ?? defaultAffinityHeader).toLowerCase();
   // Preserve caller-owned identity and cache fields, including explicit provider overrides.
@@ -88,8 +119,7 @@ export async function resolveCacheAffinity(
   const metadata = isRecord(body.metadata) ? body.metadata : undefined;
   if (method === "metadata.user_id" && body.metadata !== undefined
     && (!metadata || metadata.user_id !== undefined)) return;
-  if (method === "header" && (!routingHeader(header)
-    || Object.keys(provider.headers).some(name => name.toLowerCase() === header))) return;
+  if (method === "header" && (!routingHeader(header) || hasHeader(provider.headers, header))) return;
 
   const url = new URL(provider.url);
   url.hash = "";
