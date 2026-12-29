@@ -50,7 +50,8 @@ export function inspectApp(root, paths = nativeCandidates(root), run = runTool) 
       const arm64 = types.some(line => line.startsWith(path)
         && /^\s*(?::.*Mach-O.*\barm64\b|\(for architecture arm64\):.*Mach-O)/.test(line.slice(path.length)));
       if (!arm64) continue;
-      const commands = run('/usr/bin/otool', ['-arch', 'arm64', '-l', path]);
+      // Without -m, otool reads Helper (GPU) as an archive and member name.
+      const commands = run('/usr/bin/otool', ['-arch', 'arm64', '-m', '-l', path]);
       try { versions.set(relative(root, path), minimumVersion(commands)); }
       catch (error) { throw new Error(path + ': ' + error.message); }
     }
