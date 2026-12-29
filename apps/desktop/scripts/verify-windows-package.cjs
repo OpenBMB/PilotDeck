@@ -10,6 +10,7 @@ const { executableArchitecture } = require('./windows-architecture.cjs');
 
 const appRoot = path.resolve(process.argv[2]);
 const expectedArch = process.argv[3];
+assert.equal(expectedArch, 'x64', 'Windows desktop releases target x64');
 const resources = path.join(appRoot, 'resources');
 require('./verify-cua-driver.cjs').verifyCuaDriver(resources, expectedArch);
 assert.equal(process.platform, 'win32');
@@ -22,11 +23,17 @@ const icon = fs.readFileSync(path.join(resources, 'icons/icon.png'));
 assert.ok(icon.length > 0);
 const iconHash = createHash('sha256').update(icon).digest('hex').slice(0, 16);
 assert.deepEqual(fs.readFileSync(path.join(resources, 'icons', `notification-${iconHash}.png`)), icon);
-for (const file of ['PilotDeck.exe', 'resources/node/node.exe', 'resources/git/cmd/git.exe', 'resources/runtime/resources/cua-driver/cua-driver.exe']) {
+// A successful launch on a hosted runner can hide emulation or an implicit
+// system runtime dependency. Check the binaries bundled in the installer.
+for (const file of [
+  'PilotDeck.exe', 'resources/node/node.exe', 'resources/git/cmd/git.exe',
+  'resources/runtime/resources/cua-driver/cua-driver.exe',
+  'resources/python-runtime/python/python.exe', 'resources/python-runtime/python/msvcp140.dll',
+  'resources/python-runtime/uv/uv.exe', 'resources/python-runtime/uv/uvx.exe',
+]) {
   assert.equal(executableArchitecture(path.join(appRoot, file)), expectedArch, file);
 }
 assert.match(execFileSync(path.join(resources, 'git/cmd/git.exe'), ['--version'], { encoding: 'utf8', timeout: 30_000 }), /git version/);
-// Portable Git's MSYS Bash may run through Windows x64 emulation on ARM64.
 assert.match(execFileSync(path.join(resources, 'git/bin/bash.exe'), ['--noprofile', '--norc', '-c', 'printf pilotdeck-bash-ok'], { encoding: 'utf8', timeout: 30_000 }), /pilotdeck-bash-ok/);
 
 const runtimeRequire = createRequire(path.join(resources, 'runtime/package.json'));

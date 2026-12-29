@@ -103,7 +103,7 @@ test('native packaging follows the union of affected platforms and retains share
     return selected;
   };
   const windows = 'apps/desktop/resources/installer/InstallPayload.cs';
-  const linux = 'apps/desktop/resources/rpm-posttrans.sh';
+  const linux = 'apps/desktop/scripts/verify-linux-abi.mjs';
   const mac = 'apps/desktop/scripts/macos-signing/codesign';
   assert.deepEqual(targets([windows]), ['windows']);
   assert.deepEqual(targets([linux]), ['linux']);
