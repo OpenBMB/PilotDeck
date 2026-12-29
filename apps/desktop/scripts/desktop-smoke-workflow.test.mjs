@@ -76,30 +76,16 @@ test('only the Windows Web suite is split, with all native gates once per OS', (
   }
 });
 
-test('only the full Ubuntu backend can replace compiled checkpoint suites on a PR', () => {
-  const { scripts } = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url)));
-  const patterns = [...scripts['test:backend'].matchAll(/"(dist\/tests\/[^"]+)"/g)].map(match => match[1]);
-  const compiled = runsFor('ubuntu-latest', 1).filter(run =>
-    ['pnpm run test:mcp', 'pnpm run test:checkpoints', 'pnpm run test:terminal'].includes(run) ||
-    run.includes('temp-path-diagnostic.spec.js'));
-  assert.equal(compiled.length, 4);
-  for (const command of compiled) {
-    const args = scripts[command.split(' ')[2]] ?? command;
-    const files = args.replaceAll('"', '').split(/\s+/).filter(arg => arg.startsWith('dist/tests/'));
-    assert.ok(files.length);
-    for (const file of files) assert.ok(patterns.some(pattern => matchesGlob(file, pattern)), file);
+test('Web backend coverage on Ubuntu 24.04 keeps native suites on ubuntu-latest', () => {
+  const values = context(['src/session/store.ts']);
+  assert.ok(enabled(web.if, values) && enabled(regression.if, values));
+  assert.ok(os.includes('ubuntu-latest'));
+  const commands = runsFor('ubuntu-latest', 1, values);
+  for (const suite of ['mcp', 'checkpoints', 'terminal']) {
+    assert.ok(commands.includes('pnpm run test:' + suite), suite);
   }
-  const backend = web.steps.find(s => s.run === 'pnpm run test:backend');
-  assert.ok(backend && !backend.if);
-  for (const files of [null, ['apps/desktop/scripts/computer-use.test.mjs'], ['src/session/store.ts'], ['package.json']]) {
-    const values = context(files);
-    assert.ok(enabled(regression.if, values));
-    for (const platform of os) {
-      const commands = runsFor(platform, 1, values);
-      const delegated = platform === 'ubuntu-latest' && !!files && enabled(web.if, values);
-      for (const command of compiled) assert.equal(commands.includes(command), !delegated, command);
-      assert.ok(commands.includes('pnpm run test:remote'));
-    }
+  for (const name of ['temp-path-diagnostic', 'turn-environment', 'workspace-command-environment']) {
+    assert.ok(commands.some(run => run.includes('/' + name + '.spec.js')), name);
   }
 });
 

@@ -63,9 +63,10 @@ boundary. Run `node --test apps/desktop/scripts/{classify-ci-changes,desktop-smo
 to verify selection and workflow dependencies.
 
 When Web Regression runs, its full Ubuntu Vitest suite covers the focused
-checkpoint files. Its compiled backend suite also covers MCP, checkpoints,
-workspace paths and terminal tests on Ubuntu. Desktop runs those suites on
-Linux when Web is absent and keeps the source-based SSH tests on every host.
+checkpoint files. Desktop runs those files on Ubuntu for standalone checks.
+Desktop keeps the compiled MCP, checkpoint, workspace path and terminal
+suites on `ubuntu-latest` even when Web Regression runs on Ubuntu 24.04.
+These suites exercise native processes and filesystems on both images.
 The macOS checkpoint job leaves overlapping Computer Use service tests to
 macOS packaging when selected. Windows retains the two full Vitest shards.
 Native Computer Use lifecycle tests run in Desktop Checks on Ubuntu and
