@@ -204,6 +204,21 @@ test('only the final release job can publish after all platform checks succeed',
   assert.ok(verification >= 0 && publication > verification);
 });
 
+test('both Windows installers wait for the unsigned isolated NSIS fixture', () => {
+  const build = workflow('desktop-package-windows').jobs.build;
+  const index = build.steps.findIndex(step => step.run?.includes('verify-installer-e2e.cjs'));
+  assert.ok(index >= 0);
+  const fixture = build.steps[index];
+  assert.equal(fixture.if, undefined);
+  assert.equal(fixture['continue-on-error'], undefined);
+  assert.equal(build.env.PILOTDECK_WINDOWS_SIGNING, 'off');
+  assert.match(fixture.run, /Process\]::Start[\s\S]+run build:runtime[\s\S]+finally [\s\S]+WaitForExit\(\)/);
+  assert.match(fixture.run, /if \(\$fixture.ExitCode -ne 0\) \{ throw/);
+  for (const prefix of ['Build signed Windows', 'Build Windows ${{ matrix.arch }}']) {
+    assert.ok(build.steps.findIndex(step => step.name?.startsWith(prefix)) > index);
+  }
+});
+
 test('Windows release signing failures block artifact upload and publication', () => {
   const windows = workflow('desktop-package-windows').jobs.build;
   const evaluate = (expression, required) => runInNewContext(expression.slice(3, -2), { inputs: { require_windows_signing: required } });

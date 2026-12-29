@@ -670,6 +670,11 @@ Repository administrator setup:
    workflow's unsigned default. Manual Desktop Build exposes
    `require_windows_signing` and only uploads build artifacts, never a Release.
 
+On each Windows host the unsigned NSIS install, upgrade and uninstall fixture
+runs in its own temporary project alongside runtime compilation. Both checks
+must pass before installer packaging. Signed architecture jobs stay serialized
+because the same Certum one-time password cannot be used twice.
+
 The independent published-signature audit remains a second check after release;
 it is not a substitute for the build-time signing and verification gate. Sign
 the final installer before generating its blockmap and updater checksums; do not
