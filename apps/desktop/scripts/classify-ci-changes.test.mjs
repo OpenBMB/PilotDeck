@@ -107,6 +107,7 @@ test('native packaging follows the union of affected platforms and retains share
   const mac = 'apps/desktop/scripts/macos-signing/codesign';
   assert.deepEqual(targets([windows]), ['windows']);
   assert.deepEqual(targets([linux]), ['linux']);
+  assert.deepEqual(targets(['apps/desktop/scripts/build-linux-deb.sh']), ['linux']);
   assert.deepEqual(targets([mac]), ['macos']);
   assert.deepEqual(targets([windows, linux]), ['linux', 'windows']);
   assert.deepEqual(targets([mac, 'apps/desktop/scripts/verify-differential-update.cjs']), ['macos', 'windows']);

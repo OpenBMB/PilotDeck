@@ -147,6 +147,7 @@
     },
     "deb": {
       "depends": [
+        "libc6 (>= 2.31)",
         "git",
         "procps",
         "hicolor-icon-theme",

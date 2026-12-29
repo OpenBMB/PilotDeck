@@ -101,11 +101,18 @@ test('Linux manual acceptance selects native ARM64 while shared builds default t
   assert.ok(job.steps.some(step => step.run?.includes('run-linux-display-smoke.sh wayland')));
   assert.ok(job.steps.some(step => step.run?.includes('run-linux-chrome-smoke.sh x11')));
   assert.ok(job.steps.some(step => step.run?.includes('run-linux-chrome-smoke.sh wayland')));
+  const build = job.steps.find(step => step.run?.includes('build-linux-deb.sh'));
+  assert.match(build.run, /debian:bullseye-slim/);
+  const script = readFileSync(new URL('./build-linux-deb.sh', import.meta.url), 'utf8');
+  for (const check of ['verify-linux-abi.mjs', 'verify-linux-package.cjs', 'verify-python-runtime.cjs', 'run-linux-display-smoke.sh x11']) {
+    assert.ok(script.includes(check), check);
+  }
 });
 
 test('desktop packaging commands match the supported installer targets', () => {
   const { scripts, build } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
   assert.deepEqual(build.linux.target, ['deb']);
+  assert.ok(build.deb.depends.includes('libc6 (>= 2.31)'));
   assert.equal(build.rpm, undefined);
   assert.deepEqual(Object.keys(scripts).filter(key => key.startsWith('dist:linux:')).sort(), ['dist:linux:arm64', 'dist:linux:x64']);
   assert.equal(scripts['dist:mac:x64'], undefined);
