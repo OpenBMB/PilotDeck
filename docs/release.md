@@ -132,8 +132,11 @@ If the first Daily Release attempt fails only during builds,
 `.github/workflows/release-retry.yml` requests one automatic retry of the failed
 jobs on fresh runners. Successful platform builds and the original source SHA,
 release date, and revision are retained. Publishing proceeds after the retried
-builds succeed. Detection failures, publication failures, cancelled jobs, and
-second or later attempts are not automatically retried. The retry decision is
+builds succeed. If a failed run has a single cancelled build with no runner
+and no steps, the workflow checks GitHub's annotations. A confirmed hosted
+runner allocation failure alone triggers a retry of that job and its dependents.
+Manual cancellations, mixed failures involving cancellations, detection and
+publication failures, and second or later attempts do not qualify. The retry decision is
 recorded in the separate **Retry Release Build** workflow summary; both build
 attempts remain visible in the original run. This applies to scheduled and
 manually started Daily Release runs once the retry workflow is on `main`.
