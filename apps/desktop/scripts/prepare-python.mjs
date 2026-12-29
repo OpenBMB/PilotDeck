@@ -16,8 +16,27 @@ export function selectPythonTarget(platform, arch) {
   if (!target) throw new Error(`Unsupported Python target: ${platform}/${arch}`);
   return target;
 }
+const matchesPin = (bytes, asset) => createHash('sha256').update(bytes).digest('hex') === asset.sha256;
 export function verifyPythonArchive(bytes, asset) {
-  if (createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw new Error(`Python runtime checksum mismatch: ${asset.name}`);
+  if (!matchesPin(bytes, asset)) throw new Error(`Python runtime checksum mismatch: ${asset.name}`);
+}
+// Cache only pinned release archives. Never restore an extracted interpreter
+// or a site-packages tree into a signed build.
+export async function fetchPythonArchive(asset, url, archive, cache, download = downloadArchive) {
+  const cached = cache && join(cache, asset.name);
+  if (cached && existsSync(cached)) {
+    const bytes = readFileSync(cached);
+    if (matchesPin(bytes, asset)) {
+      writeFileSync(archive, bytes);
+      return;
+    }
+  }
+  await download(url, archive);
+  verifyPythonArchive(readFileSync(archive), asset);
+  if (cached) {
+    mkdirSync(cache, { recursive: true });
+    copyFileSync(archive, cached);
+  }
 }
 function run(command, args, env, capture = false) {
   const result = spawnSync(command, args, { env, windowsHide: true, encoding: 'utf8', stdio: capture ? 'pipe' : 'inherit', timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
@@ -73,13 +92,15 @@ export async function preparePython({ platform = process.platform, arch = proces
       const asset = target[kind];
       const local = env[`PILOTDECK_${kind.toUpperCase()}_ARCHIVE`];
       const archive = local ? resolve(local) : join(temp, asset.name);
-      if (!local) {
+      if (local) {
+        verifyPythonArchive(readFileSync(archive), asset);
+      } else {
         const base = env[`PILOTDECK_${kind.toUpperCase()}_BASE_URL`] || (kind === 'python'
           ? `https://github.com/astral-sh/python-build-standalone/releases/download/${pythonPin.pythonRelease}`
           : `https://github.com/astral-sh/uv/releases/download/${pythonPin.uvVersion}`);
-        await downloadArchive(`${base.replace(/\/$/, '')}/${encodeURIComponent(asset.name)}`, archive);
+        await fetchPythonArchive(asset, `${base.replace(/\/$/, '')}/${encodeURIComponent(asset.name)}`,
+          archive, env.PILOTDECK_PYTHON_ARCHIVE_CACHE);
       }
-      verifyPythonArchive(readFileSync(archive), asset);
       const extracted = kind === 'python' ? stage : join(temp, 'uv-extracted');
       mkdirSync(extracted, { recursive: true });
       run(platform === 'win32' ? join(env.SystemRoot || env.SYSTEMROOT, 'System32/tar.exe') : 'tar', ['-xf', archive, '-C', extracted], env);

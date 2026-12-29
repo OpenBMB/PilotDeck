@@ -29,7 +29,9 @@ and pending-run migration behavior.
 payload on matching Windows, macOS and Linux x64/ARM64 hosts. Python setup
 runs alongside the desktop source build in an independent staging directory.
 Both must finish successfully before runtime assembly. `scripts/python/runtime.json`
-pins CPython 3.12 and uv release archives by SHA-256. Per-target `requirements-*.txt`
+pins CPython 3.12 and uv release archives by SHA-256. Windows and macOS CI
+cache only these two downloads per OS, architecture and pin file. A mismatched
+archive is downloaded again and verified before use. Per-target `requirements-*.txt`
 lock wheel versions and hashes; source builds and runtime downloads are not used.
 `requirements.in` defines the curated direct dependencies; `packages.json` defines the
 imports and package versions validated before packaging. Keep CPython, uv and wheel

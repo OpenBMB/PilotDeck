@@ -150,8 +150,16 @@ jobs:
         shell: pwsh
         run: ./apps/desktop/scripts/setup-cloud-signing.ps1
 
+      - name: Cache pinned CPython and uv archives
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.temp }}/python-archives
+          key: python-archives-v1-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('scripts/python/runtime.json') }}
+
       - name: Build Windows runtime and desktop sources
         shell: pwsh
+        env:
+          PILOTDECK_PYTHON_ARCHIVE_CACHE: ${{ runner.temp }}/python-archives
         run: |
           pnpm --filter pilotdeck-desktop run build:runtime
           if ($LASTEXITCODE -ne 0) { throw 'Runtime build failed.' }

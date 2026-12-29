@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import verifier from './verify-python-runtime.cjs';
 import { createHash } from 'node:crypto';
-import { pythonPin, selectPythonTarget, verifyPythonArchive, pythonBuildIdentity, withPythonPreparation } from './prepare-python.mjs';
+import { pythonPin, selectPythonTarget, verifyPythonArchive, pythonBuildIdentity, fetchPythonArchive, withPythonPreparation } from './prepare-python.mjs';
 
 test('all supported native targets have fixed archives and hash-pinned Python 3.12 wheels', () => {
   assert.match(pythonPin.pythonVersion, /^3\.12\.\d+$/);
@@ -69,4 +69,31 @@ test('runtime inputs overlap and both must finish successfully before staging', 
   assert.ok(existsSync(join(root, 'prepared')), 'Failed builds still wait for Python');
   writeFileSync(script, 'process.exit(7)');
   await assert.rejects(withPythonPreparation(root, () => {}), /Python preparation failed \(7\)/);
+});
+
+test('Python archive cache reuses only verified downloads and repairs bad entries', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'pilotdeck-python-cache-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cache = join(root, 'cache');
+  const asset = { name: 'uv.zip', sha256: createHash('sha256').update('valid').digest('hex') };
+  const cached = join(cache, asset.name);
+  const archive = join(root, asset.name);
+  let downloads = 0;
+  const fetch = () => fetchPythonArchive(asset, 'unused', archive, cache, (_, path) => {
+    downloads++;
+    writeFileSync(path, 'valid');
+  });
+  await fetch();
+  rmSync(archive);
+  await fetch();
+  assert.equal(downloads, 1);
+  assert.equal(readFileSync(archive, 'utf8'), 'valid');
+  writeFileSync(cached, 'bad');
+  await fetch();
+  assert.equal(downloads, 2);
+  assert.equal(readFileSync(cached, 'utf8'), 'valid');
+  rmSync(cached);
+  await assert.rejects(fetchPythonArchive(asset, 'unused', archive, cache,
+    (_, path) => writeFileSync(path, 'bad')), /checksum mismatch/);
+  assert.ok(!existsSync(cached));
 });
