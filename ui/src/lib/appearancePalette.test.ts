@@ -24,7 +24,9 @@ for (const dark of [false, true]) {
     expect(contrast('#ffffff', c.accent)).toBeGreaterThanOrEqual(4.5);
     expect(contrast('#ffffff', c.accentHover)).toBeGreaterThanOrEqual(4.5);
     expect(new Set([c.soft, c.hover, c.selected]).size).toBe(3);
-    if (dark) expect(contrast('#000000', c.background)).toBeGreaterThan(1.25);
+    // The dark canvas is deliberately close to pure black; the corner glows,
+    // not the base fill, carry the separation from #000000.
+    if (dark) expect(contrast('#000000', c.background)).toBeGreaterThan(1.1);
   });
 }
 

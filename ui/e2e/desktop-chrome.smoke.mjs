@@ -239,8 +239,9 @@ try {
     await expect(caption.locator('button')).toHaveCount(3);
     await expect(caption.locator('button[data-menu]')).toHaveText(['Edit', 'Help']);
     await expect(caption.getByRole('button', { name: 'Show or hide sidebar', exact: true })).toBeVisible();
-    await expect(caption).toHaveCSS('background-color', 'rgb(43, 44, 46)');
-    await expect(page.locator('.project-sidebar')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    // The dark caption is transparent so the canvas corner glow shows through.
+    await expect(caption).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(page.locator('.project-sidebar')).toHaveCSS('background-color', 'rgb(14, 15, 20)');
     // Both platforms delegate popup rendering and keyboard navigation to Electron.
     const menuCycle = [['Edit', 'menu-edit'], ['Help', 'menu-help']];
     // Exercise repeated native teardown before reusing the same caption entries.
