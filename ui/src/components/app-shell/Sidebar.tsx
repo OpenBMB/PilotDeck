@@ -1102,8 +1102,8 @@ export default function Sidebar({
         <button
           className={cn('primary-action', isCompact && 'compact')}
           type="button"
-          aria-label={t('sidebar:quickActions.newConversation', { defaultValue: '新对话' }) as string}
-          title={t('sidebar:quickActions.newConversation', { defaultValue: '新对话' }) as string}
+          aria-label={t('sidebar:quickActions.newConversation', { defaultValue: 'New conversation' }) as string}
+          title={t('sidebar:quickActions.newConversation', { defaultValue: 'New conversation' }) as string}
           onClick={() => onStartHomeNewConversation?.()}
         >
           <span className="primary-action-icon">
@@ -1112,7 +1112,7 @@ export default function Sidebar({
             </svg>
           </span>
           <span className="truncate">
-            {t('sidebar:quickActions.newConversation', { defaultValue: '新对话' })}
+            {t('sidebar:quickActions.newConversation', { defaultValue: 'New conversation' })}
           </span>
         </button>
         <button

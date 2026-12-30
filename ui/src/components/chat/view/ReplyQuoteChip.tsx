@@ -86,7 +86,7 @@ export default function ReplyQuoteChip({
 
   const label = t('replyQuotes.chip', {
     count: quotes.length,
-    defaultValue: `${quotes.length}条标签`,
+    defaultValue: '{{count}} quotes',
   });
 
   return (
@@ -110,8 +110,8 @@ export default function ReplyQuoteChip({
           <button
             type="button"
             className={CHIP_REMOVE_CLASS}
-            aria-label={t('replyQuotes.removeAll', { defaultValue: '删除全部标签' })}
-            title={t('common.remove', { defaultValue: '删除' }) as string}
+            aria-label={t('replyQuotes.removeAll', { defaultValue: 'Remove all quotes' })}
+            title={t('common.remove', { defaultValue: 'Remove' }) as string}
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();
@@ -128,7 +128,7 @@ export default function ReplyQuoteChip({
             ref={panelRef}
             id={panelId}
             role="list"
-            aria-label={t('replyQuotes.panelLabel', { defaultValue: '已引用的回复内容' }) as string}
+            aria-label={t('replyQuotes.panelLabel', { defaultValue: 'Quoted assistant replies' }) as string}
             className={cn(
               'rounded-xl border border-neutral-200 bg-white p-1.5 shadow-lg',
               'dark:border-neutral-700 dark:bg-neutral-900',
@@ -157,8 +157,8 @@ export default function ReplyQuoteChip({
                     <button
                       type="button"
                       className="mt-0.5 grid h-[18px] w-[18px] shrink-0 place-items-center rounded text-[16px] leading-none text-neutral-400 transition-colors hover:bg-neutral-200 hover:text-neutral-800 dark:hover:bg-neutral-700 dark:hover:text-neutral-100"
-                      aria-label={t('replyQuotes.remove', { defaultValue: '删除这条标签' })}
-                      title={t('common.remove', { defaultValue: '删除' }) as string}
+                      aria-label={t('replyQuotes.remove', { defaultValue: 'Remove this quote' })}
+                      title={t('common.remove', { defaultValue: 'Remove' }) as string}
                       onClick={(event) => {
                         event.preventDefault();
                         event.stopPropagation();

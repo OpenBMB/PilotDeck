@@ -117,22 +117,22 @@ export default function CommandMenu({
     >
       <div className="flex shrink-0 items-center justify-between gap-3 px-2 pb-2 pt-1">
         <strong className="text-[13px] font-bold text-[#343640] dark:text-neutral-100">
-          {t('commandMenu.title', { defaultValue: '命令' })}
+          {t('commandMenu.title', { defaultValue: 'Commands' })}
         </strong>
         <span className="truncate text-[11px] text-[#777987] dark:text-neutral-400">
           {query
-            ? `${t('commandMenu.search', { defaultValue: '搜索' })} “${query}” · ${commands.length} 项`
-            : `${commands.length} 项`}
+            ? `${t('commandMenu.search', { defaultValue: 'Search' })} “${query}” · ${commands.length} items`
+            : `${commands.length} items`}
         </span>
       </div>
       <div
         role="listbox"
-        aria-label={t('commandMenu.ariaLabel', { defaultValue: '可用命令' }) as string}
+        aria-label={t('commandMenu.ariaLabel', { defaultValue: 'Available commands' }) as string}
         className="grid min-h-0 flex-1 gap-0.5 overflow-y-auto [scrollbar-color:#cbc9d5_transparent] [scrollbar-width:thin]"
       >
         {commands.length === 0 ? (
           <div className="px-4 py-6 text-center text-[12px] text-neutral-400">
-            {t('commandMenu.empty', { defaultValue: '没有匹配的命令' })}
+            {t('commandMenu.empty', { defaultValue: 'No commands available' })}
           </div>
         ) : commands.map((command, commandIndex) => {
           const isSelected = commandIndex === selectedIndex;
