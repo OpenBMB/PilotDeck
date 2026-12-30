@@ -539,6 +539,44 @@ router.get('/clone-progress', async (req, res) => {
 
     const absolutePath = validation.resolvedPath;
 
+    const trimmedUrl = typeof githubUrl === 'string' ? githubUrl.trim() : '';
+    const isScpLikeSsh = /^(?:[\w.-]+@)?[\w.-]+:[^\s]+$/.test(trimmedUrl);
+    if (!trimmedUrl || trimmedUrl.startsWith('-')) {
+      sendEvent('error', { message: 'Invalid Git repository URL' });
+      res.end();
+      return;
+    }
+    try {
+      const protocol = new URL(trimmedUrl).protocol;
+      if (!['http:', 'https:', 'ssh:'].includes(protocol)) {
+        sendEvent('error', { message: 'Git URL must use HTTP(S) or SSH' });
+        res.end();
+        return;
+      }
+    } catch {
+      if (!isScpLikeSsh) {
+        sendEvent('error', { message: 'Git URL must use HTTP(S) or SSH' });
+        res.end();
+        return;
+      }
+    }
+
+    const normalizedUrl = trimmedUrl.replace(/\/+$/, '').replace(/\.git$/, '');
+    const repoName = normalizedUrl.split(/[:/]/).pop();
+    if (!repoName || repoName === '.' || repoName === '..' || /[\/\\]/.test(repoName) || repoName.includes('\0')) {
+      sendEvent('error', { message: 'Invalid repository name' });
+      res.end();
+      return;
+    }
+
+    const clonePath = path.resolve(absolutePath, repoName);
+    const relativeClonePath = path.relative(absolutePath, clonePath);
+    if (!relativeClonePath || relativeClonePath === '.' || relativeClonePath.startsWith('..') || path.isAbsolute(relativeClonePath)) {
+      sendEvent('error', { message: 'Invalid repository destination path' });
+      res.end();
+      return;
+    }
+
     // Resolve the GitHub token before touching the filesystem. The workspace
     // path may be an existing parent directory (e.g. ~/dev) that holds other
     // projects, so a failed lookup must never lead to cleaning it up.
@@ -557,10 +595,6 @@ router.get('/clone-progress', async (req, res) => {
 
     await fs.mkdir(absolutePath, { recursive: true });
 
-    const normalizedUrl = githubUrl.replace(/\/+$/, '').replace(/\.git$/, '');
-    const repoName = normalizedUrl.split('/').pop() || 'repository';
-    const clonePath = path.join(absolutePath, repoName);
-
     // Check if clone destination already exists to prevent data loss
     try {
       await fs.access(clonePath);
@@ -571,21 +605,21 @@ router.get('/clone-progress', async (req, res) => {
       // Directory doesn't exist, which is what we want
     }
 
-    let cloneUrl = githubUrl;
+    let cloneUrl = trimmedUrl;
     if (githubToken) {
       try {
-        const url = new URL(githubUrl);
+        const url = new URL(trimmedUrl);
         url.username = githubToken;
         url.password = '';
         cloneUrl = url.toString();
       } catch (error) {
-        // SSH URL or invalid - use as-is
+        // SSH URL - use as-is
       }
     }
 
     sendEvent('progress', { message: `Cloning into '${repoName}'...` });
 
-    const gitProcess = spawn('git', ['clone', '--progress', cloneUrl, clonePath], {
+    const gitProcess = spawn('git', ['clone', '-c', 'protocol.ext.allow=never', '--progress', '--', cloneUrl, clonePath], {
       stdio: ['ignore', 'pipe', 'pipe'],
       env: {
         ...process.env,
