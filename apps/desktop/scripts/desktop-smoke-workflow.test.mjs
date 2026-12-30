@@ -76,6 +76,19 @@ test('only the Windows Web suite is split, with all native gates once per OS', (
   }
 });
 
+test('Web backend coverage on Ubuntu 24.04 keeps native suites on ubuntu-latest', () => {
+  const values = context(['src/session/store.ts']);
+  assert.ok(enabled(web.if, values) && enabled(regression.if, values));
+  assert.ok(os.includes('ubuntu-latest'));
+  const commands = runsFor('ubuntu-latest', 1, values);
+  for (const suite of ['mcp', 'checkpoints', 'terminal']) {
+    assert.ok(commands.includes('pnpm run test:' + suite), suite);
+  }
+  for (const name of ['temp-path-diagnostic', 'turn-environment', 'workspace-command-environment']) {
+    assert.ok(commands.some(run => run.includes('/' + name + '.spec.js')), name);
+  }
+});
+
 test('checkpoint jobs defer only to selected Web, Checks and native suites', () => {
   const all = focused(runsFor('ubuntu-latest', 1));
   const mac = workflow('desktop-package-macos').jobs.macos;

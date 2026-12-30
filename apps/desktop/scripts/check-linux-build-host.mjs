@@ -1,22 +1,22 @@
 import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const expectedArch = process.argv[2];
-const packageType = process.argv[3] || "deb";
-if (process.platform !== "linux" || process.arch !== expectedArch) {
-  console.error(`Build the Linux ${expectedArch} package on a native Linux ${expectedArch} host.`);
-  process.exit(1);
+export function checkLinuxBuildHost(expectedArch, { platform, arch, osRelease, glibc }) {
+  if (!["x64", "arm64"].includes(expectedArch) || platform !== "linux" || arch !== expectedArch) {
+    throw new Error(`Build the Linux ${expectedArch} DEB on a matching native Linux x64 or arm64 host.`);
+  }
+  if (!/^ID="?debian"?$/m.test(osRelease) || !/^VERSION_ID="?11"?$/m.test(osRelease) || glibc !== "2.31") {
+    throw new Error("Build release DEBs in Debian 11 (Bullseye) with glibc 2.31.");
+  }
 }
 
-const osRelease = readFileSync("/etc/os-release", "utf8");
-if (packageType === "rpm") {
-  if (!/^ID="?rocky"?$/m.test(osRelease) || !/^VERSION_ID="?9(?:\.[0-9]+)?"?$/m.test(osRelease)) {
-    console.error("Build release RPMs on Rocky Linux 9 to preserve the RHEL 9 glibc baseline.");
-    process.exit(1);
-  }
-} else if (packageType !== "deb") {
-  console.error(`Unsupported Linux package type: ${packageType}`);
-  process.exit(1);
-} else if (!/^ID=ubuntu$/m.test(osRelease) || !/^VERSION_ID="?22\.04"?$/m.test(osRelease)) {
-  console.error("Build release DEBs on Ubuntu 22.04 LTS to preserve the minimum supported glibc version.");
-  process.exit(1);
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.argv.length !== 3) throw new Error("Usage: check-linux-build-host.mjs <x64|arm64>");
+  checkLinuxBuildHost(process.argv[2], {
+    platform: process.platform,
+    arch: process.arch,
+    osRelease: process.platform === "linux" ? readFileSync("/etc/os-release", "utf8") : "",
+    glibc: process.report.getReport().header.glibcVersionRuntime,
+  });
 }

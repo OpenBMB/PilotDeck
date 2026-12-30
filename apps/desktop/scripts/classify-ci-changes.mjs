@@ -31,16 +31,15 @@ function nativeTargets(file) {
     // These tests also run on the named native hosts. Keep those checks while
     // avoiding unrelated platform builds for a test-only change.
     if (/^scripts\/(copy-files|windows-node-options|runtime-environment|startup-network|computer-use-extract|process-identity)\.test\.mjs$/.test(path)) return ['windows'];
-    if (/^scripts\/(download-node|prepare-electron|verify-runtime-pty|linux-desktop-entry|rpm-scriptlets)\.test\.mjs$/.test(path)) return ['linux'];
+    if (/^scripts\/(download-node|prepare-electron|verify-runtime-pty|linux-desktop-entry)\.test\.mjs$/.test(path)) return ['linux'];
     if (path === 'scripts/process-scope.test.mjs') return ['macos', 'windows'];
     if (path === 'scripts/desktop-lifecycle.test.mjs') return ['linux', 'windows'];
     if (/^resources\/(installer\/|installer[^/]*\.nsh$|PilotDeck\.VisualElementsManifest\.xml$)/.test(path)
       || /^scripts\/(windows-signing\.|setup-cloud-signing\.ps1$|verify-windows-|verify-installer|prepare-windows-installer\.|check-windows-build-host\.)/.test(path)
       || path === 'scripts/verify-update-download.cjs') return ['windows'];
     if (path === 'resources/entitlements.mac.plist'
-      || /^scripts\/(macos-signing[/.]|verify-mac-permission-probe\.)/.test(path)) return ['macos'];
-    if (path.startsWith('resources/rpm-')
-      || /^scripts\/(run-linux-|verify-linux-|verify-rpm-|normalize-linux-|check-linux-build-host\.|install-rpm-build-deps\.)/.test(path)) return ['linux'];
+      || /^scripts\/(macos-signing[/.]|verify-mac-(?:permission-probe|deployment)\.)/.test(path)) return ['macos'];
+    if (/^scripts\/(run-linux-|build-linux-|verify-linux-|normalize-linux-|check-linux-build-host\.)/.test(path)) return ['linux'];
     if (path === 'scripts/verify-differential-update.cjs') return ['macos', 'windows'];
     return platforms;
   }

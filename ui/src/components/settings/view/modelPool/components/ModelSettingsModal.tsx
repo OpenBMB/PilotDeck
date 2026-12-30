@@ -1,3 +1,4 @@
+import { affinityMethodsForProtocol, defaultAffinityHeader, type CacheAffinityMethod } from '../../../../../../../src/model/cache/CacheAffinity.js';
 import { THINKING_EFFORTS, thinkingFormatsForProtocol, type ModelThinkingSettings, type ThinkingFormat } from '../../../../../../../src/model/thinking/settings.js';
 import { useEffect, useId, useRef, useState } from 'react';
 import { CheckCircle2, CircleHelp, Loader2, Plug, XCircle } from 'lucide-react';
@@ -6,14 +7,25 @@ import { ConfirmDialog } from '../../../../ui/ConfirmDialog';
 import SettingsToggle from '../../../shared/view/SettingsToggle';
 import type { ConnectionTestTask } from '../hooks/useConnectionTestTasks';
 
-type ModelSettings = {
+const affinityLabels: Record<CacheAffinityMethod, string> = {
+  header: 'affinityHeader',
+  prompt_cache_key: 'affinityPromptKey',
+  'metadata.user_id': 'affinityUserId',
+};
+
+type AffinitySettings = {
+  cacheAffinity: boolean;
+  affinityMethod?: CacheAffinityMethod;
+  affinityHeader?: string;
+};
+
+type ModelSettings = Partial<AffinitySettings> & {
   maxOutputTokens: number;
   maxContextTokens: number;
   supportsImage: boolean;
   thinking?: ModelThinkingSettings;
-  cacheAffinity?: boolean;
 };
-export type ModelSettingsPatch = ModelSettings | { cacheAffinity: boolean };
+export type ModelSettingsPatch = ModelSettings | AffinitySettings;
 
 type Props = {
   modelId: string;
@@ -41,6 +53,11 @@ export default function ModelSettingsModal({ modelId, protocol = 'openai', initi
   const [context, setContext] = useState(String(initial.maxContextTokens));
   const [image, setImage] = useState(initial.supportsImage);
   const [affinity, setAffinity] = useState(initial.cacheAffinity ?? false);
+  const methods = affinityMethodsForProtocol(protocol);
+  const initialMethod = initial.affinityMethod ?? (initial.cacheAffinity ? 'header' : methods[0]);
+  const [method, setMethod] = useState<CacheAffinityMethod>(initialMethod);
+  const initialHeader = initial.affinityHeader ?? defaultAffinityHeader;
+  const [header, setHeader] = useState(initialHeader);
   const [thinking, setThinking] = useState<ModelThinkingSettings>(initial.thinking ?? { state: 'default', efforts: [], format: 'provider' });
   const formats = thinkingFormatsForProtocol(protocol);
   const effectiveFormat = formats.includes(thinking.format) ? thinking.format : 'provider';
@@ -63,15 +80,22 @@ export default function ModelSettingsModal({ modelId, protocol = 'openai', initi
   const modelDirty = Number(output) !== initial.maxOutputTokens || Number(context) !== initial.maxContextTokens || image !== initial.supportsImage
     || thinking.state !== initialThinking.state || effectiveFormat !== initialThinking.format
     || JSON.stringify(thinking.efforts) !== JSON.stringify(initialThinking.efforts);
-  const affinityDirty = protocol === 'openai' && affinity !== (initial.cacheAffinity ?? false);
+  const headerChanged = method === 'header' && header.trim() !== initialHeader;
+  const affinityDirty = methods.length > 0 && (affinity !== (initial.cacheAffinity ?? false)
+    || (affinity && (method !== initialMethod || headerChanged)));
   const dirty = modelDirty || affinityDirty;
   const values = (): ModelSettingsPatch => {
     // A routing-only change must not pin inherited model limits or clear a connection test.
-    if (affinityDirty && !modelDirty) return { cacheAffinity: affinity };
+    const routing: AffinitySettings = {
+      cacheAffinity: affinity,
+      ...(affinity && { affinityMethod: method }),
+      ...(affinity && headerChanged && { affinityHeader: header.trim() || defaultAffinityHeader }),
+    };
+    if (affinityDirty && !modelDirty) return routing;
     return {
       maxOutputTokens: Number(output), maxContextTokens: Number(context), supportsImage: image,
       thinking: { ...thinking, format: effectiveFormat },
-      ...(affinityDirty && { cacheAffinity: affinity }),
+      ...(affinityDirty && routing),
     };
   };
   const reason = testDisabledReason || (!valid ? label('invalidTokenLimits') : undefined);
@@ -136,12 +160,23 @@ export default function ModelSettingsModal({ modelId, protocol = 'openai', initi
     </fieldset>}
     <details className="mb-5 text-sm">
       <summary className="cursor-pointer">{label('thinkingAdvanced')}</summary>
-      {protocol === 'openai' && <>
+      {methods.length > 0 && <>
         <label className="mt-3 flex cursor-pointer items-center justify-between gap-3 font-medium text-foreground">
           {label('cacheAffinity')}
           <SettingsToggle ariaLabel={label('cacheAffinity')} checked={affinity} onChange={setAffinity} disabled={busy} showSuccessToast={false} />
         </label>
         <p className="mt-2 text-xs text-muted-foreground">{label('cacheAffinityHelp')}</p>
+        {affinity && <>
+          <label className="mt-3 block text-xs font-medium">{label('affinityMethod')}
+            <select className={inputClass} value={method} disabled={busy} onChange={e => setMethod(e.target.value as CacheAffinityMethod)}>
+              {methods.map(value => <option key={value} value={value}>{label(affinityLabels[value])}</option>)}
+            </select>
+          </label>
+          {method === 'header' && <label className="mt-3 block text-xs font-medium">{label('affinityHeaderName')}
+            <input className={inputClass} value={header} placeholder={defaultAffinityHeader} disabled={busy} onChange={e => setHeader(e.target.value)} />
+          </label>}
+          {method === 'metadata.user_id' && <p className="mt-2 text-xs text-muted-foreground">{label('affinityUserIdHelp')}</p>}
+        </>}
       </>}
       <label className="mt-3 block text-xs font-medium">{label('thinkingFormat')}
         <select className={inputClass} value={effectiveFormat} disabled={busy} onChange={e => setThinking({ ...thinking, format: e.target.value as ThinkingFormat })}>

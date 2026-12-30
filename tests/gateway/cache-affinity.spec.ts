@@ -7,7 +7,9 @@ import { createLocalGateway } from "../../src/cli/createLocalGateway.js";
 import { createModelRuntime } from "../../src/model/ModelRuntime.js";
 import type { PilotConfigSnapshot } from "../../src/pilot/config/types.js";
 
-test("gateway keeps the route across tools, turns and resume while isolating title and new sessions", async t => {
+for (const policy of ["default", "native", "header"]) test(`gateway keeps the ${policy} route across tools, turns and resume while isolating titles and sessions`, async t => {
+  const native = policy !== "header";
+  const affinity = policy === "default" ? "" : `cacheAffinity: { enabled: true${native ? ", methods: { small: prompt_cache_key, large: prompt_cache_key }" : ""} }`;
   const home = await mkdtemp(join(tmpdir(), "pd-affinity-"));
   await mkdir(join(home, "skills"));
   await writeFile(join(home, "example.txt"), "A synthetic fixture");
@@ -24,7 +26,7 @@ model:
       protocol: openai
       url: https://example.test/v1
       apiKey: test-key
-      cacheAffinity: { enabled: true }
+      ${affinity}
       models: { small: {}, large: {} }
 router:
   enabled: true
@@ -37,8 +39,10 @@ router:
     env: { ...process.env, PILOT_HOME: home, PILOT_AGENT_MODEL: undefined, PILOTDECK_CONFIG_PATH: undefined },
     __testModelFactory: (snapshot: PilotConfigSnapshot) => createModelRuntime(snapshot.config.model, {
       fetch: async (_url, init) => {
-        const key = new Headers(init?.headers).get("x-pilotdeck-cache-key");
-        const { model, messages, tools, stream } = JSON.parse(String(init?.body));
+        const route = new Headers(init?.headers).get("x-pilotdeck-cache-key");
+        const { model, messages, tools, stream, prompt_cache_key } = JSON.parse(String(init?.body));
+        assert.ok(native ? !route : !prompt_cache_key);
+        const key = native ? prompt_cache_key ?? null : route;
         if (!stream) {
           titles.push(key);
           return Response.json({ choices: [{ message: { role: "assistant", content: JSON.stringify({ title: "Synthetic title" }) },

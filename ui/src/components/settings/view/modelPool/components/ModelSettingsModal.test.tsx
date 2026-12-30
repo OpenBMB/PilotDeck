@@ -61,7 +61,7 @@ it('models default, enabled and disabled as mutually exclusive choices, preservi
   fireEvent.click(screen.getByRole('button', {name:'pilotDeckConfig.panels.models.modelSettings.save'}));
   await waitFor(() => expect(p.onSave).toHaveBeenCalledWith({...initial, thinking:{state:'enabled',efforts:['low','xhigh'],format:'qwen-local'}}));
 });
-it.each(['anthropic', 'google', 'openai-responses'])('hides session affinity on %s', protocol => {
+it.each(['google'])('hides session affinity on %s', protocol => {
   render(<ModelSettingsModal {...props()} protocol={protocol} />);
   fireEvent.click(screen.getByText('pilotDeckConfig.panels.models.modelSettings.thinkingAdvanced'));
   expect(screen.queryByRole('switch')).toBeNull();
@@ -78,7 +78,7 @@ it('marks only an actual affinity change dirty and saves it before a connection 
   expect(screen.getByRole('button', {name:'pilotDeckConfig.panels.models.testConnection'})).toBeTruthy();
   fireEvent.click(toggle);
   fireEvent.click(screen.getByRole('button', {name:'pilotDeckConfig.panels.models.modelSettings.saveAndTest'}));
-  await waitFor(() => expect(p.onTest).toHaveBeenCalledWith({cacheAffinity:true}));
+  await waitFor(() => expect(p.onTest).toHaveBeenCalledWith({cacheAffinity:true, affinityMethod:'prompt_cache_key'}));
 });
 
 it('restricts advanced formats to the selected request protocol', () => {
@@ -118,4 +118,28 @@ it('keeps the draft open when saving before a test fails', async () => {
   await screen.findByRole('alert');
   expect(screen.getByText('Save conflict')).toBeTruthy();
   expect(p.onClose).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['openai', 'prompt_cache_key', 'header'],
+  ['openai-responses', 'prompt_cache_key', 'header'],
+  ['anthropic', 'header', 'metadata.user_id'],
+])('offers only compatible methods for %s and saves the explicit choice', async (protocol, first, second) => {
+  const p = props();
+  render(<ModelSettingsModal {...p} protocol={protocol} />);
+  fireEvent.click(screen.getByText('pilotDeckConfig.panels.models.modelSettings.thinkingAdvanced'));
+  const label = 'pilotDeckConfig.panels.models.modelSettings.affinityMethod';
+  expect(screen.queryByLabelText(label)).toBeNull();
+  fireEvent.click(screen.getByRole('switch'));
+  const select = screen.getByLabelText(label) as HTMLSelectElement;
+  expect([...select.options].map(option => option.value)).toEqual([first, second]);
+  expect(select.value).toBe(first);
+  fireEvent.change(select, { target: { value: second } });
+  if (second === 'header') {
+    fireEvent.change(screen.getByLabelText('pilotDeckConfig.panels.models.modelSettings.affinityHeaderName'), { target: { value: 'X-Route' } });
+  }
+  fireEvent.click(screen.getByRole('button', {name:'pilotDeckConfig.panels.models.modelSettings.save'}));
+  await waitFor(() => expect(p.onSave).toHaveBeenCalledWith({
+    cacheAffinity: true, affinityMethod: second, ...(second === 'header' && { affinityHeader: 'X-Route' }),
+  }));
 });

@@ -4,6 +4,8 @@ Assembles prompts, resolves attachments and memory, accounts for tokens and comp
 
 Entry points: [index.ts](index.ts), [DefaultContextRuntime.ts](DefaultContextRuntime.ts), [PromptAssembler.ts](prompt/PromptAssembler.ts).
 
+Anthropic input counting uses the provider's Messages endpoint with `/count_tokens` appended to the path, preserving query parameters. After HTTP 404 or 405, the runtime uses calibrated or local estimates for that provider, endpoint and model for five minutes. Other failures fall back for the current request only.
+
 Automatic compaction starts at the configured warning threshold (75% by default) and targets 60% of the effective input window. If the assembled request still uses at least 90%, emergency compaction budgets 5% of the live history for the recent tail, subject to complete groups and required anchors. After a successful summary, last-resort pruning removes old groups by estimated token cost and checks the assembled request again. Failed summaries preserve the original history.
 
 The standalone `/compact` command stays in the session queue and cannot be steered into a running turn. It may retry during automatic cooldown. It adds neither a user prompt nor a continuation instruction. Success is reported only after a smaller, sendable checkpoint has been saved. Successful `write_file` calls keep their path and a content placeholder in subsequent model requests. Failed or pending writes, original transcript entries and review data remain intact.

@@ -42,7 +42,7 @@ Use the same environment variables as desktop packaging when the default network
 PILOTDECK_DESKTOP_DOWNLOAD_MIRROR=china node "$PILOTDECK_RUNTIME_ROOT/dist/src/extension/plugins/builtin/browser-use/scripts/install-browser.mjs"
 ```
 
-For fully offline installs, point to a directory containing the matching `chrome-*.zip` archive:
+For fully offline installs, point to a directory containing the matching `chrome-*.zip` archive. On Linux ARM64 use `chromium-linux-arm64.zip`. Linux requires `unzip` for local and mirrored archives.
 
 ```bash
 PILOTDECK_DESKTOP_PLAYWRIGHT_ARCHIVE_DIR="/path/to/playwright-archives" node "$PILOTDECK_RUNTIME_ROOT/dist/src/extension/plugins/builtin/browser-use/scripts/install-browser.mjs"

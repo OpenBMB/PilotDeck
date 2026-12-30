@@ -53,7 +53,11 @@ jobs:
         shell: pwsh
         run: |
           $checksums = Get-Content -LiteralPath audit/SHA256SUMS.txt
-          $reports = foreach ($arch in @('x64', 'arm64')) {
+          # Historical releases can include a second installer. Still audit it
+          # when explicitly checking an older tag, but only require x64 now.
+          $architectures = @('x64')
+          if (Test-Path 'audit/*-win-arm64-setup.exe') { $architectures += 'arm64' }
+          $reports = foreach ($arch in $architectures) {
             $files = @(Get-ChildItem "audit/*-win-$arch-setup.exe")
             if ($files.Count -ne 1) { throw "Expected one $arch installer." }
             $file = $files[0]
@@ -65,7 +69,7 @@ jobs:
               publisher = $signature.SignerCertificate.Subject; thumbprint = $signature.SignerCertificate.Thumbprint;
               timestamp = $signature.TimeStamperCertificate.Subject }
           }
-          $reports | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath audit/signatures.json -Encoding utf8
+          ConvertTo-Json -InputObject @($reports) -Depth 4 | Set-Content -LiteralPath audit/signatures.json -Encoding utf8
           $reports | Format-Table | Out-String | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
           if (@($reports | Where-Object { $_.status -ne 'Valid' -or -not $_.timestamp }).Count) { throw 'Published installer is unsigned, invalid, or lacks a trusted timestamp.' }
 

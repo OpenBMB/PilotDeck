@@ -14,15 +14,15 @@ function eligibleRun(run, repository) {
     && run.run_attempt === 1;
 }
 
-function eligibleJobs(jobs) {
+function eligibleJobs(jobs, allocation) {
   // A failed build must be the only reason publishing did not run. In
-  // particular, never retry a partially published Release or a cancelled build.
+  // particular, never retry a partially published Release or a user cancellation.
   return jobs.length > 0 && jobs.every(job => job.status === 'completed')
     && jobs.some(job => job.name === 'detect' && job.conclusion === 'success')
     && jobs.some(job => job.name === 'release' && job.conclusion === 'skipped')
-    && jobs.some(job => isBuild(job) && isFailure(job))
+    && jobs.some(job => isBuild(job) && (isFailure(job) || job === allocation))
     && jobs.every(job => isBuild(job)
-      ? ['success', 'failure', 'timed_out', 'skipped'].includes(job.conclusion)
+      ? job === allocation || ['success', 'failure', 'timed_out', 'skipped'].includes(job.conclusion)
       : ['success', 'skipped'].includes(job.conclusion));
 }
 
@@ -36,7 +36,23 @@ async function retryReleaseBuild({ github, context }) {
   const jobs = await github.paginate('GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs', {
     ...params, attempt_number: 1, per_page: 100,
   });
-  if (!eligibleJobs(jobs)) return skip('No retry: failure is outside the build stage, a job was cancelled, or publishing already ran.');
+  // GitHub reports an unassigned hosted job as cancelled even though the run failed.
+  // Only retry a single such job, never mixed failures or an actual cancellation.
+  const [allocation] = jobs.filter(job => job.conclusion === 'cancelled');
+  if (!eligibleJobs(jobs, allocation)) return skip('No retry: failure outside builds, multiple cancellations or publishing already ran.');
+  if (allocation) {
+    if (!isBuild(allocation) || !Number.isSafeInteger(allocation.id) || allocation.runner_id !== 0
+      || allocation.steps?.length !== 0 || jobs.some(isFailure)) {
+      return skip('No retry: cancelled job or mixed failure.');
+    }
+    const annotations = await github.paginate('GET /repos/{owner}/{repo}/check-runs/{check_run_id}/annotations', {
+      ...context.repo, check_run_id: allocation.id, per_page: 100,
+    });
+    if (!annotations.some(item => item.annotation_level === 'failure'
+      && item.message === 'The job was not acquired by Runner of type hosted even after multiple attempts')) {
+      return skip('No retry: no confirmed hosted runner allocation failure.');
+    }
+  }
 
   // The completed event can be stale after a manual retry. Check again directly
   // before requesting a rerun; concurrency also serializes duplicate events.
@@ -47,6 +63,12 @@ async function retryReleaseBuild({ github, context }) {
 
   // GitHub retains successful jobs, detect outputs, source SHA and artifacts.
   // Dependent publishing starts only if all of the retried builds succeed.
+  if (allocation) {
+    await github.request('POST /repos/{owner}/{repo}/actions/jobs/{job_id}/rerun', {
+      ...context.repo, job_id: allocation.id,
+    });
+    return { retried: true, message: `Requested one retry of unassigned hosted job ${allocation.id} and its dependents.` };
+  }
   await github.request('POST /repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs', params);
   return {
     retried: true,

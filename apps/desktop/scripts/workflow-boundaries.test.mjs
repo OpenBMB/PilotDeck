@@ -77,6 +77,7 @@ test('OBS publication follows the exact completed release and retains manual rep
   const verify = steps.findIndex(s => s.run?.includes('verify-release-assets.mjs'));
   const publish = steps.findIndex(s => s.run?.includes('release_to_obs.py'));
   assert.ok(verify >= 0 && publish > verify);
+  assert.match(steps[verify].run, /--allow-legacy/);
   assert.ok(steps.some(s => s.run?.includes('releases/tags/$RELEASE_TAG')));
 });
 
@@ -89,18 +90,37 @@ test('Linux manual acceptance selects native ARM64 while shared builds default t
   const evaluate = (expression, context) => JSON.parse(JSON.stringify(runInNewContext(
     expression.slice(3, -2), { fromJSON: JSON.parse, ...context },
   )));
-  for (const job of [linux.jobs.deb, linux.jobs.rpm]) {
-    for (const [architecture, expected] of [['arm64', ['arm64']], ['x64', ['x64']], ['all', ['x64', 'arm64']], [undefined, ['x64', 'arm64']]]) {
-      assert.deepEqual(evaluate(job.strategy.matrix.arch, { inputs: { architecture } }), expected);
-    }
-    assert.equal(evaluate(job['runs-on'], { matrix: { arch: 'arm64' } }), 'ubuntu-22.04-arm');
-    assert.equal(evaluate(job['runs-on'], { matrix: { arch: 'x64' } }), 'ubuntu-22.04');
-    assert.ok(job.steps.some(step => step.run?.includes('run-linux-display-smoke.sh x11')));
-    assert.ok(job.steps.some(step => step.run?.includes('run-linux-display-smoke.sh wayland')));
-    assert.ok(job.steps.some(step => step.run?.includes('run-linux-chrome-smoke.sh x11')));
-    assert.ok(job.steps.some(step => step.run?.includes('run-linux-chrome-smoke.sh wayland')));
+  assert.equal(linux.jobs.rpm, undefined);
+  const job = linux.jobs.deb;
+  for (const [architecture, expected] of [['arm64', ['arm64']], ['x64', ['x64']], ['all', ['x64', 'arm64']], [undefined, ['x64', 'arm64']]]) {
+    assert.deepEqual(evaluate(job.strategy.matrix.arch, { inputs: { architecture } }), expected);
   }
-  assert.equal(linux.jobs.rpm.container.image, 'rockylinux:9');
+  assert.equal(evaluate(job['runs-on'], { matrix: { arch: 'arm64' } }), 'ubuntu-22.04-arm');
+  assert.equal(evaluate(job['runs-on'], { matrix: { arch: 'x64' } }), 'ubuntu-22.04');
+  assert.ok(job.steps.some(step => step.run?.includes('run-linux-display-smoke.sh x11')));
+  assert.ok(job.steps.some(step => step.run?.includes('run-linux-display-smoke.sh wayland')));
+  assert.ok(job.steps.some(step => step.run?.includes('run-linux-chrome-smoke.sh x11')));
+  assert.ok(job.steps.some(step => step.run?.includes('run-linux-chrome-smoke.sh wayland')));
+  const build = job.steps.find(step => step.run?.includes('build-linux-deb.sh'));
+  assert.match(build.run, /debian:bullseye-slim/);
+  const script = readFileSync(new URL('./build-linux-deb.sh', import.meta.url), 'utf8');
+  assert.match(script, /archive\.debian\.org\/debian-security bullseye-security[\s\S]*APT::Update::Error-Mode=any update/);
+  assert.doesNotMatch(script, /--allow-unauthenticated|trusted=yes|Check-Valid-Until=false/i);
+  for (const check of ['verify-linux-abi.mjs', 'verify-linux-package.cjs', 'verify-python-runtime.cjs', 'run-linux-display-smoke.sh x11']) {
+    assert.ok(script.includes(check), check);
+  }
+});
+
+test('desktop packaging commands match the supported installer targets', () => {
+  const { scripts, build } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.deepEqual(build.linux.target, ['deb']);
+  assert.ok(build.deb.depends.includes('libc6 (>= 2.31)'));
+  assert.equal(build.rpm, undefined);
+  assert.deepEqual(Object.keys(scripts).filter(key => key.startsWith('dist:linux:')).sort(), ['dist:linux:arm64', 'dist:linux:x64']);
+  assert.equal(scripts['dist:mac:x64'], undefined);
+  assert.equal(scripts['dist:win:arm64'], undefined);
+  assert.match(scripts['dist:win:x64'], /--win --x64/);
+  assert.match(scripts['dist:mac:arm64'], /--mac --arm64/);
 });
 
 test('desktop acceptance loads Pico from the archive produced by each platform', () => {
@@ -116,20 +136,6 @@ test('desktop acceptance loads Pico from the archive produced by each platform',
   const display = readFileSync(new URL('./run-linux-badge-smoke.sh', import.meta.url), 'utf8');
   assert.match(display, /verify-desktop-lifecycle\.cjs" notification-badge/);
   assert.match(display, /verify-companion\.cjs" \/opt\/PilotDeck\/resources\/app\.asar/);
-});
-
-test('RPM container retains system command lookup after Actions prepends tool paths', {
-  skip: process.platform === 'win32' ? 'Requires POSIX system commands' : false,
-}, () => {
-  const container = workflow('desktop-package-linux').jobs.rpm.container;
-  // The runner combines added tool paths with PATH from the container config.
-  // Images without a declared PATH otherwise leave only Node/pnpm searchable.
-  const searchPath = ['/pilotdeck-test/node/bin', '/pilotdeck-test/pnpm/bin', container.env?.PATH].filter(Boolean).join(':');
-  const result = spawnSync('sh', ['-ec', 'command -v sh; command -v env; command -v tar'], {
-    env: { PATH: searchPath }, encoding: 'utf8',
-  });
-  assert.equal(result.status, 0, result.error?.message ?? result.stderr);
-  assert.equal(result.stdout.trim().split('\n').length, 3);
 });
 
 test('shared native builds cannot select arbitrary source or request release write access', () => {
@@ -171,6 +177,21 @@ test('SSH regression gates cover desktop clients and both packaged Linux Worker 
   assert.match(missing.stdout + missing.stderr, /Worker is missing or not executable/);
 });
 
+test('only main saves Python archives and PRs restore the same verified inputs', () => {
+  for (const job of [workflow('desktop-package-macos').jobs.macos, workflow('desktop-package-windows').jobs.build]) {
+    const selected = ref => job.steps.filter(step => step.with?.path?.endsWith('/python-archives')
+      && (!step.if || runInNewContext(step.if, { github: { ref } })));
+    const main = selected('refs/heads/main');
+    const pr = selected('refs/pull/123/merge');
+    assert.deepEqual(pr.map(step => step.uses), ['actions/cache/restore@v6']);
+    assert.deepEqual(main.map(step => step.uses), ['actions/cache@v6']);
+    assert.deepEqual(pr[0].with, main[0].with);
+    const build = job.steps.find(step => step.env?.PILOTDECK_PYTHON_ARCHIVE_CACHE);
+    assert.equal(build.env.PILOTDECK_PYTHON_ARCHIVE_CACHE, pr[0].with.path);
+    assert.ok(job.steps.indexOf(pr[0]) < job.steps.indexOf(build));
+  }
+});
+
 test('PR checks do not inherit signing secrets or enable production signing', () => {
   const pr = workflow('desktop-smoke');
   assert.equal(pr.permissions.contents, 'read');
@@ -202,6 +223,22 @@ test('only the final release job can publish after all platform checks succeed',
   const verification = steps.findIndex(step => step.run?.includes('verify-release-assets.mjs'));
   const publication = steps.findIndex(step => step.run?.includes('gh release create'));
   assert.ok(verification >= 0 && publication > verification);
+  assert.doesNotMatch(steps[verification].run, /--allow-legacy/);
+});
+
+test('signed and unsigned Windows builds wait for the unsigned isolated NSIS fixture', () => {
+  const build = workflow('desktop-package-windows').jobs.build;
+  const index = build.steps.findIndex(step => step.run?.includes('verify-installer-e2e.cjs'));
+  assert.ok(index >= 0);
+  const fixture = build.steps[index];
+  assert.equal(fixture.if, undefined);
+  assert.equal(fixture['continue-on-error'], undefined);
+  assert.equal(build.env.PILOTDECK_WINDOWS_SIGNING, 'off');
+  assert.match(fixture.run, /Process\]::Start[\s\S]+run build:runtime[\s\S]+finally [\s\S]+WaitForExit\(\)/);
+  assert.match(fixture.run, /if \(\$fixture.ExitCode -ne 0\) \{ throw/);
+  for (const prefix of ['Build signed Windows', 'Build Windows ${{ matrix.arch }}']) {
+    assert.ok(build.steps.findIndex(step => step.name?.startsWith(prefix)) > index);
+  }
 });
 
 test('Windows release signing failures block artifact upload and publication', () => {
@@ -303,7 +340,7 @@ test('PR routing runs exactly the selected platform jobs and their shared prereq
   for (const [files, expected] of [
     [['apps/desktop/scripts/notifications.test.mjs'], []],
     [['apps/desktop/resources/installer.nsh'], ['windows']],
-    [['apps/desktop/resources/rpm-posttrans.sh', 'apps/desktop/scripts/macos-signing/codesign'], ['linux', 'macos']],
+    [['apps/desktop/scripts/verify-linux-abi.mjs', 'apps/desktop/scripts/macos-signing/codesign'], ['linux', 'macos']],
     [['apps/desktop/scripts/verify-differential-update.cjs'], ['macos', 'windows']],
     [['apps/desktop/scripts/after-pack.cjs'], ['linux', 'macos', 'windows']],
   ]) {
@@ -319,19 +356,15 @@ test('one full Windows fault suite plus native updater tests on every signed tar
   const windows = workflow('desktop-package-windows').jobs.build;
   const mac = workflow('desktop-package-macos').jobs.macos;
   const differential = job => job.steps.find(step => step.run?.includes('verify-differential-update.cjs'));
-  for (const job of [windows, mac]) {
-    assert.deepEqual(job.strategy.matrix.include.map(row => row.arch).sort(), ['arm64', 'x64']);
+  for (const [job, arch] of [[windows, 'x64'], [mac, 'arm64']]) {
+    assert.deepEqual(job.strategy.matrix.include.map(row => row.arch), [arch]);
     assert.equal(differential(job).if, undefined);
   }
   const permissions = mac.steps.find(step => step.run?.includes('macComputerUsePermissions.test.js'));
-  const expression = differential(windows).run.split('--suite=')[1].slice(3, -2);
   const transport = windows.steps.find(step => step.run?.includes('verify-update-download.cjs'));
-  for (const arch of ['arm64', 'x64']) {
-    const matrix = { arch };
-    assert.equal(runInNewContext(expression, { matrix }), arch === 'x64' ? 'windows' : 'windows-native');
-    assert.equal(runInNewContext(transport.if, { matrix }), arch === 'x64');
-    assert.equal(runInNewContext(permissions.if, { matrix }), arch === 'arm64');
-  }
+  assert.equal(permissions.if, undefined);
+  assert.equal(transport.if, undefined);
+  assert.match(differential(windows).run, /--suite=windows(?:\s|$)/);
   assert.match(differential(mac).run, /--suite=macos/);
   assert.ok(mac.steps.some(step => step.run?.includes('macos-signing:$PATH')));
   assert.ok(mac.steps.some(step => step.run?.includes('codesign --verify --deep --strict')));

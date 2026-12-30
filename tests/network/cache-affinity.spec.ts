@@ -47,7 +47,7 @@ test("loopback receives only the routing token and redirects cannot forward it",
   assert.deepEqual(keys, [keys[0], undefined, undefined, keys[0]]);
 });
 
-test("endpoint discovery, usage negotiation, overload and interrupted output keep a single key", async () => {
+for (const native of [false, true]) test(`endpoint discovery, usage negotiation, overload and continuation keep the same ${native ? "native key" : "header"}`, async () => {
   const keys: (string | null)[] = [];
   const responses = [
     new Response("unknown path", { status: 404 }),
@@ -57,10 +57,15 @@ test("endpoint discovery, usage negotiation, overload and interrupted output kee
     done(),
   ];
   const events = [];
-  for await (const event of streamModel(request, config("https://example.test"), {
+  const cfg = config("https://example.test");
+  if (native) cfg.providers.gateway.cacheAffinity!.methods = { small: "prompt_cache_key" };
+  for await (const event of streamModel(request, cfg, {
     cacheAffinity: new SessionCacheAffinity().scope("conversation", "session"),
     fetch: async (_url, init) => {
-      keys.push(new Headers(init?.headers).get(header));
+      const route = new Headers(init?.headers).get(header);
+      const key = JSON.parse(String(init?.body)).prompt_cache_key;
+      assert.ok(native ? !route : !key);
+      keys.push(native ? key : route);
       return responses.shift()!;
     },
   })) events.push(event);
@@ -90,6 +95,43 @@ test("the final body controls eligibility and a shared runtime cannot lend its o
   assert.deepEqual(seen, [null, seen[1], null]);
 });
 
+for (const protocol of ["openai", "openai-responses"]) {
+  const send = async (overrides: Record<string, unknown>) => {
+    const cfg = parseModelConfig({ providers: {
+      gateway: { protocol, url: "https://example.test/v1", apiKey: "fixture", models: { small: {} }, ...overrides },
+    } });
+    const seen: { model: string; native?: string; route: string | null }[] = [];
+    const runtime = createModelRuntime(cfg, { fetch: async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      seen.push({ model: body.model, native: body.prompt_cache_key, route: new Headers(init?.headers).get(header) });
+      return Response.json(protocol === "openai-responses"
+        ? { status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }] }
+        : { choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] });
+    } });
+    await runtime.complete(request, { cacheAffinity: new SessionCacheAffinity().scope("owner", "session") });
+    assert.equal(seen.length, 1);
+    return seen[0];
+  };
+
+  test(`${protocol} preserves a static provider route without adding a second key`, async () => {
+    const result = await send({ headers: { "X-PilotDeck-CACHE-Key": "fixed" } });
+    assert.deepEqual(result, { model: "small", native: undefined, route: "fixed" });
+  });
+
+  test(`${protocol} respects native default exceptions when extraBody remaps the model`, async () => {
+    const remap = (options: Record<string, unknown>) => send({
+      extraBody: { model: "wire" }, cacheAffinity: { enabled: true, defaultMethod: "prompt_cache_key", ...options },
+    });
+    for (const id of ["small", "wire"]) {
+      assert.deepEqual(await remap({ disabledModels: [id] }), { model: "wire", native: undefined, route: null });
+    }
+    const result = await remap({ methods: { small: "header" } });
+    assert.equal(result.native, undefined);
+    assert.ok(result.route);
+    assert.ok((await remap({})).native);
+  });
+}
+
 test("32 concurrent owners stay on their simulated channels over 20 turns", async () => {
   const routes = new Map<string, number>();
   const cfg = config();
@@ -114,3 +156,44 @@ test("32 concurrent owners stay on their simulated channels over 20 turns", asyn
   assert.equal(routes.size, 32);
   assert.equal(new Set(routes.values()).size, 4);
 });
+
+for (const protocol of ["openai", "openai-responses", "anthropic"]) {
+  test(`${protocol} sends exactly one scoped affinity field and preserves explicit identities`, async () => {
+    const anthropic = protocol === "anthropic";
+    const cfg = parseModelConfig({ providers: {
+      gateway: { protocol, url: "https://example.test/v1", apiKey: "fixture", models: { small: {}, large: {} },
+        cacheAffinity: { enabled: true, header: "X-Route", methods: { small: anthropic ? "metadata.user_id" : "prompt_cache_key" } } },
+    } });
+    const scope = new SessionCacheAffinity().scope("private-owner", "session");
+    const seen: { key?: string; route: string | null }[] = [];
+    const runtime = createModelRuntime(cfg, { fetch: async (_url, init) => {
+      const body = JSON.parse(String(init?.body));
+      const route = new Headers(init?.headers).get("X-Route");
+      assert.doesNotMatch(String(init?.body), /private-owner/);
+      assert.equal(anthropic ? body.prompt_cache_key : body.metadata?.user_id, undefined);
+      seen.push({ key: anthropic ? body.metadata?.user_id : body.prompt_cache_key, route });
+      if (route || seen.length <= 2) assert.equal(init?.redirect, "error");
+      if (anthropic) return Response.json({ type: "message", content: [{ type: "text", text: "ok" }], stop_reason: "end_turn" });
+      if (protocol === "openai-responses") {
+        assert.equal(body.store, false);
+        assert.equal(body.previous_response_id, undefined);
+        return Response.json({ status: "completed", output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }] });
+      }
+      return Response.json({ choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] });
+    } });
+    const options = { cacheAffinity: scope };
+    await runtime.complete(request, options);
+    await runtime.complete(request, options);
+    await runtime.complete(request);
+    await runtime.complete({ ...request, model: "large" }, options);
+    cfg.providers.gateway.extraBody = anthropic ? { metadata: { user_id: "existing" } } : { prompt_cache_key: "existing" };
+    await runtime.complete(request, options);
+    assert.match(seen[0].key!, /^[a-f0-9-]{36}$/);
+    assert.deepEqual(seen[1], seen[0]);
+    assert.deepEqual(seen[2], { key: undefined, route: null });
+    assert.equal(seen[0].route, null);
+    assert.equal(seen[3].key, undefined);
+    assert.ok(seen[3].route && seen[3].route !== seen[0].key);
+    assert.deepEqual(seen[4], { key: "existing", route: null });
+  });
+}

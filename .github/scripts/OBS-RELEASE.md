@@ -10,12 +10,14 @@ OBS_RETENTION_ENABLED and OBS_DELETE_CHECK_ENABLED false; deletion permission
 is not required to upload assets or overwrite the latest pointer.
 
 All assets are locally verified before broker credentials are requested. The
-gate requires ten payloads and all eight compatibility YML files. New releases
-derive YML from `release.json`; old releases remain valid if their files and
-checksums agree. Every asset, including ZIP, YML, JSON and checksums, is mirrored.
+gate requires five payloads, two blockmaps and four compatibility YML files
+derived from `release.json`. OBS repair also accepts a complete historical set
+of ten payloads and eight feeds with any required blockmaps (`--allow-legacy`).
+Every asset, including ZIP, YML, JSON and checksums, is mirrored.
 Missing YML aborts before credentials or upload; it is never silently omitted.
 The production entry reuses the tested AWS runner, virtual-host settings and seekable
-temporary-file readback. All operations run serially within the shorter of
+temporary-file readback. Up to two assets are read back in parallel. Uploads and
+latest-pointer operations stay serial. All operations share the shorter of
 50 minutes and the remaining credential lifetime minus two minutes.
 Listing, backup and readback can run up to three CLI attempts on timeout or
 client/network failure. Each attempt has at most five minutes. The entire read
@@ -40,8 +42,9 @@ release revision. GitHub is visible while OBS synchronizes. Desktop download
 readiness checks and same-version fallback handle that interval.
 
 PilotDeck/latest.json keeps the website contract: tag, published_at and assets
-with name, size and public OBS url. It lists user installers only: DMG, EXE, DEB
-and RPM. ZIPs remain in the version directory and full `release.json` for updates.
+with name, size and public OBS url. It lists DMG, EXE and DEB installers.
+Historical versions can also include RPMs. ZIPs remain in the version directory
+and full `release.json` for updates.
 The prior pointer is backed up before writes;
 the new JSON is written with application/json and no-store then read back.
 resolved-release.json, previous-latest.json, published-latest.json and logs are
@@ -53,7 +56,7 @@ credentials or raw AWS service errors.
 After normal PR review and merge, dispatch release-to-obs.yml on main twice.
 Record the pinned tag in each run; if a new formal release appears between runs,
 repeat until two successful runs cover the same tag. Confirm exact release names,
-sizes and content, then confirm the public website version and all eight installer
+sizes and content, then confirm the public website version and all installer
 URLs with read-only requests (do not emit download telemetry). Only after this
 acceptance set OBS_SYNC_ENABLED=true. Record both run links and elapsed times.
 

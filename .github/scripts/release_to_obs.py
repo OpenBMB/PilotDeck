@@ -11,8 +11,9 @@ import tempfile
 import time
 from urllib.parse import quote
 
-from obs_sync_debug import AWS, BUCKET, OperationFailure, configure, credentials, local_hashes, log, s3, verify_one
+from obs_sync_debug import AWS, BUCKET, OperationFailure, configure, credentials, local_hashes, log, s3, verify_all, verify_one
 
+READBACK_WORKERS = 2
 LATEST = "PilotDeck/latest.json"
 
 
@@ -44,7 +45,7 @@ def verify_production_assets(directory):
     # Mandatory for scheduled repairs as well as the immediate release pipeline:
     # absent/mismatched legacy feeds must never reach the public pointer.
     verifier = Path(__file__).resolve().parents[2] / 'apps/desktop/scripts/verify-release-assets.mjs'
-    subprocess.run(['node', str(verifier), str(directory.resolve())], check=True)
+    subprocess.run(['node', str(verifier), str(directory.resolve()), '--allow-legacy'], check=True)
 
 
 def release_objects(aws, prefix, sizes, stage):
@@ -61,8 +62,8 @@ def release_objects(aws, prefix, sizes, stage):
 
 def upload_missing(aws, prefix, directory, sizes, hashes):
     present = release_objects(aws, prefix, sizes, "list-existing")
-    for name in sorted(present):
-        verify_one(aws, prefix + name, hashes[name], sizes[name])
+    if present:
+        verify_all(aws, prefix, {name: hashes[name] for name in sorted(present)}, sizes)
     log("upload-plan", existing=len(present), missing=len(sizes) - len(present))
     # A fresh GitHub download has a newer mtime even when the bytes match.
     # Copy only missing keys, with the runner's normal per-object timeout.
@@ -107,8 +108,7 @@ def publish(aws, release, directory, hashes):
     upload_missing(aws, prefix, directory, sizes, hashes)
     if release_objects(aws, prefix, sizes, "list") != sizes.keys():
         raise RuntimeError("OBS release names or sizes differ")
-    for name, expected in hashes.items():
-        verify_one(aws, prefix + name, expected, sizes[name])
+    verify_all(aws, prefix, hashes, sizes)
     manifest = json.dumps(website_manifest(release)).encode()
     Path("published-latest.json").write_bytes(manifest)
     try:
@@ -133,7 +133,7 @@ def main():
     hashes = local_hashes(release, directory)
     auth = credentials(os.environ.get("OBS_CREDENTIALS_BEARER_TOKEN", ""), "n00069-minicpm-5-0-pilotdeck",
                        session_name="pilotdeck-production-sync")
-    aws = AWS(auth, minutes=50, workers=1)
+    aws = AWS(auth, minutes=50, workers=READBACK_WORKERS)
     started = time.monotonic()
     try:
         with tempfile.TemporaryDirectory() as temporary:

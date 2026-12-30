@@ -10,6 +10,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { withPythonPreparation } from './prepare-python.mjs';
 import fileCopy from './copy-files.cjs';
 import { includeRuntimeEntry } from './build-inputs.mjs';
 import { dirname, relative, resolve } from "node:path";
@@ -21,6 +22,7 @@ import {
   resolvePlaywrightInstallMode,
   resolvePlaywrightMirrorMode,
 } from "./download-playwright-browsers.mjs";
+import { officialInstallEnv } from "../../../src/extension/plugins/builtin/browser-use/scripts/playwright-archives.mjs";
 
 const { copyFilesSync: cpSync } = fileCopy;
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -341,7 +343,7 @@ function installRuntimePlaywrightBrowser() {
   runRuntimeNode(
     args,
     runtimeRoot,
-    withBundledNodeEnv(withBundledPlaywrightEnv()),
+    officialInstallEnv(withBundledNodeEnv(withBundledPlaywrightEnv())),
   );
   pruneRuntimePlaywrightBrowsers(browserSet);
 }
@@ -517,30 +519,31 @@ function rewriteUiServerSourceImports(serverRoot) {
 }
 
 run(process.execPath, [resolve(desktopRoot, "scripts", "download-node.mjs")], desktopRoot);
-run(process.execPath, [resolve(desktopRoot, "scripts", "prepare-python.mjs")], desktopRoot);
-if (process.platform === "linux") {
-  run(process.execPath, [resolve(desktopRoot, "scripts", "prepare-electron.mjs")], desktopRoot);
-}
-run(process.execPath, [resolve(desktopRoot, "scripts", "download-cua-driver.mjs")], desktopRoot);
-assertBundledNodeRuntime();
-if (process.platform === "win32") {
-  run(process.execPath, [resolve(desktopRoot, "scripts", "download-git-bash.mjs")], desktopRoot);
-}
-
-if (process.env.PILOTDECK_DESKTOP_SKIP_RUNTIME_BUILD !== "1") {
-  runPnpm(["--dir", repoRoot, "run", "build"]);
-  if (process.env.PILOTDECK_DESKTOP_PREBUILT_UI === "true") {
-    // Cross-platform CI already verified the renderer for this SHA and version.
-    // The Gateway, computer use driver and native modules still build locally.
-    run(process.execPath, [resolve(repoRoot, "scripts/check-ui-build-graph.mjs")], repoRoot);
-  } else {
-    runPnpm(
-      ["--dir", repoRoot, "--filter", "pilotdeck-ui", "run", "build"],
-      repoRoot,
-      { ...process.env, VITE_PILOTDECK_DESKTOP_BUILD: DESKTOP_BUILD },
-    );
+await withPythonPreparation(desktopRoot, () => {
+  if (process.platform === "linux") {
+    run(process.execPath, [resolve(desktopRoot, "scripts", "prepare-electron.mjs")], desktopRoot);
   }
-}
+  run(process.execPath, [resolve(desktopRoot, "scripts", "download-cua-driver.mjs")], desktopRoot);
+  assertBundledNodeRuntime();
+  if (process.platform === "win32") {
+    run(process.execPath, [resolve(desktopRoot, "scripts", "download-git-bash.mjs")], desktopRoot);
+  }
+
+  if (process.env.PILOTDECK_DESKTOP_SKIP_RUNTIME_BUILD !== "1") {
+    runPnpm(["--dir", repoRoot, "run", "build"]);
+    if (process.env.PILOTDECK_DESKTOP_PREBUILT_UI === "true") {
+      // Cross-platform CI already verified the renderer for this SHA and version.
+      // The Gateway, computer use driver and native modules still build locally.
+      run(process.execPath, [resolve(repoRoot, "scripts/check-ui-build-graph.mjs")], repoRoot);
+    } else {
+      runPnpm(
+        ["--dir", repoRoot, "--filter", "pilotdeck-ui", "run", "build"],
+        repoRoot,
+        { ...process.env, VITE_PILOTDECK_DESKTOP_BUILD: DESKTOP_BUILD },
+      );
+    }
+  }
+});
 
 const sourceRequired = [
   resolve(repoRoot, "dist", "src", "cli", "pilotdeck.js"),

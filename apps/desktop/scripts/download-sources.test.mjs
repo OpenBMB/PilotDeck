@@ -3,9 +3,13 @@ import {
   existsSync,
   mkdtempSync,
   mkdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { randomBytes } from "node:crypto";
+import http from "node:http";
+import https from "node:https";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -22,6 +26,7 @@ import {
   resolvePlaywrightInstallMode,
   resolvePlaywrightMirrorMode,
 } from "./download-playwright-browsers.mjs";
+import { installBrowserArchives, officialInstallEnv } from "../../../src/extension/plugins/builtin/browser-use/scripts/playwright-archives.mjs";
 
 const fakeBrowsersJson = {
   browsers: [
@@ -219,6 +224,89 @@ test("buildPlaywrightBrowserPlan uses win64 archives for Windows ARM64 preinstal
   }
 });
 
+test("official installs use a compatible Ubuntu ARM64 download only for 26.04 without an override", () => {
+  const host = { platform: "linux", arch: "arm64", osRelease: 'ID=ubuntu\nVERSION_ID="26.04"\n' };
+  const env = { PLAYWRIGHT_BROWSERS_PATH: "0" };
+  assert.deepEqual(officialInstallEnv(env, host), { ...env, PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: "ubuntu24.04-arm64" });
+  assert.equal(officialInstallEnv(env, { ...host, arch: "x64" }), env);
+  assert.equal(officialInstallEnv(env, { ...host, osRelease: "ID=ubuntu\nVERSION_ID=24.04" }), env);
+  assert.equal(officialInstallEnv(env, { ...host, osRelease: "ID=debian\nVERSION_ID=13" }), env);
+  const custom = { PLAYWRIGHT_HOST_PLATFORM_OVERRIDE: "debian13-arm64" };
+  assert.equal(officialInstallEnv(custom, host), custom);
+});
+
+test("Linux ARM64 uses Playwright revisions for Chromium, its headless shell and FFmpeg", () => {
+  const options = {
+    browsersJson: fakeBrowsersJson, platform: "linux", arch: "arm64",
+    env: { PILOTDECK_DESKTOP_PLAYWRIGHT_INSTALL_MODE: "preinstall" },
+  };
+  const browser = buildPlaywrightBrowserPlan(options);
+  assert.equal(browser.length, 1);
+  assert.equal(browser[0].archiveName, "chromium-linux-arm64.zip");
+  assert.equal(browser[0].url, "https://cdn.npmmirror.com/binaries/playwright/builds/chromium/1224/chromium-linux-arm64.zip");
+  assert.deepEqual(buildPlaywrightBrowserPlan({ ...options, env: {} }), []);
+
+  const full = buildPlaywrightBrowserPlan({ ...options, env: {
+    ...options.env,
+    PILOTDECK_DESKTOP_PLAYWRIGHT_BROWSER_SET: "full",
+    PILOTDECK_DESKTOP_PLAYWRIGHT_CHROME_BASE_URL: "https://example.com/pw/",
+    PILOTDECK_DESKTOP_PLAYWRIGHT_FFMPEG_BASE_URL: "https://example.com/media",
+  } });
+  assert.deepEqual(full.map(item => item.url), [
+    "https://example.com/pw/builds/chromium/1224/chromium-linux-arm64.zip",
+    "https://example.com/pw/builds/chromium/1224/chromium-headless-shell-linux-arm64.zip",
+    "https://example.com/media/builds/ffmpeg/1011/ffmpeg-linux-arm64.zip",
+  ]);
+  assert.deepEqual(full.map(item => item.directoryName), ["chromium-1224", "chromium_headless_shell-1224", "ffmpeg-1011"]);
+  assert.ok(full.every(item => !item.fallbackUrl));
+  assert.equal(buildPlaywrightBrowserPlan({ ...options, arch: "x64" })[0].archiveName, "chrome-linux64.zip");
+});
+
+test("Linux ARM64 retries a missing public mirror archive once and respects private sources", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "pilotdeck-linux-browser-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const archive = join(root, "fixture.zip");
+  const payload = randomBytes(2 * 1024 * 1024);
+  createZipArchive(archive, "chromium", payload);
+  const requests = [];
+  // Keep the installer on loopback and serve the redirected ZIP over a real socket.
+  const server = http.createServer((req, res) => {
+    if (req.url === "/cdn") {
+      res.writeHead(302, { location: origin + "/archive" }).end();
+    } else if (req.url === "/archive") {
+      res.writeHead(200, { connection: "close" }).end(readFileSync(archive));
+    } else {
+      res.writeHead(404).end();
+    }
+  });
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  t.mock.method(https, "get", (url, callback) => {
+    requests.push(url.href);
+    const path = url.hostname === "cdn.playwright.dev" ? "/cdn" : "/missing";
+    return http.get(origin + path, callback);
+  });
+  const install = (env = {}, archiveDir) => {
+    const plan = buildPlaywrightBrowserPlan({
+      browsersJson: fakeBrowsersJson, platform: "linux", arch: "arm64",
+      env: { PILOTDECK_DESKTOP_PLAYWRIGHT_INSTALL_MODE: "preinstall", ...env },
+    });
+    return installBrowserArchives(plan, join(root, "browsers"), join(root, "tmp"), archiveDir);
+  };
+  await assert.rejects(install({}, root), /archive not found/);
+  assert.deepEqual(requests, []);
+  await assert.rejects(install({ PILOTDECK_DESKTOP_PLAYWRIGHT_CHROME_BASE_URL: "https://mirror.test" }), /404/);
+  await install();
+  const path = "/builds/chromium/1224/chromium-linux-arm64.zip";
+  assert.deepEqual(requests, [
+    "https://mirror.test" + path,
+    "https://cdn.npmmirror.com/binaries/playwright" + path,
+    "https://cdn.playwright.dev/dbazure/download/playwright" + path,
+  ]);
+  assert.ok(readFileSync(join(root, "browsers", "chromium-1224", "chromium.txt")).equals(payload));
+});
+
 test("installMirroredPlaywrightBrowsers installs from local archive dir", async () => {
   const root = mkdtempSync(join(tmpdir(), "pilotdeck-playwright-archives-"));
   try {
@@ -302,11 +390,16 @@ test("installMirroredPlaywrightBrowsers skips already installed browsers", async
   }
 });
 
-function createZipArchive(archivePath, label) {
+function createZipArchive(archivePath, label, contents = label) {
   const payloadDir = mkdtempSync(join(tmpdir(), "pilotdeck-playwright-payload-"));
   try {
-    writeFileSync(resolve(payloadDir, `${label}.txt`), label);
-    const result = spawnSync("tar", ["-acf", archivePath, "-C", payloadDir, "."], {
+    writeFileSync(resolve(payloadDir, `${label}.txt`), contents);
+    // GNU tar creates a tarball even when the destination is named .zip.
+    const linux = process.platform === "linux";
+    const result = spawnSync(linux ? "zip" : "tar", linux
+      ? ["-q", archivePath, label + ".txt"]
+      : ["-acf", archivePath, "-C", payloadDir, "."], {
+      cwd: payloadDir,
       stdio: "ignore",
       windowsHide: process.platform === "win32",
       env: { ...process.env, LANG: "C", LC_ALL: "C" },

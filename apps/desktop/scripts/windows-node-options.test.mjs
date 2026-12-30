@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const require = createRequire(import.meta.url);
 
@@ -36,8 +37,18 @@ test('packaged Electron reaches app startup despite an unsupported global NODE_O
     assert.equal(fs.existsSync(marker), false);
     const { flipFuses, getCurrentFuseWire, FuseVersion, FuseV1Options } = createRequire(require.resolve('electron-builder'))('@electron/fuses');
     const configuration = require('../package.json').build.electronFuses;
-    await flipFuses(executable, { version: FuseVersion.V1,
-      [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: configuration.enableNodeOptionsEnvironmentVariable });
+    // Windows can briefly hold the executable after the baseline launch exits.
+    // Only retry opening our copy. A failed write or fuse check must still fail.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await flipFuses(executable, { version: FuseVersion.V1,
+          [FuseV1Options.EnableNodeOptionsEnvironmentVariable]: configuration.enableNodeOptionsEnvironmentVariable });
+        break;
+      } catch (error) {
+        if (error.code !== 'EBUSY' || error.syscall !== 'open' || error.path !== executable || attempt >= 5) throw error;
+        await delay(200);
+      }
+    }
     const wire = await getCurrentFuseWire(executable);
     assert.equal(String.fromCharCode(wire[FuseV1Options.EnableNodeOptionsEnvironmentVariable]), '0');
     const after = launch();

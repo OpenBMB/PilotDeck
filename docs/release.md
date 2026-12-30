@@ -26,8 +26,13 @@ and pending-run migration behavior.
 ## Bundled Python
 
 `apps/desktop/scripts/prepare-python.mjs` builds the native `resources/python-runtime`
-payload on matching Windows, macOS and Linux x64/ARM64 hosts. `scripts/python/runtime.json`
-pins CPython 3.12 and uv release archives by SHA-256. Per-target `requirements-*.txt`
+payload on Windows x64, macOS arm64 and Linux x64/arm64 hosts. Python setup
+runs alongside the desktop source build in an independent staging directory.
+Both must finish successfully before runtime assembly. `scripts/python/runtime.json`
+pins CPython 3.12 and uv release archives by SHA-256. Windows and macOS CI
+cache only these two downloads per OS, architecture and pin file. Only builds
+on `main` populate the shared archive cache. PRs restore it when available.
+A missing or mismatched archive is downloaded and verified before use. Per-target `requirements-*.txt`
 lock wheel versions and hashes; source builds and runtime downloads are not used.
 `requirements.in` defines the curated direct dependencies; `packages.json` defines the
 imports and package versions validated before packaging. Keep CPython, uv and wheel
@@ -40,7 +45,10 @@ to run `uv pip compile scripts/python/requirements.in --python <bootstrap-python
 --python-version 3.12 --python-platform <target-triple> --only-binary :all:
 --generate-hashes --no-header --no-annotate --output-file
 scripts/python/requirements-<platform>-<arch>.txt --index-url https://pypi.org/simple`
-for each target in `runtime.json`. Run the preparation script again without `--bootstrap`.
+for each supported desktop target. Use `x86_64-manylinux_2_31` or
+`aarch64-manylinux_2_31` for Linux. For macOS, set `MACOSX_DEPLOYMENT_TARGET=13.0`
+and use `aarch64-apple-darwin`. Use `x86_64-pc-windows-msvc` for Windows.
+Run the preparation script again without `--bootstrap`.
 `PILOTDECK_PYTHON_ARCHIVE` and `PILOTDECK_UV_ARCHIVE` accept local archives, and
 `PILOTDECK_PYTHON_BASE_URL` / `PILOTDECK_UV_BASE_URL` support mirrors; checksum checks
 still apply. `PILOTDECK_PYTHON_DESTINATION` selects an isolated build output.
@@ -85,8 +93,8 @@ the Python contract and simulated runtime suites in its compiled backend run.
 The shared Desktop renderer runs `test:python:contracts` when Web Regression
 does not cover them. Desktop also runs `test:python:runtime` once per selected
 OS, including ARM64-only Linux builds. Every package runs
-`test:python:native` with an explicit payload path, covering both architectures
-on macOS, Windows, Linux DEB and Linux RPM. Tests cover offline documents/data/plots, writable
+`test:python:native` with an explicit payload path on all four
+desktop targets. Tests cover offline documents/data/plots, writable
 package isolation, real shell and MCP execution, model context, and preference changes
 during a live Gateway turn. UI checks live beside the Advanced settings component.
 
@@ -107,9 +115,9 @@ guidance on keeping regression coverage focused.
 the latest unified release tag:
 
 - no production change: skip the release;
-- production change: build signed and notarized macOS installers, signed Windows
-  installers, Ubuntu DEBs, and RHEL-family RPMs for x64 and arm64, then publish one
-  dated GitHub Release;
+- production changes trigger builds of the signed and notarized macOS arm64 app,
+  the signed Windows x64 installer and Linux x64 and arm64 DEBs. These ship in
+  one dated GitHub Release.
 - repeated manual release on the same date: use `-r2`, `-r3`, and so on.
 
 Test-only and developer guide changes identified by `apps/desktop/scripts/build-inputs.mjs`
@@ -132,8 +140,11 @@ If the first Daily Release attempt fails only during builds,
 `.github/workflows/release-retry.yml` requests one automatic retry of the failed
 jobs on fresh runners. Successful platform builds and the original source SHA,
 release date, and revision are retained. Publishing proceeds after the retried
-builds succeed. Detection failures, publication failures, cancelled jobs, and
-second or later attempts are not automatically retried. The retry decision is
+builds succeed. If a failed run has a single cancelled build with no runner
+and no steps, the workflow checks GitHub's annotations. A confirmed hosted
+runner allocation failure alone triggers a retry of that job and its dependents.
+Manual cancellations, mixed failures involving cancellations, detection and
+publication failures, and second or later attempts do not qualify. The retry decision is
 recorded in the separate **Retry Release Build** workflow summary; both build
 attempts remain visible in the original run. This applies to scheduled and
 manually started Daily Release runs once the retry workflow is on `main`.
@@ -152,9 +163,9 @@ zero-based release revision. An explicitly requested existing tag is rejected.
 Each release shares one exact `main` commit across the tag, desktop installers,
 and Web source code:
 
-- Assets: macOS arm64 and x64 DMGs and update ZIPs, the Windows installer,
-  Ubuntu x64 and arm64 DEBs and RHEL-family x64 and arm64 RPMs, architecture-specific update feeds, `release.json`,
-  and `SHA256SUMS.txt`.
+- Release assets include the macOS arm64 DMG and update ZIP, Windows x64 NSIS
+  installer, Linux x64 and arm64 DEBs, ZIP and EXE blockmaps, architecture-specific
+  update feeds, `release.json` and `SHA256SUMS.txt`.
 - Web source: GitHub's automatically provided **Source code (zip)** and
   **Source code (tar.gz)** archives for the release tag. No separate Web archive
   or prebuilt deployment package is uploaded; source deployments still install
@@ -214,7 +225,7 @@ and filename-based version guessing are not supported.
 `roles` fields distinguish initial installers (`install`), updater payloads
 (`update`) and generated legacy metadata (`compatibility`). Older JSON manifests
 without these fields remain readable. The release job hashes payloads first,
-derives all eight YML feeds from those records, then records the feeds' hashes in
+derives all four YML feeds from those records, then records the feeds' hashes in
 the same JSON and checksum file. Builder-generated feeds are replaced, not merged
 as a second source of release metadata.
 
@@ -224,21 +235,23 @@ New clients read JSON directly; the feed column documents compatibility for olde
 | Client | Update payload | Feed |
 | --- | --- | --- |
 | macOS arm64 | arm64 ZIP | `latest-arm64-mac.yml` |
-| macOS x64 (including Rosetta) | x64 ZIP | `latest-x64-mac.yml` |
 | Windows x64 | x64 setup EXE | `latest-x64.yml` |
-| Windows arm64 | arm64 setup EXE | `latest-arm64.yml` |
-| Ubuntu x64 | x64 DEB | `latest-linux.yml` |
-| Ubuntu arm64 | arm64 DEB | `latest-linux-arm64.yml` |
-| RHEL-family x64 | x64 RPM | `latest-rpm-linux.yml` |
-| RHEL-family arm64 | arm64 RPM | `latest-rpm-linux-arm64.yml` |
+| Linux x64 | x64 DEB | `latest-linux.yml` |
+| Linux arm64 | arm64 DEB | `latest-linux-arm64.yml` |
+
+An x64 Mac build (including one running under Rosetta), a Windows arm64 build
+or an RPM installation has no matching update. Clients must never switch
+architectures or package managers automatically. OBS repairs may still verify
+a complete historical release with ten payloads and eight feeds using
+`--allow-legacy`. New publication always enforces the four targets above.
 
 The release download table and OBS website pointer list DMGs for Mac users.
 ZIPs remain in the full release assets for native automatic updates, including
-old clients; GitHub's raw Assets list still exposes them. CI verifies all ten
-payloads and eight generated feeds before publication and again before OBS sync.
-New releases also publish the four external `.exe.blockmap` and `.zip.blockmap`
-files. They are checksummed compatibility assets, not installer choices; the
-eight legacy YML feeds retain their existing shape. Release verification requires
+older clients. GitHub's raw Assets list still exposes them. CI verifies all five
+payloads and four generated feeds before publication and again before OBS sync.
+New releases also publish the two external `.exe.blockmap` and `.zip.blockmap`
+files. They carry checksums and stay out of the installer list. The four
+legacy YML feeds retain their existing shape. Release verification requires
 nonempty gzip v2 maps with valid block sizes covering the corresponding payload.
 GitHub publication and OBS synchronization include these files before promoting
 the release pointer. Older manifests without differential metadata remain valid
@@ -249,7 +262,7 @@ for repair and installed-client compatibility.
 The additive `release.json` boolean `differentialUpdates: true` enables best-effort
 block reuse on Windows NSIS and macOS ZIP updates when the selected architecture
 has a checksummed blockmap. Missing/false/unknown capability values, incompatible
-maps and Linux DEB/RPM targets retain full downloads. The client still reconstructs
+maps and Linux DEB targets retain full downloads. The client still reconstructs
 one complete package, verifies SHA-512 and SHA-256, and uses the same native
 installer and signature policy. This reduces network transfer, not the staging
 space or necessarily the extraction/install time. Shell and runtime versions
@@ -401,8 +414,7 @@ releases can update automatically. A release without the required update feed
 or matching payload disables the action with an explanation.
 
 Changes to this flow require a real old-version-to-new-version install test on
-macOS arm64, macOS x64 (including Rosetta), Windows x64, Ubuntu x64, and Ubuntu
-arm64. Unit and packaging
+macOS arm64, Windows x64, Ubuntu x64 and Ubuntu arm64. Unit and packaging
 tests alone do not establish that signing, elevation, replacement and relaunch
 work on those systems.
 
@@ -425,10 +437,13 @@ macOS:
 - `APPLE_TEAM_ID`
 - `MACOS_KEYCHAIN_PASSWORD` (optional)
 
-The macOS jobs run in parallel on GitHub's Apple Silicon `macos-latest` and
-Intel `macos-15-intel` images. Each job fails early when the runner architecture
-does not match its installer, and verifies the Electron executable, bundled
-Node.js, and native runtime modules before uploading the DMG.
+The macOS job runs on GitHub's Apple Silicon `macos-latest` image. It checks
+the runner architecture, Electron, bundled Node.js and native modules. Native
+builds target macOS 13.0. The packaged Mach-O audit reports binaries needing
+a newer OS and fails for requirements above 14.0. Verify the complete app,
+including browser automation, on the intended OS before claiming support.
+Windows builds require native x64. Keep Windows 10 compatibility as a test
+target and verify installation, browser automation and updates on real hosts.
 
 The macOS certificate must be a Developer ID Application certificate. The
 Windows certificate requirements depend on the signing mode above. GitHub's
@@ -440,12 +455,11 @@ signature audit checks the actual release payloads independently of build tests.
 ```bash
 pnpm install --frozen-lockfile
 pnpm --filter pilotdeck-desktop test
-# Run the command matching the Mac host architecture:
+# On Apple Silicon:
 pnpm --filter pilotdeck-desktop dist:mac:arm64
-pnpm --filter pilotdeck-desktop dist:mac:x64
-# Run the following on Windows:
+# On Windows x64:
 pnpm --filter pilotdeck-desktop dist:win
-# On native Ubuntu 22.04 hosts with matching architectures:
+# In the native Debian 11 build environment, run the matching command:
 pnpm --filter pilotdeck-desktop dist:linux:x64
 pnpm --filter pilotdeck-desktop dist:linux:arm64
 ```
@@ -466,8 +480,8 @@ UI manifests, or if its committed lockfile is stale.
 ## Recovery
 
 If one architecture or platform fails, fix the credential or build issue and
-rerun the failed workflow. A release is created only after both macOS DMGs, the
-Windows installer, and both Ubuntu DEBs are downloaded and verified. For a
+rerun the failed workflow. Publication requires a verified macOS DMG and ZIP,
+Windows installer, both blockmaps, all four feeds and both Linux DEBs. For a
 deliberate additional release on the same Shanghai date, leave revision empty to select the next
 available `-rN` tag automatically.
 
@@ -489,9 +503,7 @@ pause/resume, cancellation, retry and a chunked transfer lasting more than 30 se
 without Content-Length or upstream progress events; installation is stubbed.
 
 The local differential command runs all scenarios by default. Windows x64 runs
-the shared transport and NSIS scenarios (`--suite=windows`). Windows ARM64
-checks differential reconstruction, cache fallback and publisher rejection
-(`--suite=windows-native`). Both macOS architectures exercise MacUpdater ZIP
+the shared transport and NSIS scenarios (`--suite=windows`). macOS arm64 exercises MacUpdater ZIP
 reconstruction, cache recovery and slow redirected blockmaps (`--suite=macos`).
 Each fault uses a short deadline only for the request under test. The stalled
 Range case waits for a slower, valid blockmap and verifies that the Range request
@@ -527,17 +539,14 @@ uninstall flows. Production Windows elevation/relaunch and signed macOS
 cross-version replacement still require real platform upgrade tests.
 
 Desktop and Daily Release also share the Linux workflow. Native
-Ubuntu 22.04 x64 and arm64 runners each build and install their DEB, validate
+Ubuntu 22.04 x64 and arm64 runners build their DEB in Debian 11 containers,
+check the glibc 2.31 baseline, install the DEB on the host, validate
 the launcher icon and bundled native modules, then start the installed app under
 Xvfb/X11 and headless Weston/Wayland. The smoke waits for a responsive Web UI;
 the X11 check also verifies that an application window exists. A failed matrix
 job blocks its PR check or the daily release. These headless checks do not
 exercise a full GNOME session, top-panel indicator interaction, PolicyKit
 authorization, or a published-release update and relaunch.
-
-The same Linux workflow builds RPMs on Rocky Linux 9 and verifies installation,
-native modules, the updater, and X11/Wayland startup within each RPM job. Linux
-checks are grouped by DEB and RPM, each with x64 and ARM64 variants.
 
 During packaging, the macOS hook identifies TZif data under the bundled
 Python `tzdata/zoneinfo` directory. These files are sealed as resources by
@@ -549,7 +558,7 @@ Developer ID verification, notarization and Gatekeeper assessment remain require
 for release.
 
 The macOS permission service tests use injected drivers and run once on ARM64.
-Both architectures run the packaged permission probe and native lifecycle tests.
+The same job runs the packaged permission probe and native lifecycle tests.
 The shared macOS workflow builds an ad-hoc signed application directory for PRs
 and checks its architecture, signature and packaged updater. PRs do not import
 Developer ID certificates, notarize, create DMGs/ZIPs or upload macOS release
@@ -587,11 +596,6 @@ of CIM enumeration, allowing 15 seconds per query and a bounded 60-second
 bootstrap window. Shutdown retains identity checks and native Job termination;
 startup failure reports its cause before waiting for application IPC. These
 checks do not replace an actual Windows installation/upgrade test.
-
-RPM builds and validation are documented in [RPM desktop support](redhat-desktop-support.md).
-The reusable Desktop Smoke / RPM workflow builds both architectures in Rocky Linux 9,
-checks installation and native modules on that baseline, and starts the installed
-RPM under X11 and Wayland in the same job. Both installers and feeds are release gates.
 
 ## Windows signing
 
@@ -654,14 +658,19 @@ Repository administrator setup:
    thumbprint and repeat the cloud test; retain the publisher if its CN is unchanged.
 4. After the workflow changes are on `main`, run **Windows Signing Check** for a
    small real signature/verification probe, then run the **Windows** workflow
-   with `require_windows_signing=true`. It builds both native architectures, signs
-   each EXE before generating updater hashes, and fails on invalid signatures.
+   with `require_windows_signing=true`. It builds the x64 installer, signs
+   the EXE before generating updater hashes, and fails on invalid signatures.
 5. Daily Release passes `require_windows_signing=true` and `secrets: inherit` so
    the reusable Windows job can resolve secrets from `windows-signing`. Missing or
    invalid credentials, signatures or timestamps stop the Windows job before
    artifact upload and block the entire release. PR checks retain the reusable
    workflow's unsigned default. Manual Desktop Build exposes
    `require_windows_signing` and only uploads build artifacts, never a Release.
+
+On each Windows host the unsigned NSIS install, upgrade and uninstall fixture
+runs in its own temporary project alongside runtime compilation. Both checks
+must pass before installer packaging. The signature audit still verifies the
+second installer when checking an older release that included Windows arm64.
 
 The independent published-signature audit remains a second check after release;
 it is not a substitute for the build-time signing and verification gate. Sign
@@ -673,8 +682,7 @@ this client. An activation URL alone is not sufficient; do not upload the QR ima
 to an online decoder. Confirm the backup format locally before configuring CI.
 
 Only trusted `main` runs in `OpenBMB/PilotDeck` may request signing. Dependencies,
-tests and runtime compilation run before signing secrets are injected. The two
-architecture jobs are serialized when signing to avoid consuming one TOTP twice.
+tests and runtime compilation run before signing secrets are injected.
 Credentials are scoped to the packaging step, and its temporary session cache is
 removed even on failure; it must never be cached/uploaded. Signatures are checked
 with Microsoft's verifier and must match the configured certificate. ssign v0.1.8
@@ -682,9 +690,7 @@ selects the first cloud card; accounts with several cards require a client with
 explicit certificate selection before use. The TOTP seed grants signing authority,
 so GitHub access to the environment must be controlled accordingly.
 
-Linux package signing is separate: RPM and APT repository signing use OpenPGP/GPG
-keys. This Authenticode certificate cannot be substituted for those keys. Running
-ssign on Linux signs Windows PE files, not Linux DEB/RPM packages. See
-[Certum's SignTool instructions](https://files.certum.eu/documents/manual_en/CS-Code_Signing_in_the_Cloud_Signtool_jarsigner_signing.pdf),
-[RPM signing](https://rpm.org/docs/6.1.x/man/rpmsign.1) and
+APT repository signing uses separate OpenPGP keys. The Authenticode certificate
+only covers Windows PE files. See
+[Certum's SignTool instructions](https://files.certum.eu/documents/manual_en/CS-Code_Signing_in_the_Cloud_Signtool_jarsigner_signing.pdf) and
 [APT authentication](https://manpages.debian.org/unstable/apt/apt-secure.8.en.html).

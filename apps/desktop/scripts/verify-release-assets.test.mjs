@@ -7,6 +7,8 @@ import test from 'node:test';
 import { gzipSync } from 'node:zlib';
 import { verifyReleaseAssets } from './verify-release-assets.mjs';
 
+const verifyArchive = directory => verifyReleaseAssets(directory, { allowLegacy: true });
+
 function fixture(differentialUpdates) {
   const directory = mkdtempSync(join(tmpdir(), 'pilotdeck-complete-release-'));
   const prefix = 'PilotDeck-2026.1004.0';
@@ -59,9 +61,12 @@ function replaceFeed(directory, name, contents) {
   writeFileSync(join(directory, 'SHA256SUMS.txt'), manifest.assets.map(asset => `${asset.sha256}  ${asset.name}\n`).join(''));
 }
 
-test('accepts all 10 installers and 8 feeds without changing existing filenames', () => {
+test('accepts all 10 historical installers and 8 feeds only for archive verification', () => {
   const f = fixture();
-  try { assert.deepEqual(verifyReleaseAssets(f.directory), { installers: 10, feeds: 8 }); }
+  try {
+    assert.throws(() => verifyReleaseAssets(f.directory));
+    assert.deepEqual(verifyArchive(f.directory), { installers: 10, feeds: 8 });
+  }
   finally { f.cleanup(); }
 });
 
@@ -69,10 +74,10 @@ for (const enabled of [true, false]) {
   test(`validates maps even with differentialUpdates=${enabled}`, () => {
     const f = fixture(enabled);
     try {
-      assert.deepEqual(verifyReleaseAssets(f.directory), { installers: 10, feeds: 8 });
+      assert.deepEqual(verifyArchive(f.directory), { installers: 10, feeds: 8 });
       const file = `${f.prefix}-win-x64-setup.exe.blockmap`;
       rmSync(join(f.directory, file));
-      assert.throws(() => verifyReleaseAssets(f.directory));
+      assert.throws(() => verifyArchive(f.directory));
     } finally { f.cleanup(); }
   });
 }
@@ -87,7 +92,7 @@ for (const [reason, contents] of [
     const f = fixture(true);
     try {
       replaceFeed(f.directory, `${f.prefix}-win-x64-setup.exe.blockmap`, contents);
-      assert.throws(() => verifyReleaseAssets(f.directory));
+      assert.throws(() => verifyArchive(f.directory));
     } finally { f.cleanup(); }
   });
 }
@@ -95,11 +100,11 @@ for (const [reason, contents] of [
 for (const name of ['PilotDeck-2026.1004.0-win-arm64-setup.exe', 'PilotDeck-2026.1004.0-linux-arm64.rpm', 'PilotDeck-2026.1004.0-linux-x64.rpm',
   'latest-arm64.yml', 'latest-x64.yml', 'latest-arm64-mac.yml', 'latest-x64-mac.yml',
   'latest-linux.yml', 'latest-linux-arm64.yml', 'latest-rpm-linux.yml', 'latest-rpm-linux-arm64.yml']) {
-  test(`refuses publication when ${name} is absent`, () => {
+  test(`refuses archive repair when ${name} is absent`, () => {
     const f = fixture();
     try {
       rmSync(join(f.directory, name));
-      assert.throws(() => verifyReleaseAssets(f.directory));
+      assert.throws(() => verifyArchive(f.directory));
     } finally { f.cleanup(); }
   });
 }
@@ -116,7 +121,7 @@ for (const [description, transform] of [
     try {
       const file = join(f.directory, 'latest-arm64.yml');
       replaceFeed(f.directory, 'latest-arm64.yml', transform(readFileSync(file, 'utf8')));
-      assert.throws(() => verifyReleaseAssets(f.directory));
+      assert.throws(() => verifyArchive(f.directory));
     } finally { f.cleanup(); }
   });
 }
@@ -125,6 +130,6 @@ test('refuses a stale installer even when the current packages are present', () 
   const f = fixture();
   try {
     writeFileSync(join(f.directory, 'PilotDeck-2026.1003.0-win-x64-setup.exe'), 'stale');
-    assert.throws(() => verifyReleaseAssets(f.directory), /Unexpected (installer|release files)/);
+    assert.throws(() => verifyArchive(f.directory), /Unexpected (installer|release files)/);
   } finally { f.cleanup(); }
 });

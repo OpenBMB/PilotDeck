@@ -25,7 +25,7 @@ import { buildLiteLLMContinuationRequest } from "./continuationRequest.js";
 import { requestFingerprint } from "./requestFingerprint.js";
 import { NetworkFetchError, networkFetch } from "../../network/fetch.js";
 import { providerHeaders } from "../../network/httpHeaders.js";
-import { resolveCacheHeader, type CacheAffinityContext } from "../cache/CacheAffinity.js";
+import { resolveCacheAffinity, type CacheAffinityContext } from "../cache/CacheAffinity.js";
 
 export type ModelTransport = typeof fetch;
 
@@ -776,30 +776,31 @@ async function sendProviderRequest(
     : undefined;
 
   const prepareBody = (payload: typeof body) => sanitizeProviderBody({ ...payload, ...provider.extraBody });
-  const finalBody = prepareBody(body);
-  const toolFallback = request.tools?.some(tool => tool.isToolDirectory) && usesNativeToolLoading(body)
-    ? () => {
-      rejectNativeToolLoading(provider, request.model);
-      return JSON.stringify(prepareBody(buildModelRequest(request, config)));
-    } : undefined;
-
   try {
+    const finalBody = prepareBody(body);
+    const affinity = await resolveCacheAffinity(provider, finalBody, options.cacheAffinity, request.model);
+    // Apply the same request-scoped patch to every wire variant, never the canonical request.
+    const serialize = (payload: Record<string, unknown>) =>
+      JSON.stringify(affinity?.body ? { ...payload, ...affinity.body } : payload);
+    const toolFallback = request.tools?.some(tool => tool.isToolDirectory) && usesNativeToolLoading(body)
+      ? () => {
+        rejectNativeToolLoading(provider, request.model);
+        return serialize(prepareBody(buildModelRequest(request, config)));
+      } : undefined;
     const headers = buildProviderHeaders(provider, finalBody);
-    const affinity = options.cacheAffinity && typeof finalBody.model === "string"
-      ? await resolveCacheHeader(provider, finalBody.model, options.cacheAffinity) : undefined;
-    if (affinity) headers[affinity[0]] = affinity[1];
+    if (affinity?.header) headers[affinity.header[0]] = affinity.header[1];
     const fetchOptions: RequestInit = {
       method: "POST",
       headers,
       ...(affinity && { redirect: "error" }),
-      body: JSON.stringify(finalBody),
+      body: serialize(finalBody),
       signal: requestSignal,
     };
     let usageFallbackBody: string | undefined;
     if (provider.protocol === "openai" && stream && finalBody.stream_options !== undefined
       && provider.extraBody?.stream_options === undefined) {
       const { stream_options: _usageOptions, ...fallbackBody } = finalBody;
-      usageFallbackBody = JSON.stringify(fallbackBody);
+      usageFallbackBody = serialize(fallbackBody);
     }
     return await sendWithEndpointFallback(provider, stream, transport, fetchOptions, effectiveTimeoutMs, usageFallbackBody, endpointSelection, toolFallback);
   } catch (error) {
