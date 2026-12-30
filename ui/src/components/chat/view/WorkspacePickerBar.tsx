@@ -44,10 +44,10 @@ export default function WorkspacePickerBar({
   const isGeneralSelected = !selectedProject || isGeneralProject(selectedProject);
   const isProjectSelected = Boolean(selectedProject && !isGeneralSelected);
   const selectedLabel = isGeneralSelected
-    ? t('workspacePicker.generalConversation', { defaultValue: '通用对话' })
+    ? t('workspacePicker.generalConversation', { defaultValue: 'General conversation' })
     : isProjectSelected
       ? projectDisplayName(selectedProject as Project)
-      : t('workspacePicker.select', { defaultValue: '选择工作空间' });
+      : t('workspacePicker.select', { defaultValue: 'Select workspace' });
 
   const filteredProjects = useMemo(() => {
     const needle = query.trim().toLowerCase();
@@ -170,7 +170,7 @@ export default function WorkspacePickerBar({
                 ref={searchRef}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder={t('workspacePicker.search', { defaultValue: '搜索项目' }) as string}
+                placeholder={t('workspacePicker.search', { defaultValue: 'Search projects' }) as string}
                 className="h-full min-w-0 flex-1 bg-transparent text-[13px] text-neutral-800 outline-none placeholder:text-neutral-400 dark:text-neutral-100"
               />
             </label>
@@ -189,7 +189,7 @@ export default function WorkspacePickerBar({
           >
             {filteredProjects.length === 0 ? (
               <div className="px-3 py-6 text-center text-[12px] text-neutral-400">
-                {t('workspacePicker.empty', { defaultValue: '未找到匹配的项目' })}
+                {t('workspacePicker.empty', { defaultValue: 'No matching projects' })}
               </div>
             ) : (
               filteredProjects.map((project) => {
@@ -232,7 +232,7 @@ export default function WorkspacePickerBar({
               className="flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-neutral-700 hover:bg-neutral-100 dark:text-neutral-200 dark:hover:bg-neutral-800"
             >
               <Plus className="h-4 w-4 shrink-0 text-neutral-500" strokeWidth={1.8} />
-              <span>{t('workspacePicker.newProject', { defaultValue: '新建项目' })}</span>
+              <span>{t('workspacePicker.newProject', { defaultValue: 'New project' })}</span>
             </button>
             <button
               type="button"
@@ -247,7 +247,7 @@ export default function WorkspacePickerBar({
             >
               <MessageSquare className="h-4 w-4 shrink-0 text-neutral-500" strokeWidth={1.8} />
               <span className="min-w-0 flex-1 truncate">
-                {t('workspacePicker.generalConversation', { defaultValue: '通用对话' })}
+                {t('workspacePicker.generalConversation', { defaultValue: 'General conversation' })}
               </span>
               {isGeneralSelected ? <Check className="h-4 w-4 shrink-0 text-neutral-500" strokeWidth={2} /> : null}
             </button>

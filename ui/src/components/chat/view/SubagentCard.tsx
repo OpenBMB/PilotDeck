@@ -68,7 +68,7 @@ export default function SubagentCard({
       return { icon: 'running' as const, text: text || t('subagent.status.thinking') };
     }
     if (sessionRuntimeState === 'running' && !subagentId) {
-      return { icon: 'running' as const, text: t('subagent.status.connecting', '连接中…') };
+      return { icon: 'running' as const, text: t('subagent.status.connecting') };
     }
     if (currentTool) {
       return { icon: 'running' as const, text: t('subagent.status.executingTool', { toolName: currentTool.toolName }) };

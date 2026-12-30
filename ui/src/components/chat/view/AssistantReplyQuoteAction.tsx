@@ -134,7 +134,7 @@ export default function AssistantReplyQuoteAction() {
         setAction(null);
       }}
     >
-      {t('replyQuotes.addToChat', { defaultValue: '添加到PilotDeck对话' })}
+      {t('replyQuotes.addToChat', { defaultValue: 'Add to PilotDeck chat' })}
     </button>,
     document.body,
   );
