@@ -141,7 +141,8 @@ export class McpRuntime {
               results.push({ serverId: client.spec.id, status: client.getStatus() });
             } catch (err) {
               const error = err instanceof Error ? err.message : String(err);
-              results.push({ serverId: client.spec.id, status: "error", error });
+              const status = client.getStatus() === "needs-auth" ? "needs-auth" : "error";
+              results.push({ serverId: client.spec.id, status, error });
             }
           }
         })(),
