@@ -4,6 +4,30 @@ import { isValidImageColorAnswer, probeModelConnection } from './modelConnection
 afterEach(() => vi.restoreAllMocks());
 
 describe('model connection probe request formats', () => {
+  it('uses max_completion_tokens for the official OpenAI API', async () => {
+    let requestBody;
+    vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
+      requestBody = JSON.parse(options.body);
+      return { ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify({ choices: [{ message: { content: '1' } }] }) };
+    }));
+    const result = await probeModelConnection({ protocol: 'openai', baseUrl: 'https://api.openai.com/v1', apiKey: 'key', model: 'gpt-6-sol' });
+    expect(result).toMatchObject({ ok: true, endpointUrl: 'https://api.openai.com/v1/chat/completions' });
+    expect(requestBody.max_completion_tokens).toBe(4096);
+    expect(requestBody).not.toHaveProperty('max_tokens');
+  });
+
+  it('keeps max_tokens for OpenAI-compatible APIs', async () => {
+    let requestBody;
+    vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
+      requestBody = JSON.parse(options.body);
+      return { ok: true, status: 200, statusText: 'OK', text: async () => JSON.stringify({ choices: [{ message: { content: '1' } }] }) };
+    }));
+    const result = await probeModelConnection({ protocol: 'openai', baseUrl: 'https://api.example.test/v1', apiKey: 'key', model: 'compatible-model' });
+    expect(result).toMatchObject({ ok: true, endpointUrl: 'https://api.example.test/v1/chat/completions' });
+    expect(requestBody.max_tokens).toBe(4096);
+    expect(requestBody).not.toHaveProperty('max_completion_tokens');
+  });
+
   it.each([
     ['red', true],
     ['**red**', true],

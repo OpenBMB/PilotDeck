@@ -163,7 +163,15 @@ function classifyProbeError(detail, status) {
   return 'ENDPOINT_UNREACHABLE';
 }
 
-function requestFor({ protocol, apiKey, model, image, maxTokens, imageProbe }) {
+function isOfficialOpenAIBaseUrl(baseUrl) {
+  try {
+    return new URL(String(baseUrl || '').trim().toLowerCase()).hostname === 'api.openai.com';
+  } catch {
+    return false;
+  }
+}
+
+function requestFor({ protocol, baseUrl, apiKey, model, image, maxTokens, imageProbe }) {
   const text = image ? imageProbe.prompt : 'Reply exactly: 1';
   const imageData = imageProbe?.data;
   if (protocol === 'google') {
@@ -192,7 +200,7 @@ function requestFor({ protocol, apiKey, model, image, maxTokens, imageProbe }) {
   }
   return {
     headers: { ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}), 'content-type': 'application/json' },
-    body: { model, max_tokens: maxTokens, messages: [{ role: 'user', content: image
+    body: { model, ...(isOfficialOpenAIBaseUrl(baseUrl) ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens }), messages: [{ role: 'user', content: image
       ? [{ type: 'text', text }, { type: 'image_url', image_url: { url: `data:image/png;base64,${imageData}` } }]
       : text }] },
   };
@@ -211,7 +219,7 @@ export async function probeModelConnection({ protocol, baseUrl, endpointUrl, api
   const imageProbe = image ? createImageCapabilityProbe() : null;
   try {
     const urls = endpointUrl ? [endpointUrl] : buildProviderChatEndpointCandidates({ protocol, baseUrl, model });
-    const request = requestFor({ protocol, apiKey, model, image, maxTokens, imageProbe });
+    const request = requestFor({ protocol, baseUrl, apiKey, model, image, maxTokens, imageProbe });
     let last = null;
     for (const url of urls) {
       const response = await networkFetch(url, {

@@ -21,7 +21,8 @@ import { hasSpeedMapping, mapSpeedToOpenAIServiceTier } from "../../request/spee
 export type OpenAIRequestBody = {
   model: string;
   messages: OpenAIMessage[];
-  max_tokens: number;
+  max_tokens?: number;
+  max_completion_tokens?: number;
   tools?: OpenAITool[];
   tool_choice?: unknown;
   service_tier?: "priority";
@@ -79,10 +80,13 @@ export function buildOpenAIRequest(
     messages.unshift({ role: "system", content: request.systemPrompt });
   }
 
+  const maxOutputTokens = request.maxOutputTokens ?? model.capabilities.maxOutputTokens;
   const body: OpenAIRequestBody = {
     model: request.model,
     messages,
-    max_tokens: request.maxOutputTokens ?? model.capabilities.maxOutputTokens,
+    ...(isOfficialOpenAIProvider(provider)
+      ? { max_completion_tokens: maxOutputTokens }
+      : { max_tokens: maxOutputTokens }),
     tools: request.tools?.map((tool) => toOpenAITool(tool, googleOpenAICompatible)),
     tool_choice: toOpenAIToolChoice(request.toolChoice),
     service_tier: request.speed !== undefined && model.capabilities.supportsSpeed === true
@@ -114,6 +118,17 @@ export function buildOpenAIRequest(
   }
 
   return body;
+}
+
+function isOfficialOpenAIProvider(provider: ProviderConfig | undefined): boolean {
+  if (!provider || provider.protocol !== "openai") {
+    return false;
+  }
+  try {
+    return new URL(provider.url.trim().toLowerCase()).hostname === "api.openai.com";
+  } catch {
+    return false;
+  }
 }
 
 function toOpenAIMessages(
