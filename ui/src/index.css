@@ -842,7 +842,14 @@
      (which read as a washed-out grey/green against the darker sidebar).
      Mirrors the dark canvasGradient in apps/desktop/src/appearancePalette.ts. */
   .dark .app-root {
-    background: radial-gradient(circle at center, #1A181C 0%, #141316 46%, #121113 100%);
+    /* Mirrors DARK_CANVAS_GRADIENT in apps/desktop/src/appearancePalette.ts:
+       a near-black graphite plane with three wide corner glows so the reading
+       area in the middle stays close to pure black. */
+    background-color: #111218;
+    background-image:
+      radial-gradient(ellipse 78% 62% at 100% 0%, rgba(29, 33, 56, 0.95) 0%, rgba(29, 33, 56, 0) 62%),
+      radial-gradient(ellipse 66% 56% at 100% 100%, rgba(27, 25, 42, 0.9) 0%, rgba(27, 25, 42, 0) 66%),
+      radial-gradient(ellipse 62% 52% at 0% 100%, rgba(26, 23, 27, 0.92) 0%, rgba(26, 23, 27, 0) 64%);
   }
 
   .user-message-bubble {

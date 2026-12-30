@@ -139,7 +139,9 @@ html:is([data-desktop-platform="win32"], [data-desktop-platform="linux"]) {
 html:is([data-desktop-platform="win32"], [data-desktop-platform="linux"]) .sidebar-brand-row {
   display: flex;
   align-items: flex-start;
-  padding-top: calc(var(--desktop-caption-height) + var(--desktop-content-gap));
+  /* Nudge the wordmark down so the gap to the caption menu bar above reads the
+     same as the gap to the first quick action below; the row keeps its height. */
+  padding-top: calc(var(--desktop-caption-height) + var(--desktop-content-gap) + 4px);
   box-sizing: border-box;
   height: calc(46px + var(--desktop-caption-height) + var(--desktop-content-gap));
 }
@@ -147,10 +149,11 @@ html:is([data-desktop-platform="win32"], [data-desktop-platform="linux"]) .app-m
   margin-top: calc(var(--desktop-caption-height) + var(--desktop-content-gap));
 }
 /* The caption strip leaves too little air above the workspace title on
-   Windows/Linux, so the header row grows with its content centred. The sidebar
-   brand block starts on the same line as the main surface edge above. */
+   Windows/Linux, so the header row keeps a compact band that still centres the
+   title and its meta line. The sidebar brand block starts on the same line as
+   the main surface edge above. */
 html:is([data-desktop-platform="win32"], [data-desktop-platform="linux"]) .workspace-header {
-  height: 88px;
+  height: 52px;
 }
 /* Additional breathing room between the header rule and the workspace body. */
 html:is([data-desktop-platform="win32"], [data-desktop-platform="linux"]) .workspace-body {
@@ -167,6 +170,9 @@ html:is([data-desktop-platform="win32"], [data-desktop-platform="linux"]) .setti
 }
 html:is([data-desktop-platform="win32"], [data-desktop-platform="linux"]) .settings-main {
   margin-top: var(--desktop-caption-height);
+  /* Breadcrumb row matches the sidebar brand block (46px under the caption) so
+     the two hairlines below the caption land on the same y. */
+  grid-template-rows: 46px minmax(0, 1fr);
 }
 /* The inset belongs to #root so the first child's top margin cannot collapse
    through it and make the document taller than the window. */

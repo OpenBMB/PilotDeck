@@ -16,7 +16,9 @@ html[data-appearance] :is(.project-sidebar, .settings-sidebar) {
   color: var(--pd-sidebar-ink);
 }
 html[data-appearance].dark :is(.project-sidebar, .settings-sidebar) {
-  background: transparent;
+  /* The rail is a deeper, flatter black than the canvas so the corner glows
+     read as belonging to the reading surface, not to the navigation. */
+  background: #0e0f14;
   background-image: none;
 }
 /* Customized light mode: unified diamond gradient backdrop through translucent shell */

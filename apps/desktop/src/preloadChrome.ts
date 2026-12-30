@@ -118,9 +118,9 @@ export function installWindowChrome(
       html[data-desktop-platform] { --desktop-caption-height:${platform === 'darwin' ? MAC_CAPTION_HEIGHT : WINDOWS_CAPTION_HEIGHT}px;
         --desktop-caption-bg:#F4F0FE; --desktop-caption-fg:#262626; --desktop-bg:#fff; --desktop-caption-border:#e2dff3;
         --desktop-top-inset:var(--desktop-caption-height); }
-      html[data-desktop-dark] { --desktop-caption-bg:#121113; --desktop-caption-fg:#e5e5e5; --desktop-bg:#0a0a0a; --desktop-caption-border:#262626; }
+      html[data-desktop-dark] { --desktop-caption-bg:transparent; --desktop-caption-fg:#e5e5e5; --desktop-bg:#111218; --desktop-caption-border:#262626; }
       html[data-desktop-platform="win32"],html[data-desktop-platform="linux"] { --desktop-caption-height:${WINDOWS_CAPTION_HEIGHT}px; --desktop-caption-bg:#F4F0FE; }
-      html[data-desktop-platform="win32"][data-desktop-dark],html[data-desktop-platform="linux"][data-desktop-dark] { --desktop-caption-bg:#121113; }
+      html[data-desktop-platform="win32"][data-desktop-dark],html[data-desktop-platform="linux"][data-desktop-dark] { --desktop-caption-bg:transparent; }
       html[data-desktop-fullscreen] { --desktop-caption-height:0px; }
       html[data-desktop-integrated] { --desktop-top-inset:0px; }
       html[data-desktop-platform] body { background:var(--desktop-bg); }

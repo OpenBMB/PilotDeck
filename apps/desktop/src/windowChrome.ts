@@ -18,18 +18,22 @@ export const WINDOWS_MENUS = [
 
 /** Native buttons and HTML caption share fills. The default Windows light
  * caption is transparent so the original viewport gradient continues behind it.
- * Dark mode caption matches the canvasGradient edge (#121113) so the top strip
- * reads as a seamless extension of the main content area beneath it.
+ * Dark mode keeps the caption transparent as well: the canvas paints a graphite
+ * plane with corner glows, and a flat opaque strip would cut a visible band
+ * across the top-right glow.
  *
  * nativeOverlayColor is always transparent on Windows/Linux — the HTML caption
  * paints its own full-width background (with a bottom border that spans edge
  * to edge), and the native overlay only contributes the three window buttons. */
 export function windowPalette(dark: boolean, platform: NodeJS.Platform = process.platform, lightAppearance?: unknown) {
-  const palette = { background: dark ? '#0a0a0a' : '#ffffff', caption: platform === 'win32' || platform === 'linux' ? (dark ? '#121113' : '#F4F0FE') : (dark ? '#121113' : '#F4F0FE'), symbol: dark ? '#e5e5e5' : '#262626' };
+  // Dark captions use the 8-digit transparent hex rather than the CSS keyword:
+  // the value is forwarded to setTitleBarOverlay, which only parses hex colors.
+  const darkCaption = '#00000000';
+  const palette = { background: dark ? '#111218' : '#ffffff', caption: platform === 'win32' || platform === 'linux' ? (dark ? darkCaption : '#F4F0FE') : (dark ? darkCaption : '#F4F0FE'), symbol: dark ? '#e5e5e5' : '#262626' };
   const appearance = normalizeLightAppearance(lightAppearance);
   if (dark || isCustomizedLightAppearance(appearance)) {
     const colors = deriveAppearanceColors(appearance, dark);
-    return { background: colors.background, caption: dark ? '#121113' : colors.sidebar, symbol: colors.ink };
+    return { background: colors.background, caption: dark ? darkCaption : colors.sidebar, symbol: colors.ink };
   }
   return palette;
 }
