@@ -396,7 +396,9 @@ try {
   await checkUpdates();
   await expect.poll(() => app.evaluate(() => global.chromeTest.checks())).toBeGreaterThan(previousChecks);
   await capturePage(`${platformName}-settings.png`);
-  await command('chat');
+  // The trimmed native menu no longer offers a Chat entry; leave settings the
+  // way the app's own navigation does.
+  await page.goto('http://127.0.0.1:5187/p/demo/c/chrome-review');
   await expect(page.locator('.app-shell')).toBeVisible();
   await page.goto('http://127.0.0.1:5187/p/demo');
   await expect(page.locator('.app-shell')).toBeVisible();
@@ -420,7 +422,8 @@ try {
   expect(await pageIdentity()).toEqual(darkPageIdentity);
   await capturePage(`${platformName}-light.png`);
   if (!mac) {
-    await expect(page.locator('#pilotdeck-window-caption')).toHaveCSS('background-color', process.platform === 'win32' ? 'rgba(0, 0, 0, 0)' : 'rgb(244, 244, 245)');
+    // The light caption keeps the lavender chrome fill on both platforms.
+    await expect(page.locator('#pilotdeck-window-caption')).toHaveCSS('background-color', 'rgb(244, 240, 254)');
     await verifyOriginalContentStyle();
     await expect(page.locator('.project-sidebar')).toHaveCSS('background-image', 'none');
 
@@ -433,7 +436,7 @@ try {
         language: value, themeMode: 'light',
       });
       expect(await app.evaluate(({ nativeTheme }) => nativeTheme.themeSource)).toBe('light');
-      await command('chat');
+      await page.goto('http://127.0.0.1:5187/p/demo/c/chrome-review');
       await expect(page.locator('.app-shell')).toBeVisible();
     };
     await selectLanguage('Display Language', 'zh-CN');
@@ -456,10 +459,13 @@ try {
       Menu.getApplicationMenu().getMenuItemById('new-conversation').label,
       Menu.getApplicationMenu().getMenuItemById('help-docs').label,
     ])).toEqual(['New Conversation', 'Documentation']);
-    const safeArea = await page.locator('#pilotdeck-window-caption').evaluate(el => ({
-      left: el.getBoundingClientRect().left, right: el.getBoundingClientRect().right, width: innerWidth,
-    }));
-    expect(safeArea.left > 80 || safeArea.right < safeArea.width - 80).toBe(true);
+    // The caption surface spans the full width so its border runs edge to edge;
+    // the interactive menu entries still stop before the native window controls.
+    const safeArea = await page.locator('#pilotdeck-window-caption').evaluate(caption => {
+      const nav = caption.shadowRoot.querySelector('nav').getBoundingClientRect();
+      return { navRight: nav.right, width: innerWidth };
+    });
+    expect(safeArea.navRight).toBeLessThanOrEqual(safeArea.width - 80);
     if (process.platform === 'win32') {
       await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].maximize());
       await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].isMaximized())).toBe(true);
@@ -482,7 +488,8 @@ try {
   if (simulateFullscreen) await app.evaluate(({ BrowserWindow, nativeTheme }) => BrowserWindow.getAllWindows()[0].webContents.send('pilotdeck:window-state', { fullscreen: false, dark: nativeTheme.shouldUseDarkColors }));
   else await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setFullScreen(false));
   await expect(page.locator('html')).not.toHaveAttribute('data-desktop-fullscreen');
-  if (!mac) await expect(page.locator('.app-root')).toHaveCSS('padding-top', '32px');
+  // The caption inset now lives on the main surface rather than .app-root.
+  if (!mac) await expect(page.locator('.app-main')).toHaveCSS('margin-top', '42px');
   if (mac) expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getWindowButtonPosition())).toEqual({ x: 16, y: 18 });
   completedOnboarding = false;
   await page.reload();
