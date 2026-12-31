@@ -127,6 +127,23 @@ export function hexToHsl(color: string): string {
   if (d) { s = d / (1 - Math.abs(2 * l - 1)); h = max === r ? ((g - b) / d + (g < b ? 6 : 0)) : max === g ? (b - r) / d + 2 : (r - g) / d + 4; }
   return `${+(h * 60).toFixed(2)} ${+(s * 100).toFixed(2)}% ${+(l * 100).toFixed(2)}%`;
 }
+/** Sidebar glyphs use a washed-out tint of the theme accent instead of the
+ * accent itself. The reference purple (#4543bc → #AAA3BA) keeps the hue, keeps
+ * a third of the chroma and lifts the lightness; every other palette gets the
+ * same relative step, so all themes read equally soft. Dark mode mirrors the
+ * step downward, toward the dark chrome, so bright accents stop glowing. */
+export function washedIconColor(color: string, dark = false): string {
+  const [r, g, b] = [1, 3, 5].map(i => parseInt(color.slice(i, i + 2), 16) / 255);
+  const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min, l = (max + min) / 2;
+  const s = d ? d / (1 - Math.abs(2 * l - 1)) : 0;
+  const h = (d ? (max === r ? (g - b) / d + 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4) : 0) % 6 * 60;
+  const soft = s * .3;
+  const light = dark ? Math.max(.45, l - .184) : Math.min(.76, l + .184);
+  const chroma = (1 - Math.abs(2 * light - 1)) * soft, x = chroma * (1 - Math.abs((h / 60) % 2 - 1)), m = light - chroma / 2;
+  const [rr, gg, bb] = h < 60 ? [chroma, x, 0] : h < 120 ? [x, chroma, 0] : h < 180 ? [0, chroma, x]
+    : h < 240 ? [0, x, chroma] : h < 300 ? [x, 0, chroma] : [chroma, 0, x];
+  return '#' + [rr, gg, bb].map(v => Math.round((v + m) * 255).toString(16).padStart(2, '0')).join('');
+}
 /** The reading surface (chat, settings pages, cards, inputs) stays white like
  * the original theme. A palette only tints the window chrome: canvas, sidebar
  * and toolbars. With a wallpaper, white panels become translucent instead. */

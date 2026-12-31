@@ -16,16 +16,17 @@ function load(name) {
 }
 const { windowPalette, windowChromeOptions } = load('windowChrome');
 test('Windows and Linux use a compact caption without changing macOS geometry', () => {
-  for (const platform of ['win32', 'linux']) assert.equal(windowChromeOptions(platform, false).titleBarOverlay.height, 32);
+  for (const platform of ['win32', 'linux']) assert.equal(windowChromeOptions(platform, false).titleBarOverlay.height, 42);
   assert.equal(load('windowChrome').MAC_CAPTION_HEIGHT, 48);
   assert.equal(windowChromeOptions('darwin', false).titleBarStyle, 'hiddenInset');
 });
 test('default Windows light chrome lets the canvas through and preserves other platform palettes', () => {
   for (const platform of ['win32', 'linux', 'darwin']) {
-    assert.deepEqual(windowPalette(false, platform), { background: '#ffffff', caption: platform === 'darwin' ? '#fbfaff' : platform === 'win32' ? '#00000000' : '#f4f4f5', symbol: '#262626' });
+    assert.deepEqual(windowPalette(false, platform), { background: '#ffffff', caption: '#F4F0FE', symbol: '#262626' });
     for (const preset of ['default', 'gray', 'blue', 'mint', 'apricot', 'lavender', 'rose', 'custom']) {
       const colors = load('appearancePalette').deriveAppearanceColors(load('lightAppearance').normalizeLightAppearance({ preset }), true);
-      assert.deepEqual(windowPalette(true, platform, { preset }), { background: colors.background, caption: colors.sidebar, symbol: colors.ink });
+      // Dark captions stay transparent so the canvas corner glows show through.
+      assert.deepEqual(windowPalette(true, platform, { preset }), { background: colors.background, caption: '#00000000', symbol: colors.ink });
       assert.equal(windowChromeOptions(platform, true, { preset }).backgroundColor, colors.background);
     }
   }
@@ -38,11 +39,12 @@ test('startup overlay and published palette share colors for presets and customi
   ]) {
     const palette = windowPalette(false, 'win32', appearance);
     const options = windowChromeOptions('win32', false, appearance);
-    assert.equal(options.titleBarOverlay.color, palette.caption);
+    // The caption paints itself, so the native overlay stays fully transparent.
+    assert.equal(options.titleBarOverlay.color, '#00000000');
     assert.equal(options.titleBarOverlay.symbolColor, palette.symbol);
     assert.equal(options.backgroundColor, palette.background);
     assert.notEqual(palette.caption, '#f4f4f5');
-    assert.match(palette.caption, /^#[a-f0-9]{6}$/);
+    assert.match(palette.caption, /^#[a-f0-9]{6}$/i);
     assert.equal(windowPalette(false, 'linux', appearance).caption, palette.caption);
   }
 });

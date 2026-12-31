@@ -462,7 +462,7 @@ function MainAreaContent(props: MainAreaProps) {
       </header>
 
       {/* Body */}
-      <div className="relative z-0 min-h-0 flex-1 overflow-hidden">
+      <div className="workspace-body relative z-0 min-h-0 flex-1 overflow-hidden">
         <MainContent
           {...props}
           activeTab={displayActiveTab}

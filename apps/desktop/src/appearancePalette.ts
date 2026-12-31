@@ -9,6 +9,19 @@ function readable(color: string, backgrounds: readonly string[], toward: string)
   return result;
 }
 
+/** Dark canvas: near-black graphite plane with three wide, low-opacity corner
+ * glows (blue-violet top right, violet bottom right, faint warm grey bottom
+ * left). The reading area in the middle stays close to pure black. */
+const DARK_CANVAS = '#111218';
+/** The navigation rail keeps a deeper, flatter black than the canvas. */
+const DARK_RAIL_FILL = '#0e0f14';
+const DARK_CANVAS_GRADIENT = [
+  'radial-gradient(ellipse 78% 62% at 100% 0%, rgba(29, 33, 56, 0.95) 0%, rgba(29, 33, 56, 0) 62%)',
+  'radial-gradient(ellipse 66% 56% at 100% 100%, rgba(27, 25, 42, 0.9) 0%, rgba(27, 25, 42, 0) 66%)',
+  'radial-gradient(ellipse 62% 52% at 0% 100%, rgba(26, 23, 27, 0.92) 0%, rgba(26, 23, 27, 0) 64%)',
+  DARK_CANVAS,
+].join(', ');
+
 export function deriveAppearanceColors(value: LightAppearance, dark: boolean) {
   const light = deriveLightColors(value);
   const palette = selectedPalette(value);
@@ -21,17 +34,19 @@ export function deriveAppearanceColors(value: LightAppearance, dark: boolean) {
     ? [.03, .07, .14, .22, .30, .40, .54, .72, 1, .9, .65, .85].map((amount, i) => i < 10 ? mixColor('#23252b', palette.accent, amount) : mixColor(palette.accent, '#ffffff', amount))
     : [.015, .035, .08, .13, .19, .27, .38, .55, 1, 1, .95, .8].map((amount, i) => i < 9 ? mixColor('#ffffff', palette.accent, amount) : mixColor(palette.accent, '#14151a', i === 11 ? .65 : .15)));
   const surface = dark ? neutral[0] : light.surface;
-  const sidebar = dark ? neutral[1] : preset && !hasBackgroundImage(value) ? neutral[1] : light.sidebar;
-  const sidebarEnd = mixColor(sidebar, accent[3], dark ? .35 : .55);
+  const sidebar = dark ? DARK_RAIL_FILL : preset && !hasBackgroundImage(value) ? neutral[1] : light.sidebar;
+  const sidebarEnd = mixColor(sidebar, accent[3], dark ? .18 : .55);
   const button = readable(accent[8], ['#ffffff'], '#000000');
   const hover = readable(accent[9], ['#ffffff'], '#000000');
   const text = readable(accent[10], [surface, sidebar, sidebarEnd, accent[4]], dark ? '#ffffff' : '#000000');
   return {
     ...light,
-    background: dark ? '#23252b' : light.background,
+    background: dark ? DARK_CANVAS : light.background,
     surface, sidebar,
     elevated: dark ? neutral[1] : light.surface,
-    canvasGradient: `linear-gradient(135deg, ${accent[1]}, ${neutral[1]} 55%, ${accent[2]})`,
+    canvasGradient: dark
+      ? DARK_CANVAS_GRADIENT
+      : `radial-gradient(circle at center, ${mixColor(palette.accent, '#ffffff', 0.88)} 0%, ${mixColor(palette.accent, '#ffffff', 0.95)} 100%)`,
     sidebarGradient: `linear-gradient(165deg, ${sidebar}, ${sidebarEnd} 70%, ${sidebar})`,
     ink: dark ? neutral[11] : light.ink,
     muted: readable(dark ? neutral[10] : light.muted, [surface, sidebar, sidebarEnd], dark ? '#ffffff' : '#000000'),

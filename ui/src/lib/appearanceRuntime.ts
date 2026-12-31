@@ -1,4 +1,4 @@
-import { deriveLightBackgrounds, deriveAppearanceColors, hasBackgroundImage, hexToHsl, isCustomizedLightAppearance, LIGHT_APPEARANCE_KEY, normalizeLightAppearance, type LightAppearance } from './lightAppearance';
+import { deriveLightBackgrounds, deriveAppearanceColors, hasBackgroundImage, hexToHsl, isCustomizedLightAppearance, LIGHT_APPEARANCE_KEY, normalizeLightAppearance, washedIconColor, type LightAppearance } from './lightAppearance';
 
 export function readLightAppearance(): LightAppearance {
   try {
@@ -46,6 +46,8 @@ export function applyLightAppearance(value: LightAppearance, dark: boolean, imag
     '--brand': c.accent, '--brand-strong': c.strong, '--brand-soft': c.soft, '--ink': c.ink, '--app-muted': c.muted, '--line': c.border,
     '--desktop-bg': c.background,
   };
+  // Light themes lift the glyph tint; dark themes pull it toward the chrome.
+  vars['--pd-sidebar-icon'] = washedIconColor(c.sidebarAccent, dark);
   for (const [name, scale] of [['accent', c.accentScale], ['gray', c.neutralScale]] as const) {
     scale.forEach((color, i) => { vars[`--pd-${name}-${i + 1}`] = color; });
   }

@@ -9,6 +9,7 @@ import {
   useState,
   type KeyboardEvent,
   type MouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -25,8 +26,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { AppTab, Project, ProjectSession } from '../../types/app';
-import BrandWordmark from '../ui/BrandWordmark';
 import { cn } from '../../lib/utils.js';
+import BrandWordmark from '../ui/BrandWordmark.js';
 import { isImeEnterEvent } from '../../utils/ime';
 import {
   sessionDisplayTitle,
@@ -258,6 +259,8 @@ export default function Sidebar({
   const [draftSessionProjectName, setDraftSessionProjectName] = useState<string | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const sidebarRootRef = useRef<HTMLElement | null>(null);
+  const projectsTreeScrollRef = useRef<HTMLDivElement | null>(null);
+  const treeScrollThumbRef = useRef<HTMLDivElement | null>(null);
 
   const [conversationsExpanded, setConversationsExpanded] = useState(true);
   const [projectsExpanded, setProjectsExpanded] = useState(true);
@@ -310,6 +313,68 @@ export default function Sidebar({
     observer.observe(panel);
     return () => observer.disconnect();
   }, [isMobile, sidebarWidth]);
+
+  // Overlay scrollbar: keeps the tree rows full width while still showing the
+  // scroll position inside the projects/conversations scroller.
+  useEffect(() => {
+    const scroller = projectsTreeScrollRef.current;
+    const thumb = treeScrollThumbRef.current;
+    const content = projectsConversationsSplitRef.current;
+    if (!scroller || !thumb || !content) return;
+    const update = () => {
+      const { scrollTop, scrollHeight, clientHeight } = scroller;
+      const maxScroll = scrollHeight - clientHeight;
+      if (maxScroll <= 1) {
+        thumb.style.opacity = '0';
+        thumb.style.pointerEvents = 'none';
+        return;
+      }
+      const track = Math.max(0, clientHeight - 8);
+      const height = Math.min(track, Math.max(24, (clientHeight / scrollHeight) * track));
+      const top = 4 + (scrollTop / maxScroll) * (track - height);
+      thumb.style.opacity = '';
+      thumb.style.pointerEvents = '';
+      thumb.style.height = `${height}px`;
+      thumb.style.transform = `translateY(${top}px)`;
+    };
+    update();
+    scroller.addEventListener('scroll', update, { passive: true });
+    const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(update);
+    resizeObserver?.observe(scroller);
+    resizeObserver?.observe(content);
+    const mutationObserver = typeof MutationObserver === 'undefined'
+      ? null
+      : new MutationObserver(update);
+    mutationObserver?.observe(content, { childList: true, subtree: true, attributes: true });
+    return () => {
+      scroller.removeEventListener('scroll', update);
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+    };
+  }, [activeTab, isCompact]);
+
+  const handleTreeScrollbarPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    const scroller = projectsTreeScrollRef.current;
+    if (!scroller) return;
+    const maxScroll = scroller.scrollHeight - scroller.clientHeight;
+    const track = Math.max(0, scroller.clientHeight - 8);
+    const thumbHeight = Math.min(track, Math.max(24, (scroller.clientHeight / scroller.scrollHeight) * track));
+    const travel = track - thumbHeight;
+    if (maxScroll <= 1 || travel <= 0) return;
+    event.preventDefault();
+    const startY = event.clientY;
+    const startScrollTop = scroller.scrollTop;
+    const scrollPerPixel = maxScroll / travel;
+    const handleMove = (moveEvent: PointerEvent) => {
+      scroller.scrollTop = startScrollTop + (moveEvent.clientY - startY) * scrollPerPixel;
+    };
+    const handleUp = () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+    };
+    window.addEventListener('pointermove', handleMove);
+    window.addEventListener('pointerup', handleUp);
+  }, []);
 
   useEffect(() => {
     if (isMobile) return;
@@ -511,13 +576,15 @@ export default function Sidebar({
     });
   }, []);
 
+  // Clicking a project title only expands/collapses it. Selecting the project
+  // would navigate away from the open session (and flash the main pane), so
+  // selection stays with the project's conversation rows.
   const handleProjectClick = useCallback(
     (project: Project) => {
       if (renamingProject === project.name) return;
-      onSelectProject(project);
       toggleProjectExpanded(project);
     },
-    [onSelectProject, renamingProject, toggleProjectExpanded],
+    [renamingProject, toggleProjectExpanded],
   );
 
   const handleSessionClick = useCallback(
@@ -835,7 +902,8 @@ export default function Sidebar({
             )}
           </div>
           {node.children.length > 0 ? (
-            <div className="mt-0.5 space-y-0.5">
+            // 4px margin + the parent grid's 2px gap = 6px above the first fork row.
+            <div className="mt-1 space-y-0.5">
               {node.children.map((child) => renderSessionTreeNode(child, depth + 1, true))}
             </div>
           ) : null}
@@ -991,7 +1059,7 @@ export default function Sidebar({
             >
               <ChevronRight
                 className={cn(
-                  'h-3.5 w-3.5 shrink-0 text-neutral-500 transition-transform dark:text-neutral-400',
+                  'project-row-chevron h-3.5 w-3.5 shrink-0 text-neutral-500 transition-transform dark:text-neutral-400',
                   isExpanded && 'rotate-90',
                 )}
                 strokeWidth={1.75}
@@ -999,7 +1067,7 @@ export default function Sidebar({
               <svg
                 aria-hidden="true"
                 className={cn(
-                  'icon block shrink-0',
+                  'project-row-folder icon block shrink-0',
                   isSelected
                     ? 'text-neutral-900 dark:text-neutral-100'
                     : 'text-neutral-500 dark:text-neutral-400',
@@ -1082,18 +1150,22 @@ export default function Sidebar({
         </button>
       ) : (
         <header className="sidebar-brand-row">
-          <BrandWordmark className="brand-lockup" />
+          <div className="brand-lockup">
+            <BrandWordmark />
+          </div>
+          <button
+            type="button"
+            onClick={onOpenGlobalSearch}
+            className="brand-search-btn"
+            aria-label={t('common:globalSearch.title') as string}
+            title={t('common:globalSearch.title') as string}
+          >
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
+              <circle cx="10.8" cy="10.8" r="7.5" /><path d="m16.3 16.3 4.3 4.3" />
+            </svg>
+          </button>
         </header>
       )}
-
-      <button type="button" onClick={onOpenGlobalSearch}
-        className={cn('sidebar-global-search', isCompact && 'compact')}
-        aria-label={t('common:globalSearch.title') as string} title={t('common:globalSearch.title') as string}>
-        <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round">
-          <circle cx="10.8" cy="10.8" r="7.5" /><path d="m16.3 16.3 4.3 4.3" />
-        </svg>
-        <span>{t('common:globalSearch.entry')}</span>
-      </button>
 
       <nav
         className={isCompact ? 'compact-actions' : 'primary-actions'}
@@ -1185,7 +1257,14 @@ export default function Sidebar({
           })}
         </nav>
       ) : (
-      <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col" ref={projectsTreeScrollRef}>
+        <div className="sidebar-overlay-scrollbar" aria-hidden="true">
+          <div
+            ref={treeScrollThumbRef}
+            className="sidebar-overlay-scrollbar-thumb"
+            onPointerDown={handleTreeScrollbarPointerDown}
+          />
+        </div>
         <div
           ref={projectsConversationsSplitRef}
           className="flex min-h-0 flex-1 flex-col"
@@ -1196,6 +1275,7 @@ export default function Sidebar({
             !projectsExpanded
               ? { minHeight: 0, flex: '0 0 auto' }
               : conversationsExpanded
+                && otherProjects.length > 0
                 ? {
                   height: `calc(${projectsSplitRatio * 100}% - ${
                     SIDEBAR_SPLITTER_HEIGHT * projectsSplitRatio
@@ -1203,7 +1283,7 @@ export default function Sidebar({
                   minHeight: SIDEBAR_SECTION_MIN_HEIGHT,
                   flex: '0 0 auto',
                 }
-                : { minHeight: 0, flex: '1 1 0%' }
+                : { minHeight: 0, flex: '0 0 auto' }
           }
         >
           <SidebarSectionHeading
@@ -1245,7 +1325,7 @@ export default function Sidebar({
               </div>
             ) : otherProjects.length === 0 ? (
               <div className="px-3 py-1 text-[11px] text-neutral-500 dark:text-neutral-400">
-                {t('sidebar:projects.noProjects', { defaultValue: 'No projects found' })}
+                暂无项目
               </div>
             ) : (
               <div className="contents">
@@ -1256,7 +1336,7 @@ export default function Sidebar({
           ) : null}
         </section>
 
-        {projectsExpanded && conversationsExpanded ? (
+        {projectsExpanded && conversationsExpanded && !(otherProjects.length === 0 && !generalProject) ? (
           <div
             role="separator"
             aria-orientation="horizontal"
@@ -1319,9 +1399,7 @@ export default function Sidebar({
                 renderSessionRows(generalProject, { flat: true })
               ) : (
                 <div className="px-3 py-1 text-[11px] text-neutral-500 dark:text-neutral-400">
-                  {t('sidebar:general.missing', {
-                    defaultValue: 'No general workspace found',
-                  })}
+                  暂无对话
                 </div>
               )}
             </div>

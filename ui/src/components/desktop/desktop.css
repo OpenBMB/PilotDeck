@@ -1,7 +1,9 @@
-/* Only the packaged desktop shell owns the viewport edge. Web/PWA is unchanged. */
+/* Only the packaged desktop shell owns the viewport edge. Web/PWA is unchanged.
+   The canvas keeps the shared theme backdrop (default radial gradient or the
+   customised appearance gradient) so the transparent sidebar picks up the same
+   tint as on Windows/Linux instead of a flat --desktop-bg fill. */
 html[data-desktop-platform="darwin"] .app-root {
   padding: 0;
-  background: var(--desktop-bg);
 }
 html[data-desktop-platform="darwin"] .app-shell,
 html[data-desktop-platform="darwin"] .pilotdeck-settings-app {
@@ -15,6 +17,7 @@ html[data-desktop-platform="darwin"] .project-sidebar {
 html[data-desktop-platform="darwin"] {
   --desktop-toolbar-height: 52px;
   --desktop-mac-controls-width: 100px;
+  --desktop-panel-top-gap: 10px;
 }
 html[data-desktop-platform="darwin"][data-desktop-fullscreen] {
   --desktop-mac-controls-width: 0px;
@@ -24,13 +27,33 @@ html[data-desktop-platform="darwin"][data-desktop-fullscreen] {
 html[data-desktop-platform="darwin"] :is(.app-shell, .settings-main) {
   grid-template-rows: var(--desktop-toolbar-height) minmax(0, 1fr);
 }
+/* Keep the content panel's top rule slightly below the window edge so it does
+   not sit flush against the titlebar on macOS. */
+html[data-desktop-platform="darwin"] .app-main {
+  margin-top: var(--desktop-panel-top-gap);
+}
 html[data-desktop-platform="darwin"] .settings-sidebar > .sidebar-brand {
-  height: calc(62px + var(--desktop-caption-height));
+  /* Same block height as the workspace brand row (44px + caption): the logo
+     lines up and the reclaimed space goes to the settings nav below. */
+  height: calc(44px + var(--desktop-caption-height));
   padding-top: var(--desktop-caption-height);
+  align-items: flex-start;
 }
 html[data-desktop-platform="darwin"] :is(.sidebar-brand-row, .settings-sidebar > .sidebar-brand) {
   -webkit-app-region: drag;
   user-select: none;
+}
+/* Controls inside the macOS drag strip must opt out, otherwise the native
+   window drag swallows their clicks (e.g. the sidebar search button). */
+html[data-desktop-platform="darwin"] :is(.sidebar-brand-row, .settings-sidebar > .sidebar-brand) :is(button, a, input, select, textarea, [role="button"], [tabindex]) {
+  -webkit-app-region: no-drag;
+}
+/* macOS: keep the brand block closer to the traffic-light row instead of
+   centring it inside the 62px row, and shrink the row so the sections below
+   (projects / conversations) gain the reclaimed height. */
+html[data-desktop-platform="darwin"] .sidebar-brand-row {
+  align-items: flex-start;
+  height: 44px;
 }
 html[data-desktop-platform="darwin"] .compact-brand {
   -webkit-app-region: no-drag;
@@ -55,7 +78,7 @@ html[data-desktop-platform="darwin"] .app-shell .project-sidebar + .sidebar-resi
   background: transparent;
 }
 html[data-desktop-platform="darwin"] .app-shell .project-sidebar + .sidebar-resizer:is(:hover, .active) {
-  background: var(--pd-accent-soft, #e2deff);
+  background: transparent;
 }
 html[data-desktop-platform="darwin"] .settings-main > .topbar {
   padding-top: 0;
@@ -103,10 +126,53 @@ html[data-desktop-platform="darwin"] .desktop-prototype-shell .setup-sidebar {
   }
 }
 
-/* Reserve the Windows/Linux caption without replacing the existing application theme,
-   sidebar gradient, rounded frame or six-pixel viewport gutter. */
-html:is([data-desktop-platform="win32"], [data-desktop-platform="linux"]) .app-root {
-  padding-top: calc(var(--desktop-top-inset) + 6px);
+/* Windows/Linux caption bar is a full-width fixed overlay (preload Chrome,
+   width: 100%, height: --desktop-caption-height). The sidebar stays at y=0
+   with no app-root padding, its brand-row uses padding-top to shift content
+   below the caption's left strip. The .app-main surface to the right must be
+   pushed down by the caption height so its top border and 14px rounded
+   top-left corner aren't hidden under the full-width drag region above it. */
+html:is([data-desktop-platform="win32"], [data-desktop-platform="linux"]) {
+  /* The caption strip now owns the breathing room above the main surface. */
+  --desktop-content-gap: 0px;
+}
+html:is([data-desktop-platform="win32"], [data-desktop-platform="linux"]) .sidebar-brand-row {
+  display: flex;
+  align-items: flex-start;
+  /* Nudge the wordmark down so the gap to the caption menu bar above reads the
+     same as the gap to the first quick action below; the row keeps its height. */
+  padding-top: calc(var(--desktop-caption-height) + var(--desktop-content-gap) + 4px);
+  box-sizing: border-box;
+  height: calc(46px + var(--desktop-caption-height) + var(--desktop-content-gap));
+}
+html:is([data-desktop-platform="win32"], [data-desktop-platform="linux"]) .app-main {
+  margin-top: calc(var(--desktop-caption-height) + var(--desktop-content-gap));
+}
+/* The caption strip leaves too little air above the workspace title on
+   Windows/Linux, so the header row keeps a compact band that still centres the
+   title and its meta line. The sidebar brand block starts on the same line as
+   the main surface edge above. */
+html:is([data-desktop-platform="win32"], [data-desktop-platform="linux"]) .workspace-header {
+  height: 52px;
+}
+/* Additional breathing room between the header rule and the workspace body. */
+html:is([data-desktop-platform="win32"], [data-desktop-platform="linux"]) .workspace-body {
+  padding-top: 12px;
+}
+/* The settings route replaces the workspace shell, so it needs the same inset:
+   without it the caption's menu bar overlays the brand row and breadcrumb. */
+html:is([data-desktop-platform="win32"], [data-desktop-platform="linux"]) .settings-sidebar > .sidebar-brand {
+  /* Mirrors the workspace brand row height so both logos share one baseline. */
+  height: calc(46px + var(--desktop-caption-height));
+  padding-top: var(--desktop-caption-height);
+  box-sizing: border-box;
+  align-items: flex-start;
+}
+html:is([data-desktop-platform="win32"], [data-desktop-platform="linux"]) .settings-main {
+  margin-top: var(--desktop-caption-height);
+  /* Breadcrumb row matches the sidebar brand block (46px under the caption) so
+     the two hairlines below the caption land on the same y. */
+  grid-template-rows: 46px minmax(0, 1fr);
 }
 /* The inset belongs to #root so the first child's top margin cannot collapse
    through it and make the document taller than the window. */

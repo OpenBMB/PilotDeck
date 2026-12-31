@@ -1,7 +1,7 @@
 import { registerWindowsNotifications, TOAST_ACTIVATOR_CLSID } from './windowsNotifications';
 import { installRendererRecovery } from "./rendererRecovery";
 import { commandEnabled, emptyMenuState, normalizeMenuState, type DesktopCommand } from "./desktopCommands";
-import { isRendererEditingShortcut, windowChromeOptions, windowPalette, WINDOWS_CAPTION_HEIGHT } from "./windowChrome";
+import { isRendererEditingShortcut, nativeOverlayColor, windowChromeOptions, windowPalette, WINDOWS_CAPTION_HEIGHT } from "./windowChrome";
 import { desktopAboutInfo, desktopAboutInformation, presentDesktopAbout } from "./desktopAbout";
 import { WindowsCaptionMenu, type CaptionMenuRequest } from "./windowsCaptionMenu";
 import { buildApplicationMenu } from "./applicationMenu";
@@ -903,6 +903,14 @@ function resolveRuntimeRoot(): string {
   if (process.env.PILOTDECK_DESKTOP_RUNTIME_ROOT) {
     return path.resolve(process.env.PILOTDECK_DESKTOP_RUNTIME_ROOT);
   }
+  // `electron .` reports isPackaged=true for this checkout, so development is
+  // detected through defaultApp and served from the build-runtime staging dir
+  // instead of a stale copy that may exist under Electron's resources folder.
+  if (process.defaultApp) {
+    const staged = path.resolve(__dirname, "..", ".runtime", "app");
+    if (fs.existsSync(path.join(staged, "ui", "dist", "index.html"))) return staged;
+    return path.resolve(__dirname, "..", "..", "..");
+  }
   if (app.isPackaged) {
     return path.join(process.resourcesPath, "runtime");
   }
@@ -962,7 +970,9 @@ function resolveBundledGitPaths(): BundledGitPaths | undefined {
 }
 
 function resolveAppIcon(fileName = APP_ICONS[process.platform] ?? "icon.png"): string | undefined {
-  const iconPath = app.isPackaged
+  // `electron .` reports isPackaged for this checkout, so development is
+  // detected through defaultApp and served from the checkout's icon set.
+  const iconPath = app.isPackaged && !process.defaultApp
     ? path.join(process.resourcesPath, "icons", fileName)
     : path.resolve(__dirname, "..", "resources", "icons", fileName);
   return fs.existsSync(iconPath) ? iconPath : undefined;
@@ -1193,6 +1203,9 @@ function dispatchDesktopCommand(command: DesktopCommand): void {
   mainWindow.webContents.send("pilotdeck:command", command);
 }
 
+// The caption's sidebar glyph reuses the keyboard/menu command pipeline.
+ipcMain.on("pilotdeck:toggle-sidebar", () => dispatchDesktopCommand("toggle-sidebar"));
+
 function desktopAboutContext() {
   return { language: readAppearance().language, appVersion: app.getVersion(), metadata: readBuildMetadata(),
     platform: process.platform, arch: process.arch, osRelease: os.release(), versions: process.versions };
@@ -1241,7 +1254,7 @@ function publishWindowState(): void {
   mainWindow.setBackgroundColor(palette.background);
   // Updating the native overlay while fullscreen can restore the window frame.
   if ((process.platform === "win32" || process.platform === "linux") && !fullscreen) mainWindow.setTitleBarOverlay({
-    color: palette.caption, symbolColor: palette.symbol, height: WINDOWS_CAPTION_HEIGHT,
+    color: nativeOverlayColor(process.platform), symbolColor: palette.symbol, height: WINDOWS_CAPTION_HEIGHT,
   });
   mainWindow.webContents.send("pilotdeck:window-state", { dark, fullscreen, palette });
 }

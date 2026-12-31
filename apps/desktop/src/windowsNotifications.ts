@@ -16,7 +16,9 @@ export async function registerWindowsNotifications(appId: string, displayName = 
   if (process.env.PORTABLE_EXECUTABLE_FILE || process.env.PORTABLE_EXECUTABLE_DIR) return;
   // IconUri is an image asset, not an executable resource reference. The Start
   // Menu shortcut can use an EXE icon, but Notification Center needs a PNG.
-  const png = app.isPackaged
+  // `electron .` reports isPackaged here, so development resolves the checkout
+  // icons instead of Electron's bundled copy.
+  const png = app.isPackaged && !process.defaultApp
     ? path.join(process.resourcesPath, 'icons', 'icon.png')
     : path.join(__dirname, '..', 'resources', 'icons', 'icon.png');
   if (!fs.existsSync(png)) throw new Error('PilotDeck notification icon is missing');
