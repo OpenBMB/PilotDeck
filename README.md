@@ -477,6 +477,20 @@ model:
         qwen3:0.6b: {}
 ```
 
+A hosted gateway works the same way as Ollama. With MartLLM, for example, point the provider at `https://api.martllm.com/v1` and name the model as `martllm/deepseek/deepseek-v3.2`:
+
+```yaml
+schemaVersion: 1
+agent:
+  model: martllm/deepseek/deepseek-v3.2
+model:
+  providers:
+    martllm:
+      protocol: openai
+      url: https://api.martllm.com/v1
+      apiKey: ${MARTLLM_API_KEY}
+```
+
 **3. Start the services**
 
 ```bash
