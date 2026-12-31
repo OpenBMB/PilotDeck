@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createRef, useState } from 'react';
 import { act, cleanup, render, waitFor, screen, fireEvent, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CodeEditorTab } from '../types/types';
 import { ConfirmProvider } from '../../ui/ConfirmDialog';
 import EditorSidebar from './EditorSidebar';
@@ -49,6 +49,12 @@ function renderSidebar(workspaceMode: boolean, tabs = editorTabs, onGoBack = vi.
     /></ConfirmProvider>,
   );
 }
+
+beforeAll(async () => {
+  // Keep cold module transforms outside the interaction assertions. The separate
+  // EditorSidebar.loading suite controls when the lazy editor becomes available.
+  await import('./CodeEditor');
+});
 
 beforeEach(() => {
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });

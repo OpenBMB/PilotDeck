@@ -8,6 +8,8 @@ export type AgentRuntimeConfig = {
   /** Multimodal constraints of the selected model (absent = text-only). */
   modelMultimodal?: MultimodalConstraints;
   cwd: string;
+  /** Remote workspace tools retain their server-owned execution directory. */
+  remoteWorkspace?: boolean;
   /** Durable JSONL transcript available for original-history lookup. */
   readonly transcriptPath?: string;
   projectKey?: string;
@@ -35,6 +37,7 @@ export type AgentRuntimeConfig = {
     ready: Promise<import('../../runtime/pythonRuntime.js').PythonRuntimeSnapshot>;
   };
   maxResultBytes?: number;
+  writeSnapshotPolicy?: import("../../pilot/config/types.js").PilotToolsConfig["writeSnapshotPolicy"];
   metadata?: Record<string, unknown>;
   /** Marks the agent as a subagent. RouterRuntime uses this for sticky/scenario decisions. */
   isSubagent?: boolean;

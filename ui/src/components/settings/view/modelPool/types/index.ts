@@ -4,7 +4,9 @@ export type V2Provider = {
   protocol?: CatalogProviderProtocol;
   url?: string;
   apiKey?: string;
+  headers?: Record<string, string>;
   models?: Record<string, Record<string, unknown> | null>;
+  cacheAffinity?: import("../../../../../../../src/model/cache/CacheAffinity.js").CacheAffinityConfig;
   retry?: {
     requestMaxRetries?: number;
     streamMaxRetries?: number;

@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { ArrowLeft, Check, ChevronDown, Folder, FolderPlus, Laptop, Loader2, MoreHorizontal, Pencil, Plus, Server, Trash2, X } from 'lucide-react';
 import { api } from '../../../../utils/api';
 import { useFloatingPanel } from '../../../ui/useFloatingPanel';
+import { useWorkspaceFolderPicker } from '../../../project-creation-wizard/hooks/useWorkspaceFolderPicker';
 import FolderBrowserModal from '../../../project-creation-wizard/components/FolderBrowserModal';
 import AddSshConnectionForm from '../../../project-creation-wizard/components/AddSshConnectionForm';
 import { listSshProfiles, remoteFolderSource, remoteJson, type SshProfile } from '../../../project-creation-wizard/data/remoteWorkspaceApi';
@@ -29,15 +30,24 @@ export default function CreateWorkspaceModal({ onClose, onProjectCreated }: Prop
   const [hostError, setHostError] = useState(''), [loadingHosts, setLoadingHosts] = useState(true);
   const [selected, setSelected] = useState('local');
   const [folders, setFolders] = useState<Record<string, string>>({});
-  const [name, setName] = useState('');
+  const [customName, setCustomName] = useState<string>();
   const [error, setError] = useState(''), [busy, setBusy] = useState(false);
-  const [menu, setMenu] = useState(false), [browsing, setBrowsing] = useState(false);
+  const [menu, setMenu] = useState(false);
   const panel = useRef<HTMLDivElement>(null), locationButton = useRef<HTMLButtonElement>(null);
   const { panelRef: menuRef, style: menuStyle } = useFloatingPanel(menu, locationButton, () => setMenu(false), { width: 310, maxHeight: 340, side: 'below' });
   const activeProfile = profiles.find(p => p.id === selected);
   const source = useMemo(() => activeProfile ? remoteFolderSource(activeProfile) : undefined, [activeProfile]);
-  const path = folders[selected] || '', isBusy = busy || clone.isCreating;
+  const path = folders[selected] || '';
+  const name = customName ?? basename(path);
   const locationName = activeProfile?.name || label('local');
+  const picker = useWorkspaceFolderPicker(path, folder => {
+    setFolders(values => ({ ...values, [selected]: folder }));
+    if (!customName?.trim()) setCustomName(undefined);
+    setError('');
+  });
+  const browsing = picker.browserProps.isOpen;
+  const creating = busy || clone.isCreating;
+  const isBusy = creating || picker.picking;
   const loadProfiles = async () => {
     setLoadingHosts(true); setHostError('');
     try {
@@ -106,7 +116,7 @@ export default function CreateWorkspaceModal({ onClose, onProjectCreated }: Prop
       </header>
       {view === 'ssh' ? <AddSshConnectionForm key={editing?.id || 'new'} profile={editing} onBusyChange={setBusy} onCancel={() => setView('project')} onConnected={profile => {
         setProfiles(list => [...list.filter(p => p.id !== profile.id), profile]); setSelected(profile.id); setView('project');
-        if (!editing) setBrowsing(true);
+        if (!editing) void picker.open('ssh');
         else void Promise.resolve(window.refreshProjects?.()).catch(() => {});
       }} />
         : view === 'delete' ? <div className="project-delete-host">
@@ -118,19 +128,19 @@ export default function CreateWorkspaceModal({ onClose, onProjectCreated }: Prop
         </div>
         : view === 'clone' ? <div className="onboarding-shell"><WorkspaceStep variant="dialog" draft={clone.draft} error={clone.error} progress={clone.progress} isCreating={clone.isCreating} onWorkspacePathChange={clone.setWorkspacePath} onGithubUrlChange={clone.setGithubUrl} onTokenModeChange={clone.setTokenMode} onSelectedGithubTokenChange={clone.setSelectedGithubToken} onNewGithubTokenChange={clone.setNewGithubToken} onCancel={() => setView('project')} onFinish={async () => { try { onProjectCreated?.(await clone.createWorkspace()); } catch { /* Form owns the error. */ } }} /></div>
         : <form onSubmit={event => { event.preventDefault(); void create(); }}>
-          <label className="project-name-control"><Folder size={21} /><input autoFocus aria-label={label('name')} placeholder={label('name')} title={label('nameHint')} value={name} maxLength={120} disabled={isBusy} onChange={event => setName(event.target.value)} /></label>
+          <label className="project-name-control"><Folder size={21} /><input autoFocus aria-label={label('name')} placeholder={label('name')} title={label('nameHint')} value={name} maxLength={120} disabled={isBusy} onChange={event => setCustomName(event.target.value)} /></label>
           <h2 className="project-source-title">{label('source')}</h2>
           <section className={`project-source-card${path ? ' has-folder' : ''}`}>
             <button ref={locationButton} type="button" className="project-location-trigger" aria-label={label('location')} aria-haspopup="menu" aria-expanded={menu} disabled={isBusy} onClick={() => setMenu(!menu)}>
               {activeProfile ? <Server size={17} /> : <Laptop size={17} />}<span>{label(path ? 'selectedOn' : 'addOn', { location: locationName })}</span><ChevronDown size={16} />
             </button>
             {path ? <div className="project-selected-folder"><Folder size={27} /><div><strong>{basename(path)}</strong><span title={path}>{path}</span></div><button className="project-icon-button" type="button" aria-label={label('removeFolder')} disabled={isBusy} onClick={() => setFolders(values => ({ ...values, [selected]: '' }))}><X size={16} /></button></div> : null}
-            <button type="button" className="project-add-folder" disabled={isBusy || (selected !== 'local' && !activeProfile)} onClick={() => setBrowsing(true)}><FolderPlus size={18} />{label(path ? 'changeFolder' : 'addFolder')}</button>
+            <button type="button" className="project-add-folder" disabled={isBusy || (selected !== 'local' && !activeProfile)} onClick={() => void picker.open(selected === 'local' ? 'local' : 'ssh')}><FolderPlus size={18} />{label(path ? 'changeFolder' : 'addFolder')}</button>
             {!path && <p className="project-create-hint">{label('folderHint')}</p>}
           </section>
           {!activeProfile && <button type="button" className="project-clone-link" disabled={isBusy} onClick={() => setView('clone')}>{label('clone')}</button>}
           {error && <p className="project-create-error" role="alert">{error}</p>}
-          <footer className="project-create-actions"><button type="button" disabled={isBusy} onClick={onClose}>{label('cancel')}</button><button type="submit" className="project-create-primary" disabled={isBusy || !path}>{isBusy && <Loader2 size={16} className="animate-spin" />}{label(isBusy ? 'creating' : 'create')}</button></footer>
+          <footer className="project-create-actions"><button type="button" disabled={isBusy} onClick={onClose}>{label('cancel')}</button><button type="submit" className="project-create-primary" disabled={isBusy || !path}>{creating && <Loader2 size={16} className="animate-spin" />}{label(creating ? 'creating' : 'create')}</button></footer>
         </form>}
     </div>
     {menu && createPortal(<div ref={menuRef} className="project-location-menu" style={menuStyle} role="menu" aria-label={label('location')} onKeyDown={event => {
@@ -154,6 +164,6 @@ export default function CreateWorkspaceModal({ onClose, onProjectCreated }: Prop
       {hostError && <button type="button" role="menuitem" title={hostError} onClick={() => void loadProfiles()}>{label('retry')}</button>}
       <button type="button" role="menuitem" className="project-location-add" onClick={() => { setEditing(undefined); setMenu(false); setView('ssh'); }}><Plus size={20} /><span>{label('addHost')}</span></button>
     </div>, panel.current || document.body)}
-    <FolderBrowserModal isOpen={browsing && (selected === 'local' || !!source)} source={source} initialPath={path} autoAdvanceOnSelect={false} onClose={() => setBrowsing(false)} onFolderSelected={folder => { setFolders(values => ({ ...values, [selected]: folder })); if (!name.trim()) setName(basename(folder)); setBrowsing(false); setError(''); locationButton.current?.focus(); }} />
+    {(selected === 'local' || source) && <FolderBrowserModal {...picker.browserProps} source={source} />}
   </div>;
 }

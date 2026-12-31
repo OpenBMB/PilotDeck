@@ -257,7 +257,8 @@ test("manual /compact uses only the summary model and restores a durable checkpo
       eventEmitter: event => { buffer.push(event); },
       model: { async *stream(request) {
         calls++;
-        assert.equal(request.toolChoice, "none");
+        assert.equal(request.toolChoice, undefined);
+        assert.equal(request.tools?.length ?? 0, 0);
         assert.match(JSON.stringify(request.messages), /Written to disk/);
         assert.doesNotMatch(JSON.stringify(request.messages), /original-source|\/compact/);
         yield { type: "text_delta", text: "## Objective\nRestore checkpoint." };

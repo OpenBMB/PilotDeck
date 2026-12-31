@@ -1,4 +1,5 @@
 import type { CanonicalContentBlock, CanonicalMessage, CanonicalToolResultContentBlock } from "../../model/index.js";
+import { COMPUTER_USE_DIRECTORY } from "../../model/protocol/toolLoading.js";
 import { toCanonicalToolResultBlock, type PilotDeckToolResult, type PilotDeckToolResultContent } from "../../tool/index.js";
 
 function toCanonicalSupplementalBlock(content: PilotDeckToolResultContent): CanonicalToolResultContentBlock {
@@ -28,10 +29,17 @@ function toCanonicalSupplementalBlock(content: PilotDeckToolResultContent): Cano
 export function projectToolResults(results: PilotDeckToolResult[]): CanonicalMessage[] {
   const messages: CanonicalMessage[] = [];
   const toolResultContent: CanonicalContentBlock[] = [];
+  const toolSelections: { toolCallId: string; names: string[] }[] = [];
   for (const result of results) {
     toolResultContent.push(toCanonicalToolResultBlock(result));
+    if (result.type === "success" && result.toolName === COMPUTER_USE_DIRECTORY) {
+      const names = (result.data as { loadedTools?: unknown } | undefined)?.loadedTools;
+      if (Array.isArray(names) && names.every(name => typeof name === "string")) {
+        toolSelections.push({ toolCallId: result.toolCallId, names });
+      }
+    }
   }
-  messages.push({ role: "user", content: toolResultContent });
+  messages.push({ role: "user", content: toolResultContent, ...(toolSelections.length ? { metadata: { toolSelections } } : {}) });
 
   for (const result of results) {
     if (result.supplementalMessages) {

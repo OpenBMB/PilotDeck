@@ -3,6 +3,7 @@ import type { PilotDeckToolDefinition } from "../protocol/types.js";
 import { PilotDeckToolRuntimeError } from "../protocol/errors.js";
 import { NodeShellCommandRunner, type PilotDeckCommandRunner } from "./bash/commandRunner.js";
 import { classifyBashPermission, isReadOnlyShellCommand } from "./bash/permissions.js";
+import { diagnoseTempPathFailure } from "../../runtime/tempPathDiagnostic.js";
 
 export type BashInput = {
   command: string;
@@ -152,8 +153,11 @@ export function createBashTool(options?: CreateBashToolOptions): PilotDeckToolDe
       }
 
       if (result.exitCode !== 0) {
-        const summary = formatShellFailure(command, result);
-        const diagnostic = formatShellFailureDiagnostic(result);
+        const pathDiagnostic = await diagnoseTempPathFailure(result.stderr, { cwd: context.cwd, env });
+        const summary = formatShellFailure(command, result) +
+          (pathDiagnostic ? `\n\n${pathDiagnostic.message}` : "");
+        const diagnostic = formatShellFailureDiagnostic(result) +
+          (pathDiagnostic ? `\n- windows_temp_path: ${JSON.stringify(pathDiagnostic)}` : "");
         throw new PilotDeckToolRuntimeError("tool_execution_failed", summary, {
           command,
           exitCode: result.exitCode,
@@ -162,6 +166,7 @@ export function createBashTool(options?: CreateBashToolOptions): PilotDeckToolDe
           stderr: result.stderr,
           timedOut: result.timedOut,
           durationMs: result.durationMs,
+          ...(pathDiagnostic ? { pathDiagnostic } : {}),
         });
       }
 

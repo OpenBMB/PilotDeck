@@ -1060,7 +1060,8 @@ test("agent loop skips calibration when a same-route request was transformed", a
   assert.equal(calibrations.size, 0);
 });
 
-test("context overflow after emergency compaction surfaces context guidance instead of provider settings", async () => {
+for (const recoveryError of ["context_overflow_after_emergency_compaction", "context_summary_retries_exhausted"] as const) {
+test(`${recoveryError} stops the turn before another model call`, async () => {
   const tokenBudget = new TokenBudgetManager();
   let modelCalls = 0;
 
@@ -1081,7 +1082,7 @@ test("context overflow after emergency compaction surfaces context guidance inst
       tier: "emergency",
       messages: [{ role: "user", content: [{ type: "text", text: "still too large" }] }],
       snapshot: tokenBudget.snapshotFromTokens(120, 100),
-      error: "context_overflow_after_emergency_compaction",
+      error: recoveryError,
     }),
   };
 
@@ -1149,7 +1150,10 @@ test("context overflow after emergency compaction surfaces context guidance inst
   assert.deepEqual(detail.userHintI18n, { key: "chat:agentStatus.modelRequestFailed.actions.contextOverflow", params: {} });
   assert.match(String(detail.userHint), /\/compact/);
   assert.doesNotMatch(String(detail.userHint), /timeoutMs|API key|base URL/i);
-  assert.match(String(detail.message), /emergency compaction \(tokens=120, limit=\d+\)/);
+  assert.match(String(detail.message), recoveryError === "context_summary_retries_exhausted"
+    ? /failed 5 consecutive times.*history is unchanged/
+    : /emergency compaction \(tokens=120, limit=\d+\)/);
   assert.doesNotMatch(String(detail.message), /timeoutMs/);
   assert.equal(modelCalls, 0);
 });
+}

@@ -7,6 +7,7 @@ import { FindShortcutProvider } from '../../../contexts/FindShortcutContext';
 import type { ChatMessage, ChatRunMode, PendingPermissionRequest, SessionRuntimeState } from '../types/types';
 import type { QueuedInputSummary } from '../types/queuedInput';
 import { normalizedToChatMessages } from '../hooks/useChatMessages';
+import * as toolSummary from '../tools/toolCallSummary';
 import * as api from '../../../utils/api';
 import { attachmentDisplayMetadata, rememberUploadedPreview } from '../utils/uploadedAttachmentPreview';
 import { ChatReviewProvider } from '../../chat-review/ChatReviewContext';
@@ -126,6 +127,7 @@ function makeMessage(index: number): ChatMessage {
 
 function createPaneElement({
   messages,
+  createDiff = () => [],
   activityMessages = [],
   sendingInputs = [],
   isAssistantWorking = false,
@@ -143,6 +145,7 @@ function createPaneElement({
   selectedProject = null,
 }: {
   selectedProject?: React.ComponentProps<typeof MessagesPane>['selectedProject'];
+  createDiff?: React.ComponentProps<typeof MessagesPane>['createDiff'];
   messages: ChatMessage[];
   activityMessages?: ChatMessage[];
   sendingInputs?: QueuedInputSummary[];
@@ -182,7 +185,7 @@ function createPaneElement({
         selectedProject={selectedProject}
         selectedSession={sessionStore ? { id: 'session' } : null}
         sessionStore={sessionStore}
-        createDiff={() => []}
+        createDiff={createDiff}
         setInput={() => {}}
         isAssistantWorking={isAssistantWorking}
         pendingPermissionRequests={pendingPermissionRequests}
@@ -2233,6 +2236,41 @@ it.each(['generate_image', 'edit_image'])('does not restart historical unfinishe
   ];
   const view = renderPane({ messages, isAssistantWorking: true });
   expect(view.container.querySelector('.generated-image-surface')).toBeNull();
+});
+
+it('keeps folded tool rows mounted without recomputing their labels for unrelated text', () => {
+  const summary = vi.spyOn(toolSummary, 'toolCallSummary');
+  try {
+    const createDiff = () => [];
+    const user = makeMessage(0);
+    const tools: ChatMessage[] = Array.from({ length: 24 }, (_, index) => ({
+      id: `read-${index}`, toolId: `read-${index}`, timestamp: user.timestamp, type: 'assistant',
+      isToolUse: true, toolName: 'Read', toolInput: { file_path: `file-${index}.ts` },
+      toolResult: { content: 'Original output', isError: false },
+    }));
+    const pane = (rows: ChatMessage[]) => createPaneElement({ messages: [user, ...rows], createDiff, isAssistantWorking: true });
+    // Mount part of the second batch before it folds. Its preceding batch is
+    // itself a synthetic row whose object is rebuilt on every stream update.
+    const view = render(pane(tools.slice(0, 14)));
+    const row = view.container.querySelector('[data-tool-id="read-12"]')!;
+    expect(row).toBeTruthy();
+    const reply = { ...makeMessage(1), isStreaming: true };
+    view.rerender(pane([...tools, reply]));
+    expect(row.closest('[inert]')).toBeTruthy();
+    summary.mockClear();
+    view.rerender(pane([...tools, { ...reply, content: 'More text' }]));
+    expect(view.container.querySelector('[data-tool-id="read-12"]')).toBe(row);
+    expect(summary.mock.calls.some(([message]) => message.toolId === 'read-12')).toBe(false);
+
+    const revised = tools.map(tool => tool.toolId === 'read-12'
+      ? { ...tool, toolResult: { content: 'Updated output', isError: false } } : tool);
+    view.rerender(pane([...revised, reply]));
+    fireEvent.click(processToggle(1));
+    fireEvent.click(row.querySelector('button')!);
+    expect(row.textContent).toContain('Updated output');
+  } finally {
+    summary.mockRestore();
+  }
 });
 
 it('shows a model-call spinner between completed tools and the next model output', () => {

@@ -894,23 +894,6 @@
     width: 100%;
   }
 
-  .home-send-button {
-    display: grid;
-    width: 34px;
-    height: 34px;
-    place-items: center;
-    border: 0;
-    border-radius: 10px;
-    background: linear-gradient(145deg, var(--violet), var(--blue));
-    color: #fff;
-    box-shadow: 0 7px 16px rgba(var(--pd-accent-rgb, 79, 89, 216), 0.271);
-  }
-
-  .home-send-button .icon {
-    display: block;
-    flex: 0 0 auto;
-  }
-
   .right-rail button {
     display: flex;
     width: 28px;
@@ -2188,6 +2171,28 @@
     container-type: inline-size;
   }
 
+  .pd-composer-action {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: 50%;
+    background: var(--brand);
+    color: white;
+    transition: background-color 150ms, opacity 150ms;
+  }
+  .pd-composer-action:enabled:hover {
+    background: var(--pd-button-hover, var(--brand-strong));
+  }
+  .dark .pd-composer-action {
+    background: var(--brand-strong);
+    color: var(--pd-elevated, hsl(var(--card)));
+  }
+  .dark .pd-composer-action:enabled:hover {
+    background: color-mix(in srgb, var(--brand-strong) 85%, white);
+  }
+
   .pd-composer-compact .pd-composer-attachment-panel {
     max-height: min(160px, 25dvh);
     overflow-y: auto;
@@ -2235,14 +2240,6 @@
       height: 30px;
       font-size: 12px;
     }
-    .pd-composer-container .pd-composer-control-row > .pd-composer-toolbar-right > button {
-      width: 30px;
-      height: 30px;
-      flex-shrink: 0;
-      border-radius: 8px;
-      box-shadow: none;
-    }
-    .pd-composer-container .home-send-button .icon { width: 16px; height: 16px; }
     .pd-composer-container .pd-composer-permission-button:hover,
     .pd-composer-container .pd-composer-permission-button[aria-expanded="true"] {
       background: rgb(120 113 108 / 0.08);

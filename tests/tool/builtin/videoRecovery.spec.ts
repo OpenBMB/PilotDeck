@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { promises as fs } from "node:fs";
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -77,8 +78,8 @@ test("timeout retains ID, disabled tools can recover and manual resume only quer
   const job = await manager.submit(config, { prompt: "ball", purpose: "deliverable" }, context);
   const paused = await manager.wait(job, context);
   assert.equal(paused.state, "paused"); assert.equal(paused.reason, "timeout"); assert.equal(paused.remoteId, "kept");
-  // Allow the previous owner to release the file before a simulated fresh host.
-  await delay(5); ready = true;
+  // The waiter must release its lease before another host can resume.
+  ready = true;
   const restarted = new VideoJobManager({ ...options, timeoutMs: 5000 });
   await restarted.resume("session", job.id);
   await until(async () => (await restarted.get("session", job.id)).state === "completed");
@@ -232,4 +233,83 @@ test('live process leases do not consume recovery slots or starve later jobs', a
     // The job can report completion before its process lease has been released.
     await manager.start(ordered[4]);
   }
+});
+
+test("a local ledger failure preserves the accepted task for the next recovery scan", async t => {
+  const { store, context } = await fixture(t);
+  let posts = 0, polls = 0;
+  const manager = new VideoJobManager({ store, getConfig: () => config, pollMs: 2, fetchImpl: async (url, init) => {
+    if (init?.method === "POST") { posts++; return json({ id: "accepted", status: "queued" }); }
+    if (String(url).endsWith("/content")) return new Response(mp4);
+    return json({ status: ++polls === 1 ? "queued" : "completed" });
+  } });
+  const job = await manager.submit(config, { prompt: "ball", purpose: "deliverable" }, context);
+  const rename = fs.rename;
+  let denied = false;
+  t.mock.method(fs, "rename", async (from: string, to: string) => {
+    if (!denied && to.endsWith(job.id + ".json")) {
+      denied = true;
+      throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    }
+    return rename(from, to);
+  });
+  await manager.start(job);
+  assert.ok(denied);
+  const saved = await manager.get(job.sessionId, job.id);
+  assert.equal(saved.state, "tracking");
+  assert.equal(saved.reason, undefined);
+  assert.equal(polls, 1);
+  await manager.start(saved);
+  assert.equal((await manager.get(job.sessionId, job.id)).state, "completed");
+  assert.equal(posts, 1);
+});
+
+test("a foreground wait stops polling when the accepted task cannot be updated", async t => {
+  const { store, context } = await fixture(t);
+  let posts = 0, polls = 0;
+  const manager = new VideoJobManager({ store, getConfig: () => config, pollMs: 5, fetchImpl: async (url, init) => {
+    if (init?.method === "POST") { posts++; return json({ id: "accepted", status: "queued" }); }
+    if (String(url).endsWith("/content")) return new Response(mp4);
+    polls++;
+    return json({ status: "completed" });
+  } });
+  const job = await manager.submit(config, { prompt: "ball", purpose: "deliverable" }, context);
+  const rename = fs.rename;
+  const blocked = t.mock.method(fs, "rename", async (from: string, to: string) => {
+    if (to.endsWith(job.id + ".json")) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+    return rename(from, to);
+  });
+  await assert.rejects(manager.wait(job, { ...context, abortSignal: AbortSignal.timeout(2000) }), /accepted.*save/i);
+  assert.equal(polls, 1);
+  blocked.mock.restore();
+  const accepted = await manager.get(job.sessionId, job.id);
+  assert.equal(accepted.remoteId, "accepted");
+  assert.equal((await manager.wait(accepted, context)).state, "completed");
+  assert.equal(posts, 1);
+});
+
+test("Windows retries a locked video ledger replacement without reporting a network failure", { skip: process.platform !== "win32" }, async t => {
+  const { store, context } = await fixture(t);
+  let polls = 0;
+  const manager = new VideoJobManager({ store, getConfig: () => config, pollMs: 2, fetchImpl: async (_url, init) => {
+    if (init?.method === "POST") return json({ id: "accepted", status: "queued" });
+    return json({ status: ++polls === 1 ? "queued" : "failed" });
+  } });
+  const job = await manager.submit(config, { prompt: "ball", purpose: "deliverable" }, context);
+  const rename = fs.rename;
+  const attempts: string[] = [];
+  t.mock.method(fs, "rename", async (from: string, to: string) => {
+    if (to.endsWith(job.id + ".json")) {
+      attempts.push(JSON.parse(await readFile(from, "utf8")).state);
+      if (attempts.length <= 2) {
+        assert.equal(JSON.parse(await readFile(to, "utf8")).remoteId, "accepted");
+        throw Object.assign(new Error("locked"), { code: "EPERM" });
+      }
+    }
+    return rename(from, to);
+  });
+  await manager.start(job);
+  assert.deepEqual(attempts.slice(0, 3), ["tracking", "tracking", "tracking"]);
+  assert.ok(!attempts.includes("reconnecting"));
+  assert.equal((await manager.get(job.sessionId, job.id)).reason, "provider");
 });

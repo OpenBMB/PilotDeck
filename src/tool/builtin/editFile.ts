@@ -13,7 +13,7 @@ import {
   recordWriteSnapshot,
   validateWriteSnapshotFresh,
 } from "./filesystem/writeSnapshots.js";
-import { findActualString, normalizeEditInput } from "./filesystem/editNormalization.js";
+import { findActualStrings, normalizeEditInput, replaceMatches } from "./filesystem/editNormalization.js";
 import { formatSyntaxDiagnostics } from "./filesystem/syntaxDiagnostics.js";
 
 export type EditFileInput = {
@@ -23,12 +23,16 @@ export type EditFileInput = {
   replace_all?: boolean;
 };
 
-export function createEditFileTool(): PilotDeckToolDefinition<EditFileInput> {
+export function createEditFileTool(): PilotDeckToolDefinition<EditFileInput, {
+  filePath: string;
+  replacements: number;
+  changed: boolean;
+}> {
   return {
     name: "edit_file",
     aliases: ["Edit"],
     description:
-      "Edit a workspace text file, or an outside-workspace text file after explicit host permission, by replacing an exact string match.\n\nUsage:\n- You may create a new file directly by setting old_string to an empty string.\n- You must read an existing target file with read_file before editing it. This tool will reject edits to existing files that have not been read in this session.\n- old_string must exactly match the file content character-by-character, including indentation. Copy old_string directly from read_file output without adding or removing spaces.\n- Use this tool for targeted changes to an existing file.\n- old_string must appear in the target file unless you are creating a new file with old_string: \"\".\n- If old_string is not unique, either provide a more specific old_string or set replace_all to update every occurrence.\n- Use replace_all when renaming or replacing repeated text across the same file.\n- Paths outside the workspace require explicit user permission before execution.",
+      "Edit a workspace text file, or an outside-workspace text file after explicit host permission, by replacing an exact string match.\n\nUsage:\n- You may create a new file directly by setting old_string to an empty string.\n- Read existing files before editing when you need their current content. tools.writeSnapshotPolicy defaults to off; strict requires a current read_file snapshot, while warn allows missing/stale snapshots with a warning.\n- old_string must exactly match the file content character-by-character, including indentation. Copy old_string directly from read_file output without adding or removing spaces.\n- Use this tool for targeted changes to an existing file.\n- old_string must appear in the target file unless you are creating a new file with old_string: \"\".\n- If old_string is not unique, either provide a more specific old_string or set replace_all to update every occurrence.\n- Use replace_all when renaming or replacing repeated text across the same file.\n- Paths outside the workspace require explicit user permission before execution.",
     kind: "filesystem",
     inputSchema: {
       type: "object",
@@ -183,24 +187,21 @@ export function createEditFileTool(): PilotDeckToolDefinition<EditFileInput> {
         } else {
           const { oldString: normalizedOld, newString: normalizedNew } =
             normalizeEditInput(resolved.absolutePath, input.old_string, input.new_string);
-          const actualOldString = findActualString(content, normalizedOld);
-          if (!actualOldString) {
+          const matches = findActualStrings(content, normalizedOld);
+          if (matches.length === 0) {
             throw new PilotDeckToolRuntimeError(
               "invalid_tool_input",
               `String to replace not found in file.\nString: ${input.old_string}`,
             );
           }
-          occurrences = countOccurrences(content, actualOldString);
+          occurrences = matches.length;
           if (occurrences > 1 && !input.replace_all) {
             throw new PilotDeckToolRuntimeError(
               "invalid_tool_input",
               `Found ${occurrences} matches of old_string. Set replace_all to true to replace all occurrences, or provide a more specific old_string.`,
             );
           }
-          // Function replacer: a string replacement would expand $$, $&, $` and $' in new_string.
-          nextContent = input.replace_all
-            ? content.split(actualOldString).join(normalizedNew)
-            : content.replace(actualOldString, () => normalizedNew);
+          nextContent = replaceMatches(content, matches, normalizedNew);
         }
 
         const action = await writeTextFile(resolved.absolutePath, nextContent, { allowOverwrite: freshness.exists });
@@ -226,7 +227,7 @@ export function createEditFileTool(): PilotDeckToolDefinition<EditFileInput> {
         return {
           content: [{
             type: "text",
-            text: syntaxDiagnostics ? `${successText}\n\n${syntaxDiagnostics}` : successText,
+            text: [successText, freshness.warning, syntaxDiagnostics].filter(Boolean).join("\n\n"),
           }],
           data: {
             filePath: resolved.relativePath,
@@ -241,14 +242,4 @@ export function createEditFileTool(): PilotDeckToolDefinition<EditFileInput> {
       });
     },
   };
-}
-
-function countOccurrences(value: string, search: string): number {
-  let count = 0;
-  let index = value.indexOf(search);
-  while (index !== -1) {
-    count += 1;
-    index = value.indexOf(search, index + search.length);
-  }
-  return count;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { findModelReferences, planModelRemoval } from './modelReferences.js';
+import { findModelReferences, planModelRemoval, rewriteModelReferences } from './modelReferences.js';
 import { parseRouterConfig } from '../../../src/router/config/parseRouterConfig.js';
 
 const provider = (models) => ({
@@ -64,6 +64,35 @@ describe('findModelReferences', () => {
 });
 
 describe('planModelRemoval', () => {
+  it('drops only the removed model from explicit affinity lists and turns off the last opt-in', () => {
+    const config = { model: { providers: { gateway: provider(['small', 'large']) } } };
+    const header = 'X-Route';
+    const target = { providerId: 'gateway', modelId: 'small' };
+    for (const [before, expected] of [
+      [{ enabled: true }, { enabled: true }],
+      [{ enabled: true, defaultMethod: 'prompt_cache_key', disabledModels: ['small'], methods: { small: 'header' } },
+        { enabled: true, defaultMethod: 'prompt_cache_key' }],
+      [{ enabled: true, methods: { small: 'prompt_cache_key', large: 'header' } }, { enabled: true, methods: { large: 'header' } }],
+      [{ enabled: true, models: ['small', 'large'] }, { enabled: true, models: ['large'] }],
+      [{ enabled: true, models: ['small'] }, { enabled: false }],
+      [{ enabled: true, models: ['small'], methods: { small: 'header', large: 'prompt_cache_key' } },
+        { enabled: false, methods: { large: 'prompt_cache_key' } }],
+    ]) {
+      config.model.providers.gateway.cacheAffinity = { ...before, header };
+      const result = planModelRemoval(config, target);
+      expect(result.config.model.providers.gateway.cacheAffinity).toEqual({ ...expected, header });
+      expect(config.model.providers.gateway.cacheAffinity).toEqual({ ...before, header });
+    }
+  });
+
+  it('moves native opt-outs and remembered headers when a model is renamed', () => {
+    const cacheAffinity = { enabled: true, defaultMethod: 'prompt_cache_key', disabledModels: ['old'], methods: { old: 'header' } };
+    const config = { model: { providers: { gateway: { ...provider(['new']), cacheAffinity } } } };
+    rewriteModelReferences(config, { modelRenames: new Map([['gateway/old', { providerId: 'gateway', modelId: 'new' }]]) });
+    expect(cacheAffinity.disabledModels).toEqual(['new']);
+    expect(cacheAffinity.methods).toEqual({ new: 'header' });
+  });
+
   it('requires an explicit replacement for a fixed reviewer and never silently inherits', () => {
     const input = reportedConfig();
     input.approval = { model: 'HX API/other' };

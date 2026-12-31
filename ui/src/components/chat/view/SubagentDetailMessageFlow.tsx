@@ -213,8 +213,7 @@ export default function SubagentDetailMessageFlow({
       <div key={getMessageKey(message, index)} className="chat-message" data-message-key={getMessageKey(message, index)}>
       {message.isCompactBoundary ? <CompactProcessRow message={message} running={isRunning} /> : <MessageRow
         message={message}
-        prevMessage={index > 0 ? detailMessages[index - 1] : null}
-        nextMessage={index < detailMessages.length - 1 ? detailMessages[index + 1] : null}
+        prevMessageType={index > 0 ? detailMessages[index - 1].type : null}
         provider={provider}
         selectedProject={selectedProject}
         createDiff={createDiff}
@@ -275,9 +274,6 @@ export default function SubagentDetailMessageFlow({
         }}>
           {keyedItems.map((item) => {
             const previousMessage = item.renderIndex > 0 ? keyedItems[item.renderIndex - 1].message : null;
-            const nextMessage = item.renderIndex < keyedItems.length - 1
-              ? keyedItems[item.renderIndex + 1].message
-              : null;
 
             const latestTurn = item.originalIndex > latestUserIndex;
             const rowContent = item.turnTrace ? <ProcessBlock trace={item.turnTrace}
@@ -290,8 +286,7 @@ export default function SubagentDetailMessageFlow({
                   ) : <MessageRow
                     message={item.message}
                     animateTextOnMount={liveReplyKeys.has(getIntrinsicMessageKey(item.message) || "")}
-                    prevMessage={previousMessage}
-                    nextMessage={nextMessage}
+                    prevMessageType={previousMessage?.type ?? null}
                     beforeProcessAttachments={item.beforeProcessAttachments}
                     afterProcessAttachments={item.afterProcessAttachments}
                     provider={provider}

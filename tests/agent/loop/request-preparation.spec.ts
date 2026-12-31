@@ -37,6 +37,16 @@ function fixture(configPatch: Partial<ModelRequestConfig> = {}, dependencies: Pa
   };
 }
 
+test("request cwd and additional directories match the configured permission scope", async () => {
+  let captured: AgentContextPrepareInput | undefined;
+  const f = fixture({}, {
+    context: { prepareForModel: async input => { captured = input; return project(input); } },
+  });
+  await f.prepare();
+  assert.equal(captured?.cwd, f.config.cwd);
+  assert.deepEqual(captured?.additionalWorkingDirectories, f.config.permissionContext.additionalWorkingDirectories);
+});
+
 test("ordinary turns defer recovery copies until history is compacted", async t => {
   const root = await mkdtemp(join(tmpdir(), "request-recovery-"));
   t.after(() => rm(root, { recursive: true, force: true }));

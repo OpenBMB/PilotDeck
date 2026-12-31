@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CatalogProvider } from "../../../../../shared/catalogProviders";
+import type { V2Provider } from "../types";
 import ProviderCard from "./ProviderCard";
 
 const mocks = vi.hoisted(() => ({
@@ -30,6 +31,12 @@ const catalogEntry: CatalogProvider = {
   models: [],
 };
 
+function openAffinity(id: string) {
+  fireEvent.click(screen.getByRole('button', { name: id }));
+  fireEvent.click(screen.getByText('pilotDeckConfig.panels.models.modelSettings.thinkingAdvanced'));
+  return screen.getByRole('switch', { name: 'pilotDeckConfig.panels.models.modelSettings.cacheAffinity' });
+}
+
 describe("ProviderCard custom model add", () => {
   beforeEach(() => {
     mocks.authenticatedFetch.mockResolvedValue({ ok: true, json: async () => ({}) });
@@ -42,6 +49,152 @@ describe("ProviderCard custom model add", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+  });
+
+  const saveModal = async () => {
+    fireEvent.click(screen.getByRole('button', {name:'pilotDeckConfig.panels.models.modelSettings.save'}));
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  };
+
+  it.each(['openai', 'openai-responses'] as const)('defaults %s to native affinity and persists only explicit opt-outs', async protocol => {
+    const provider = { protocol, url: 'https://example.test/v1', apiKey: 'key',
+      models: { 'vendor/one': {connectionTest:{status:'passed'}}, two: null } };
+    const onSave = vi.fn(async (_id: string, _next: V2Provider) => ({ ok: true }));
+    const view = render(<ProviderCard providerId="proxy" provider={provider} onSave={onSave} onRemove={vi.fn()} />);
+    fireEvent.click(openAffinity('vendor/one'));
+    fireEvent.click(screen.getByRole('button', { name: 'confirmDialog.cancel' }));
+    expect(onSave).not.toHaveBeenCalled();
+    const toggle = openAffinity('vendor/one');
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByDisplayValue('pilotDeckConfig.panels.models.modelSettings.affinityPromptKey')).toBeTruthy();
+    fireEvent.click(toggle);
+    await saveModal();
+    expect(onSave).toHaveBeenCalledWith('proxy', { ...provider, cacheAffinity: {
+      enabled: true, defaultMethod: 'prompt_cache_key', disabledModels: ['vendor/one'],
+    } });
+    expect(openAffinity('two').getAttribute('aria-checked')).toBe('true');
+    view.unmount();
+    const saved = { ...onSave.mock.calls[0][1], models: { ...provider.models, future: {} } };
+    render(<ProviderCard providerId="proxy" provider={saved} onSave={onSave} onRemove={vi.fn()} />);
+    expect(openAffinity('future').getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(screen.getByRole('button', { name: 'confirmDialog.cancel' }));
+    const reopen = openAffinity('vendor/one');
+    expect(reopen.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(reopen);
+    await saveModal();
+    expect(onSave.mock.calls[1][1].cacheAffinity).toEqual({ enabled: true, defaultMethod: 'prompt_cache_key' });
+  });
+
+  it('does not show automatic affinity for a provider with a static routing header', () => {
+    const provider = { protocol: 'openai' as const, url: 'https://example.test/v1', apiKey: 'key',
+      headers: { 'X-PilotDeck-CACHE-Key': 'fixed' }, models: { one: {} } };
+    render(<ProviderCard providerId="proxy" provider={provider} onSave={vi.fn()} onRemove={vi.fn()} />);
+    expect(openAffinity('one').getAttribute('aria-checked')).toBe('false');
+  });
+
+  it('keeps an existing header route until explicitly opting one model into the native key', async () => {
+    const cacheAffinity = { enabled: true, header: 'X-Existing-Route' };
+    const provider = { protocol: 'openai' as const, url: 'https://example.test/v1', apiKey: 'key', models: { one: {}, two: {} }, cacheAffinity };
+    const onSave = vi.fn(async () => ({ ok: true }));
+    render(<ProviderCard providerId="proxy" provider={provider} onSave={onSave} onRemove={vi.fn()} />);
+    openAffinity('one');
+    const method = screen.getByLabelText('pilotDeckConfig.panels.models.modelSettings.affinityMethod') as HTMLSelectElement;
+    expect(method.value).toBe('header');
+    expect(screen.getByDisplayValue('X-Existing-Route')).toBeTruthy();
+    fireEvent.change(method, { target: { value: 'prompt_cache_key' } });
+    await saveModal();
+    expect(onSave).toHaveBeenCalledWith('proxy', { ...provider, cacheAffinity: {
+      ...cacheAffinity, methods: { one: 'prompt_cache_key' },
+    } });
+  });
+
+  type Affinity = NonNullable<V2Provider['cacheAffinity']>;
+  it.each([
+    ['openai', 'header'],
+    ['openai-responses', 'header'],
+    ['anthropic', 'metadata.user_id'],
+  ] as const)('restores the selected %s method after disabling, saving and reopening', async (protocol, method) => {
+    const cacheAffinity: Affinity = { enabled: true, header: 'X-Route', models: ['one'] };
+    if (method !== 'header') cacheAffinity.methods = { one: method };
+    const provider = { protocol, url: 'https://example.test/v1', apiKey: 'key', models: { one: {}, two: {} }, cacheAffinity };
+    const onSave = vi.fn(async (_id: string, _next: V2Provider) => ({ ok: true }));
+    const view = render(<ProviderCard providerId="proxy" provider={provider} onSave={onSave} onRemove={vi.fn()} />);
+    fireEvent.click(openAffinity('one'));
+    await saveModal();
+    const disabled = onSave.mock.calls[0][1];
+    expect(disabled.cacheAffinity?.enabled).toBe(false);
+    view.unmount();
+
+    render(<ProviderCard providerId="proxy" provider={disabled} onSave={onSave} onRemove={vi.fn()} />);
+    fireEvent.click(openAffinity('one'));
+    const select = screen.getByLabelText('pilotDeckConfig.panels.models.modelSettings.affinityMethod') as HTMLSelectElement;
+    expect(select.value).toBe(method);
+    if (method === 'header') expect(screen.getByDisplayValue('X-Route')).toBeTruthy();
+    await saveModal();
+    expect(onSave.mock.calls[1][1].cacheAffinity).toEqual(cacheAffinity);
+  });
+
+  it.each(['openai-responses', 'google'])('preserves compatible header settings on change to %s', async protocol => {
+    const cacheAffinity = { enabled: true, header: 'X-Custom-Route', models: ['one'] };
+    const provider = { protocol: 'openai' as const, url: 'https://example.test/v1', apiKey: 'key', models: {one:{}}, cacheAffinity };
+    const onSave = vi.fn(async () => ({ ok: true }));
+    render(<ProviderCard providerId="proxy" initialEditing provider={provider} onSave={onSave} onRemove={vi.fn()} />);
+    fireEvent.change(screen.getByRole('combobox'), {target:{value:protocol}});
+    fireEvent.click(screen.getByRole('button', {name:'actions.saveChanges'}));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith('proxy', {
+      ...provider, protocol, cacheAffinity: { ...cacheAffinity, enabled: protocol !== 'google' },
+    }));
+  });
+
+  it.each(['openai', 'openai-responses', 'anthropic'])('only drops incompatible routes when saving %s', async protocol => {
+    const cacheAffinity: Affinity = { enabled: true, header: 'X-Route', methods: { one: 'prompt_cache_key' } };
+    const provider = { protocol: 'openai' as const, url: 'https://example.test/v1', apiKey: 'key', models: { one: {}, two: {} }, cacheAffinity };
+    const onSave = vi.fn(async () => ({ ok: true }));
+    render(<ProviderCard providerId="proxy" initialEditing provider={provider} onSave={onSave} onRemove={vi.fn()} />);
+    const select = screen.getByRole('combobox');
+    fireEvent.change(select, { target: { value: 'google' } });
+    fireEvent.change(select, { target: { value: protocol } });
+    fireEvent.click(screen.getByRole('button', { name: 'actions.saveChanges' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith('proxy', {
+      ...provider, protocol, cacheAffinity: protocol === 'anthropic'
+        ? { enabled: true, header: 'X-Route', models: ['two'] } : cacheAffinity,
+    }));
+  });
+
+  it('retains only explicitly active headers when leaving native defaults for Anthropic', async () => {
+    const cacheAffinity: Affinity = { enabled: true, defaultMethod: 'prompt_cache_key',
+      disabledModels: ['one'], methods: { one: 'header', two: 'header' } };
+    const provider = { protocol: 'openai' as const, url: 'https://example.test/v1', apiKey: 'key',
+      models: { one: {}, two: {}, three: {} }, cacheAffinity };
+    const onSave = vi.fn(async () => ({ ok: true }));
+    render(<ProviderCard providerId="proxy" initialEditing provider={provider} onSave={onSave} onRemove={vi.fn()} />);
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'anthropic' } });
+    fireEvent.click(screen.getByRole('button', { name: 'actions.saveChanges' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith('proxy', {
+      ...provider, protocol: 'anthropic', cacheAffinity: { enabled: true, models: ['two'] },
+    }));
+  });
+
+  it.each<[Affinity, boolean, Affinity]>([
+    [{enabled:true}, true, {enabled:true,models:['two'],methods:{one:'header'}}],
+    [{enabled:true,models:['one']}, true, {enabled:false,methods:{one:'header'}}],
+    [{enabled:true,models:['two']}, false, {enabled:true,models:['two','one'],methods:{one:'prompt_cache_key'}}],
+    [{enabled:false,models:['two']}, false, {enabled:true,models:['one'],methods:{one:'prompt_cache_key'}}],
+  ])('round trips existing affinity %j through the provider draft', async (before, checked, after) => {
+    const header = 'X-Custom-Route';
+    const provider = { protocol:'openai' as const, url:'https://example.test/v1', apiKey:'key', models:{one:{},two:{}},
+      cacheAffinity: { ...before, header } };
+    const onSave = vi.fn(async () => ({ok:true}));
+    render(<ProviderCard providerId="proxy" initialEditing provider={provider} onSave={onSave} onRemove={vi.fn()} />);
+    const toggle = openAffinity('one');
+    expect(toggle.getAttribute('aria-checked')).toBe(String(checked));
+    fireEvent.click(toggle);
+    await saveModal();
+    expect(onSave).not.toHaveBeenCalled();
+    expect(openAffinity('one').getAttribute('aria-checked')).toBe(String(!checked));
+    fireEvent.click(screen.getByRole('button', { name: 'confirmDialog.cancel' }));
+    fireEvent.click(screen.getByRole('button', { name: 'actions.saveChanges' }));
+    await waitFor(() => expect(onSave).toHaveBeenCalledWith('proxy', { ...provider, cacheAffinity:{...after,header} }));
   });
 
   it.each(['anthropic/claude-fable', 'fable-alias'])('preserves catalog token limits when enabling %s', async (modelId) => {
@@ -354,7 +507,7 @@ describe("ProviderCard connection badge", () => {
     render(<ProviderCard providerId="test-provider" provider={provider} initialEditing isNew={mode === 'new'} onSave={onSave} onRemove={vi.fn()} />);
     fireEvent.change(screen.getByLabelText('pilotDeckConfig.panels.models.apiKey'), {target:{value:'updated-key'}});
     if (mode === 'renamed') fireEvent.change(screen.getByDisplayValue('test-provider'), {target:{value:'renamed-provider'}});
-    fireEvent.click(screen.getByRole('button', {name:'one'}));
+    fireEvent.click(openAffinity('one'));
     fireEvent.change(screen.getByLabelText('pilotDeckConfig.panels.models.maxContextTokens'), {target:{value:'180000'}});
     const button = screen.getByRole('button', {name:'pilotDeckConfig.panels.models.modelSettings.saveAndTest'}) as HTMLButtonElement;
     await waitFor(() => expect(button.disabled).toBe(false));
@@ -362,6 +515,7 @@ describe("ProviderCard connection badge", () => {
     fireEvent.click(button);
     expect(onSave).toHaveBeenCalledTimes(1);
     expect(onSave).toHaveBeenCalledWith(mode === 'renamed' ? 'renamed-provider' : 'test-provider', expect.objectContaining({
+      cacheAffinity:{enabled:true,defaultMethod:'prompt_cache_key',disabledModels:['one']},
       apiKey:'updated-key',models:expect.objectContaining({one:expect.objectContaining({capabilities:expect.objectContaining({maxContextTokens:180000})}),two:provider.models.two}),
     }));
     expect(mocks.authenticatedFetch.mock.calls.some(([, options]) => options?.method === 'POST')).toBe(false);

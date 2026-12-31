@@ -6,6 +6,8 @@ import { recoveryTranscriptPath } from "../../session/transcript/RecoveryTranscr
 import { createModelContextSnapshot, type ModelContextSnapshot } from '../../session/context/ModelContextSnapshot.js';
 import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
+import { buildTurnEnvironment, prepareTurnEnvironment } from "../runtime/toolDefaults.js";
+export { buildTurnEnvironment, prepareTurnEnvironment } from "../runtime/toolDefaults.js";
 import { randomUUID } from "node:crypto";
 import {
   applyModelEventToAssembler,
@@ -40,6 +42,7 @@ import type { AgentEvent } from "../protocol/events.js";
 import type { AgentPermissionDenial, AgentTurnResult } from "../protocol/result.js";
 import type { AgentRuntimeConfig } from "../runtime/AgentRuntimeConfig.js";
 import type { AgentRuntimeDependencies } from "../runtime/AgentRuntimeDependencies.js";
+import { SessionCacheAffinity } from "../../session/storage/SessionCacheAffinity.js";
 import type { LifecycleDispatchResult } from "../../lifecycle/index.js";
 import type { PilotDeckHookEvent } from "../../extension/hooks/protocol/events.js";
 import type { AgentContextRuntime } from "../../context/ContextRuntime.js";
@@ -156,6 +159,7 @@ export type AgentLoopSeedState = {
 };
 
 export class AgentLoop {
+  private readonly cacheAffinity: SessionCacheAffinity;
   private readonly approvalHistory: ApprovalHistory;
   private readonly readFileState: PilotDeckReadFileStateMap;
   private readonly writeSnapshots: PilotDeckWriteSnapshotMap;
@@ -173,6 +177,7 @@ export class AgentLoop {
     private readonly dependencies: AgentRuntimeDependencies,
     seedState?: AgentLoopSeedState,
   ) {
+    this.cacheAffinity = dependencies.cacheAffinity ?? new SessionCacheAffinity();
     this.approvalHistory = seedState?.approvalHistory ?? new ApprovalHistory();
     this.readFileState = cloneReadFileStateMap(seedState?.readFileState);
     this.writeSnapshots = cloneWriteSnapshotMap(seedState?.writeSnapshots);
@@ -363,15 +368,20 @@ export class AgentLoop {
     const contextOverflowAfterEmergency = async (
       compact: Extract<Awaited<ReturnType<NonNullable<AgentContextRuntime["tryAutoCompact"]>>>, { type: "compacted" }>,
     ): Promise<{ error: ReturnType<typeof agentError>; result: AgentTurnResult }> => {
+      const retriesExhausted = compact.error === "context_summary_retries_exhausted";
       const error = agentError(
         "agent_context_recovery_failed",
-        describeContextOverflowAfterEmergency(compact.snapshot),
+        retriesExhausted
+          ? "Context summarization failed 5 consecutive times in this turn. Automatic retries stopped; conversation history is unchanged."
+          : describeContextOverflowAfterEmergency(compact.snapshot),
         {
           code: compact.error,
           snapshot: compact.snapshot,
           diagnostics: compact.result?.diagnostics,
         },
-        "The context is still too large after emergency compaction. Start a new session or reduce the request and retry.",
+        retriesExhausted
+          ? "Check the summary model settings, then run /compact or start a new turn to retry."
+          : "The context is still too large after emergency compaction. Start a new session or reduce the request and retry.",
       );
       await this.dispatchLifecycle(input, "StopFailure", { error: error.message });
       const result = this.createTurnResult(input, {
@@ -703,6 +713,7 @@ export class AgentLoop {
       let omittedImages = 0;
       try {
         for await (const event of this.dependencies.router.execute(decision, request, {
+          cacheAffinity: this.cacheAffinity.scope(input.sessionId, "session"),
           retryBudget,
           sessionId: input.sessionId,
           turnId: input.turnId,
@@ -2044,6 +2055,7 @@ export class AgentLoop {
       now: this.now,
       ...this.turnEnvironment(input),
       maxResultBytes: this.config.maxResultBytes,
+      writeSnapshotPolicy: this.config.writeSnapshotPolicy ?? "off",
       // Tools that need a secondary model call (e.g. `agent` subagents in
       // fallback mode, `web_fetch` extraction) get a thin adapter that
       // funnels into the router's stream so subagents inherit fallback /
@@ -2255,13 +2267,16 @@ export class AgentLoop {
 
   private turnEnvironment(input: AgentLoopInput) {
     const { pythonLease, cwd, env } = this.config;
+    if (this.config.remoteWorkspace) return { env };
     const build = (base?: NodeJS.ProcessEnv) => buildTurnEnvironment(base, cwd, input.sessionId, input.turnId);
     return {
       env: build(pythonLease?.current().env ?? env),
-      resolveCommandEnv: pythonLease && (async () => {
-        const python = await awaitWithAbort(input.abortSignal, () => pythonLease.ready);
-        return build(python.env);
-      }),
+      resolveCommandEnv: async () => {
+        const base = pythonLease
+          ? (await awaitWithAbort(input.abortSignal, () => pythonLease.ready)).env
+          : env;
+        return prepareTurnEnvironment(base, cwd, input.sessionId, input.turnId);
+      },
     };
   }
 
@@ -2484,31 +2499,6 @@ export class AgentLoop {
   }
 
   private readonly now = (): Date => this.dependencies.now?.() ?? new Date();
-}
-
-export function buildTurnEnvironment(
-  baseEnv: NodeJS.ProcessEnv | undefined,
-  cwd: string,
-  sessionId: string,
-  turnId: string,
-): NodeJS.ProcessEnv {
-  return {
-    ...(baseEnv ?? process.env),
-    PILOTDECK_SESSION_ID: sessionId,
-    PILOTDECK_TURN_ID: turnId,
-    PILOTDECK_WORK_DIR: path.join(
-      path.resolve(cwd),
-      ".pilotdeck",
-      "work",
-      safeWorkPathSegment(sessionId),
-      safeWorkPathSegment(turnId),
-    ),
-  };
-}
-
-function safeWorkPathSegment(value: string): string {
-  const normalized = value.normalize("NFKC").replace(/[^a-zA-Z0-9._-]+/g, "-");
-  return normalized.replace(/^[-.]+|[-.]+$/g, "").slice(0, 96) || "unknown";
 }
 
 function mergeUserRules(target: PermissionRule[], userRules: PermissionRule[] | undefined): void {

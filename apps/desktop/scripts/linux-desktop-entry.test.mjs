@@ -27,7 +27,7 @@ test('generated Linux launcher declares every desktop action and preserves local
     }
   }
   assert.equal(sections.get('Desktop Entry').get('Icon'), metadata.desktopName);
-  for (const format of ['deb', 'rpm']) assert.ok(metadata.build[format].depends.includes('hicolor-icon-theme'));
+  assert.ok(metadata.build.deb.depends.includes('hicolor-icon-theme'));
   const actions = sections.get('Desktop Entry').get('Actions').split(';').filter(Boolean);
   assert.deepEqual(actions, ['Uninstall']);
   for (const action of actions) assert.ok(sections.has(`Desktop Action ${action}`));

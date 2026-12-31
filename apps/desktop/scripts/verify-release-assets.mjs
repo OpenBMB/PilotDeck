@@ -7,19 +7,32 @@ import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { describeReleaseAsset, compatibilityFeeds } from '../../../ui/shared/releaseArtifacts.js';
 
-export function verifyReleaseAssets(directory) {
+export function verifyReleaseAssets(directory, { allowLegacy = false } = {}) {
   const manifest = JSON.parse(readFileSync(join(directory, 'release.json'), 'utf8'));
   const prefix = `PilotDeck-${manifest.version}`;
   assert.match(manifest.version, /^\d+\.\d+\.\d+$/);
+  // Only OBS repair may accept the complete historical release layout. Never
+  // infer an arbitrary subset of targets from the files that happened to arrive.
+  const legacy = allowLegacy && manifest.assets.some(asset => asset.name.endsWith('.rpm'));
+  if (!legacy) {
+    assert.equal(manifest.schemaVersion, 1);
+    assert.equal(manifest.artifactSchemaVersion, 1);
+    assert.equal(typeof manifest.differentialUpdates, 'boolean', 'Missing differential capability');
+  }
   const expected = [
-    ...['x64', 'arm64'].flatMap(arch => [
-      [`${prefix}-linux-${arch}.deb`, `latest-linux${arch === 'arm64' ? '-arm64' : ''}.yml`, 'linux', arch],
-      [`${prefix}-linux-${arch}.rpm`, `latest-rpm-linux${arch === 'arm64' ? '-arm64' : ''}.yml`, 'linux', arch],
-      [`${prefix}-mac-${arch}.zip`, `latest-${arch}-mac.yml`, 'darwin', arch],
-      [`${prefix}-win-${arch}-setup.exe`, `latest-${arch}.yml`, 'win32', arch],
-    ]),
+    [`${prefix}-linux-x64.deb`, 'latest-linux.yml', 'linux', 'x64'],
+    [`${prefix}-linux-arm64.deb`, 'latest-linux-arm64.yml', 'linux', 'arm64'],
+    [`${prefix}-mac-arm64.zip`, 'latest-arm64-mac.yml', 'darwin', 'arm64'],
+    [`${prefix}-win-x64-setup.exe`, 'latest-x64.yml', 'win32', 'x64'],
   ];
-  const payloadNames = [...expected.map(([name]) => name), ...['x64', 'arm64'].map(arch => `${prefix}-mac-${arch}.dmg`)];
+  if (legacy) expected.push(
+    [`${prefix}-linux-x64.rpm`, 'latest-rpm-linux.yml', 'linux', 'x64'],
+    [`${prefix}-linux-arm64.rpm`, 'latest-rpm-linux-arm64.yml', 'linux', 'arm64'],
+    [`${prefix}-mac-x64.zip`, 'latest-x64-mac.yml', 'darwin', 'x64'],
+    [`${prefix}-win-arm64-setup.exe`, 'latest-arm64.yml', 'win32', 'arm64'],
+  );
+  const payloadNames = [...expected.map(([name]) => name), `${prefix}-mac-arm64.dmg`];
+  if (legacy) payloadNames.push(`${prefix}-mac-x64.dmg`);
   const requiredNames = [...payloadNames, ...expected.map(([, feed]) => feed)];
   // Old immutable releases remain verifiable for OBS repair. New manifests
   // require maps even when the release's emergency switch disables their use.
@@ -65,10 +78,7 @@ export function verifyReleaseAssets(directory) {
     assert.equal(statSync(join(directory, name)).size, asset.size, `Incorrect size: ${name}`);
     assert.ok(checksums.split('\n').includes(`${asset.sha256}  ${name}`), `Missing checksum: ${name}`);
   }
-  // Reject stale installers as well as missing ones: publishing another version
-  // beside the current packages would make the architecture choice ambiguous.
-  const installers = readdirSync(directory).filter(name => /\.(deb|rpm|dmg|zip|exe)$/.test(name));
-  assert.deepEqual(installers.sort(), payloadNames.sort(), 'Unexpected installer names or versions');
+  assert.deepEqual(manifest.assets.map(asset => asset.name).sort(), requiredNames.sort(), 'Unexpected release assets');
   for (const [name, feedName, platform, arch] of expected) {
     const asset = manifest.assets.find(asset => asset.name === name);
     assert.equal(asset.platform, platform, name);
@@ -95,6 +105,6 @@ export function verifyReleaseAssets(directory) {
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const result = verifyReleaseAssets(resolve(process.argv[2] || 'release-assets'));
+  const result = verifyReleaseAssets(resolve(process.argv[2] || 'release-assets'), { allowLegacy: process.argv.includes('--allow-legacy') });
   console.log(`Verified ${result.installers} installers and ${result.feeds} architecture-specific update feeds`);
 }

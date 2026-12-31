@@ -36,14 +36,16 @@ export function normalizeOpenAIUsage(raw: unknown): CanonicalUsage | undefined {
     : isRecord(raw.input_tokens_details)
       ? raw.input_tokens_details
       : undefined;
-  const cacheReadTokens = readNumber(details?.cached_tokens) ?? readNumber(raw.cache_read_input_tokens);
+  const cacheReadTokens = readNumber(details?.cached_tokens) ?? readNumber(raw.cache_read_input_tokens)
+    ?? readNumber(raw.prompt_cache_hit_tokens);
   const cacheWriteTokens = readNumber(details?.cache_write_tokens) ?? readNumber(raw.cache_creation_input_tokens);
 
   const inputTokens = promptTokens != null
     ? promptTokens - (cacheReadTokens ?? 0) - (cacheWriteTokens ?? 0)
-    : undefined;
+    : readNumber(raw.prompt_cache_miss_tokens);
 
-  const totalTokens = readNumber(raw.total_tokens) ?? sumDefined(promptTokens, outputTokens);
+  const totalInput = promptTokens ?? (inputTokens == null ? undefined : sumDefined(inputTokens, cacheReadTokens, cacheWriteTokens));
+  const totalTokens = readNumber(raw.total_tokens) ?? sumDefined(totalInput, outputTokens);
 
   return compactUsage({
     inputTokens,

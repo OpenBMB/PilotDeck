@@ -1,3 +1,4 @@
+import { normalizeSearchItem } from "./response.js";
 import { jsonrepair } from "jsonrepair";
 import { randomUUID } from "node:crypto";
 import type { CanonicalModelEvent, CanonicalToolCall } from "../../protocol/canonical.js";
@@ -36,7 +37,9 @@ export function normalizeOpenAIResponsesStreamEvent(
   raw: unknown,
   state: OpenAIResponsesStreamState = createOpenAIResponsesStreamState(),
 ): CanonicalModelEvent[] {
-  const event = asRecord(raw);
+  const incoming = asRecord(raw);
+  const event = asRecord(incoming.item).type === "tool_search_call"
+    ? { ...incoming, item: normalizeSearchItem(asRecord(incoming.item)) } : incoming;
   const type = typeof event.type === "string" ? event.type : "";
   const events: CanonicalModelEvent[] = [];
   const response = asRecord(event.response);

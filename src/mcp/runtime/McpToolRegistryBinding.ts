@@ -1,6 +1,6 @@
 import type { ToolRegistry, PilotDeckToolDefinition } from "../../tool/index.js";
 import type { McpRuntime } from "./McpRuntime.js";
-import { createMcpDiscoveryWaiter, createMcpToolDefinitions, getMcpToolOwner } from "./PluginToToolBridge.js";
+import { createOwnedComputerUseDirectory, createMcpDiscoveryWaiter, createMcpToolDefinitions, getMcpToolOwner } from "./PluginToToolBridge.js";
 
 /** Publishes complete MCP contracts only at the owning session's request boundary. */
 export class McpToolRegistryBinding {
@@ -24,6 +24,8 @@ export class McpToolRegistryBinding {
     // Read both catalogs and the waiter together. Shared discovery can finish
     // while the per-session runtime is still consuming its wait budget.
     const tools = this.runtimes.flatMap(runtime => createMcpToolDefinitions(runtime, runtime.currentCatalog())).filter(this.include);
+    const directory = createOwnedComputerUseDirectory(tools);
+    if (directory && this.include(directory) && (this.owned.has(directory.name) || !this.registry.has(directory.name))) tools.push(directory);
     const waiter = createMcpDiscoveryWaiter(this.runtimes);
     if (waiter && this.include(waiter) && (this.owned.has(waiter.name) || !this.registry.has(waiter.name))) tools.push(waiter);
     this.registry.replaceGroup([...this.owned.keys()], tools);

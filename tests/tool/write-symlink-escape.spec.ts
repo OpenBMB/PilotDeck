@@ -1,9 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
+import { directoryLink, fileLinkOptions } from "./symlinkFixtures.js";
 import { createEditFileTool } from "../../src/tool/builtin/editFile.js";
 import { createWriteFileTool } from "../../src/tool/builtin/writeFile.js";
 import { checkFilesystemWritePermission } from "../../src/tool/builtin/filesystem/writePermissions.js";
@@ -45,7 +46,7 @@ for (const permissionMode of ["default", "bypassPermissions"] as const) {
   test(`write_file rejects writes into .git through a directory symlink (${permissionMode})`, async () => {
     await withTempDirs(async (workspace) => {
       await mkdir(join(workspace, ".git"));
-      await symlink(".git", join(workspace, "repo-internals"));
+      await directoryLink(".git", join(workspace, "repo-internals"));
       const ctx = context(workspace, permissionMode);
 
       const permission = checkFilesystemWritePermission("write_file", "repo-internals/HEAD", ctx);
@@ -66,7 +67,7 @@ for (const permissionMode of ["default", "bypassPermissions"] as const) {
   });
 }
 
-test("write_file rejects writes into .git through a file symlink", async () => {
+test("write_file rejects writes into .git through a file symlink", fileLinkOptions, async () => {
   await withTempDirs(async (workspace) => {
     await mkdir(join(workspace, ".git"));
     await writeFile(join(workspace, ".git", "HEAD"), "ref: refs/heads/main\n");
@@ -82,7 +83,7 @@ test("write_file rejects writes into .git through a file symlink", async () => {
   });
 });
 
-test("write_file rejects writes into .git through a dangling file symlink", async () => {
+test("write_file rejects writes into .git through a dangling file symlink", fileLinkOptions, async () => {
   await withTempDirs(async (workspace) => {
     await mkdir(join(workspace, ".git"));
     await symlink(join(".git", "config"), join(workspace, "config-link"));
@@ -100,7 +101,7 @@ test("write_file rejects writes into .git through a dangling file symlink", asyn
 test("edit_file rejects edits into .git through a directory symlink", async () => {
   await withTempDirs(async (workspace) => {
     await mkdir(join(workspace, ".git"));
-    await symlink(".git", join(workspace, "repo-internals"));
+    await directoryLink(".git", join(workspace, "repo-internals"));
     const ctx = context(workspace);
 
     assert.equal(checkFilesystemWritePermission("edit_file", "repo-internals/HEAD", ctx).type, "deny");
@@ -118,7 +119,7 @@ test("edit_file rejects edits into .git through a directory symlink", async () =
 
 test("write_file asks before writing outside the workspace through a directory symlink", async () => {
   await withTempDirs(async (workspace, outside) => {
-    await symlink(outside, join(workspace, "escape"));
+    await directoryLink(outside, join(workspace, "escape"));
     const ctx = context(workspace);
 
     const permission = checkFilesystemWritePermission("write_file", "escape/created.txt", ctx);
@@ -135,7 +136,7 @@ test("write_file asks before writing outside the workspace through a directory s
 test("write_file still writes through symlinks that stay inside the workspace", async () => {
   await withTempDirs(async (workspace) => {
     await mkdir(join(workspace, "real-dir"));
-    await symlink("real-dir", join(workspace, "alias-dir"));
+    await directoryLink("real-dir", join(workspace, "alias-dir"));
     const ctx = context(workspace);
 
     assert.equal(checkFilesystemWritePermission("write_file", "alias-dir/new.txt", ctx).type, "passthrough");
@@ -147,8 +148,8 @@ test("write_file still writes through symlinks that stay inside the workspace", 
 test("a workspace-scoped write_file allow rule does not cover symlinks that escape the workspace", async () => {
   await withTempDirs(async (workspace, outside) => {
     await mkdir(join(workspace, "real-dir"));
-    await symlink("real-dir", join(workspace, "alias-dir"));
-    await symlink(outside, join(workspace, "escape"));
+    await directoryLink("real-dir", join(workspace, "alias-dir"));
+    await directoryLink(outside, join(workspace, "escape"));
     const { permissionContext } = context(workspace);
     const rule = { source: "session" as const, behavior: "allow" as const, toolName: "write_file" };
 
@@ -157,17 +158,29 @@ test("a workspace-scoped write_file allow rule does not cover symlinks that esca
   });
 });
 
+// Both link layouts reach destination/filename. Windows collapses subdir/..
+// before following dirlink. POSIX follows dirlink first, then traverses "..".
+async function linkThroughParent(workspace: string, destination: string, filename: string, absolute: boolean) {
+  const subdir = join(destination, "subdir");
+  await mkdir(subdir, { recursive: true });
+  const windows = process.platform === "win32";
+  await directoryLink(windows ? destination : subdir, join(workspace, "dirlink"));
+  // Keep the parent component intact until the OS interprets the link.
+  const prefix = absolute ? `${workspace}/` : "";
+  const parent = windows ? "dirlink/subdir/.." : "dirlink/..";
+  await symlink(`${prefix}${parent}/${filename}`, join(workspace, "filelink"), "file");
+}
+
 for (const absoluteTarget of [false, true]) {
   for (const targetKind of ["outside", ".git"] as const) {
-    test(`write_file rejects an existing ${targetKind} target behind a symlink and .. (${absoluteTarget ? "absolute" : "relative"})`, async () => {
+    test(`write_file rejects an existing ${targetKind} target behind a symlink and .. (${absoluteTarget ? "absolute" : "relative"})`, fileLinkOptions, async () => {
       await withTempDirs(async (workspace, outside) => {
         const targetRoot = targetKind === "outside" ? outside : join(workspace, ".git");
-        await mkdir(join(targetRoot, "subdir"), { recursive: true });
-        await symlink(join(targetRoot, "subdir"), join(workspace, "dirlink"));
-        // Both destinations exist so the incorrect normalized path also resolves.
+        await linkThroughParent(workspace, targetRoot, "victim.txt", absoluteTarget);
+        // Both candidate files exist. Check the fixture's native destination first.
         await writeFile(join(workspace, "victim.txt"), "workspace\n");
         await writeFile(join(targetRoot, "victim.txt"), "protected\n");
-        await symlink(`${absoluteTarget ? `${workspace}/` : ""}dirlink/../victim.txt`, join(workspace, "filelink"));
+        assert.equal(await realpath(join(workspace, "filelink")), join(await realpath(targetRoot), "victim.txt"));
         const ctx = context(workspace);
 
         assert.equal(resolveRealWritePath(join(workspace, "filelink")), join(await realpath(targetRoot), "victim.txt"));
@@ -187,12 +200,9 @@ for (const absoluteTarget of [false, true]) {
     });
   }
 
-  test(`write_file asks for a dangling symlink target with an intermediate symlink and .. (${absoluteTarget ? "absolute" : "relative"})`, async () => {
+  test(`write_file asks for a dangling symlink target with an intermediate symlink and .. (${absoluteTarget ? "absolute" : "relative"})`, fileLinkOptions, async () => {
     await withTempDirs(async (workspace, outside) => {
-      await mkdir(join(outside, "subdir"));
-      await symlink(join(outside, "subdir"), join(workspace, "dirlink"));
-      const target = `${absoluteTarget ? `${workspace}/` : ""}dirlink/../created.txt`;
-      await symlink(target, join(workspace, "filelink"));
+      await linkThroughParent(workspace, outside, "created.txt", absoluteTarget);
       const ctx = context(workspace);
 
       assert.equal(resolveRealWritePath(join(workspace, "filelink")), join(await realpath(outside), "created.txt"));
@@ -211,11 +221,9 @@ for (const absoluteTarget of [false, true]) {
 }
 
 for (const permissionMode of ["default", "bypassPermissions"] as const) {
-  test(`write_file denies a dangling symlink into .git through an intermediate symlink and .. (${permissionMode})`, async () => {
+  test(`write_file denies a dangling symlink into .git through an intermediate symlink and .. (${permissionMode})`, fileLinkOptions, async () => {
     await withTempDirs(async (workspace) => {
-      await mkdir(join(workspace, ".git", "subdir"), { recursive: true });
-      await symlink(join(".git", "subdir"), join(workspace, "dirlink"));
-      await symlink("dirlink/../config", join(workspace, "filelink"));
+      await linkThroughParent(workspace, join(workspace, ".git"), "config", false);
       const ctx = context(workspace, permissionMode);
       assert.equal(checkFilesystemWritePermission("write_file", "filelink", ctx).type, "deny");
       await assert.rejects(
@@ -227,16 +235,28 @@ for (const permissionMode of ["default", "bypassPermissions"] as const) {
   });
 }
 
-test("write_file allows a dangling symlink with .. that stays inside the workspace", async () => {
+test("write_file allows a dangling symlink with .. that stays inside the workspace", fileLinkOptions, async () => {
   await withTempDirs(async (workspace) => {
     await mkdir(join(workspace, "real", "subdir"), { recursive: true });
-    await symlink(join("real", "subdir"), join(workspace, "dirlink"));
-    await symlink("dirlink/../created.txt", join(workspace, "filelink"));
+    await directoryLink(join("real", "subdir"), join(workspace, "dirlink"));
+    const link = join(workspace, "filelink");
+    await symlink("dirlink/../created.txt", link, "file");
+    // Measure where a native create lands, then repeat with the same dangling link.
+    await writeFile(link, "native\n");
+    const expected = await realpath(link);
+    const root = await realpath(workspace);
+    const candidates = [join(root, "created.txt"), join(root, "real", "created.txt")];
+    assert.ok(candidates.includes(expected));
+    await unlink(expected);
     const ctx = context(workspace);
-    assert.equal(resolveRealWritePath(join(workspace, "filelink")), join(await realpath(workspace), "real", "created.txt"));
+    assert.equal(resolveRealWritePath(link), expected);
     assert.equal(checkFilesystemWritePermission("write_file", "filelink", ctx).type, "passthrough");
     await createWriteFileTool().execute({ file_path: "filelink", content: "inside\n" }, ctx);
-    assert.equal(await readFile(join(workspace, "real", "created.txt"), "utf8"), "inside\n");
+    assert.ok((await lstat(link)).isSymbolicLink());
+    assert.equal(await realpath(link), expected);
+    assert.equal(await readFile(link, "utf8"), "inside\n");
+    const other = candidates.find((candidate) => candidate !== expected)!;
+    await assert.rejects(lstat(other), { code: "ENOENT" });
   });
 });
 
@@ -245,7 +265,7 @@ for (const toolName of ["write_file", "edit_file"] as const) {
     for (const cyclicDirectory of [".git", "node_modules", "dist"]) {
       test(`${toolName} can write an unrelated file with a cyclic ${cyclicDirectory} link (${permissionMode})`, async () => {
         await withTempDirs(async (workspace) => {
-          await symlink(cyclicDirectory, join(workspace, cyclicDirectory));
+          await directoryLink(cyclicDirectory, join(workspace, cyclicDirectory));
           const ctx = context(workspace, permissionMode);
           const tool = toolName === "write_file" ? createWriteFileTool() : createEditFileTool();
           const input = { file_path: "src/new.txt", content: "inside\n", old_string: "", new_string: "inside\n" };
@@ -260,8 +280,8 @@ for (const toolName of ["write_file", "edit_file"] as const) {
 
     test(`${toolName} denies a cyclic write target without throwing (${permissionMode})`, async () => {
       await withTempDirs(async (workspace) => {
-        await symlink("loop-b", join(workspace, "loop-a"));
-        await symlink("loop-a", join(workspace, "loop-b"));
+        await directoryLink("loop-b", join(workspace, "loop-a"));
+        await directoryLink("loop-a", join(workspace, "loop-b"));
         const ctx = context(workspace, permissionMode);
         const tool = toolName === "write_file" ? createWriteFileTool() : createEditFileTool();
         const input = { file_path: "loop-a/new.txt", content: "blocked\n", old_string: "", new_string: "blocked\n" };
@@ -278,7 +298,7 @@ for (const toolName of ["write_file", "edit_file"] as const) {
 
     for (const protectedDirectory of [".git", "node_modules", "dist"]) {
       for (const linkKind of ["directory", "dangling-file"] as const) {
-        test(`${toolName} denies a new file through a differently cased ${protectedDirectory} ${linkKind} link (${permissionMode})`, async (t) => {
+        test(`${toolName} denies a new file through a differently cased ${protectedDirectory} ${linkKind} link (${permissionMode})`, linkKind === "directory" ? {} : fileLinkOptions, async (t) => {
           await withTempDirs(async (workspace) => {
             const protectedRoot = join(workspace, protectedDirectory);
             await mkdir(protectedRoot);
@@ -290,10 +310,9 @@ for (const toolName of ["write_file", "edit_file"] as const) {
               t.skip("Requires a case-insensitive filesystem.");
               return;
             }
-            await symlink(
-              linkKind === "directory" ? differentlyCasedDirectory : join(differentlyCasedDirectory, "new.txt"),
-              join(workspace, "alias"),
-            );
+            const alias = join(workspace, "alias");
+            if (linkKind === "directory") await directoryLink(differentlyCasedDirectory, alias);
+            else await symlink(join(differentlyCasedDirectory, "new.txt"), alias, "file");
             const ctx = context(workspace, permissionMode);
             const input = {
               file_path: linkKind === "directory" ? "alias/new.txt" : "alias",
@@ -324,7 +343,7 @@ for (const toolName of ["write_file", "edit_file"] as const) {
           const ctx = context(workspace, permissionMode);
           ctx.permissionContext.additionalWorkingDirectories = [outside];
           const protectedTarget = join(outside, "metadata");
-          await symlink(protectedTarget, join(workspace, protectedDirectory));
+          await directoryLink(protectedTarget, join(workspace, protectedDirectory));
           const input = {
             file_path: join(protectedTarget, "new.txt"),
             content: "clobbered\n",
@@ -356,11 +375,11 @@ for (const toolName of ["write_file", "edit_file"] as const) {
               ctx.permissionContext.additionalWorkingDirectories = [outside];
               protectedTarget = join(outside, protectedDirectory);
               await mkdir(protectedTarget);
-              await symlink(protectedTarget, join(workspace, "alias"));
+              await directoryLink(protectedTarget, join(workspace, "alias"));
             } else {
               protectedTarget = outside;
-              await symlink(outside, join(workspace, protectedDirectory));
-              await symlink(protectedDirectory, join(workspace, "alias"));
+              await directoryLink(outside, join(workspace, protectedDirectory));
+              await directoryLink(protectedDirectory, join(workspace, "alias"));
             }
             const input = { file_path: "alias/new.txt", content: "clobbered\n", old_string: "", new_string: "clobbered\n" };
             const tool = toolName === "write_file" ? createWriteFileTool() : createEditFileTool();
@@ -382,8 +401,8 @@ for (const toolName of ["write_file", "edit_file"] as const) {
 
     test(`${toolName} denies an alias through a dangling protected-directory symlink (${permissionMode})`, async () => {
       await withTempDirs(async (workspace) => {
-        await symlink("metadata", join(workspace, ".git"));
-        await symlink(".git", join(workspace, "alias"));
+        await directoryLink("metadata", join(workspace, ".git"));
+        await directoryLink(".git", join(workspace, "alias"));
         const ctx = context(workspace, permissionMode);
         const input = { file_path: "alias", content: "clobbered\n", old_string: "", new_string: "clobbered\n" };
         const tool = toolName === "write_file" ? createWriteFileTool() : createEditFileTool();
@@ -399,7 +418,7 @@ for (const toolName of ["write_file", "edit_file"] as const) {
     const permissionMode = behavior === "deny" ? "bypassPermissions" : "default";
     test(`${toolName} retains ${behavior} rules for a workspace symlink escape (${permissionMode})`, async () => {
       await withTempDirs(async (workspace, outside) => {
-        await symlink(outside, join(workspace, "escape"));
+        await directoryLink(outside, join(workspace, "escape"));
         const ctx = context(workspace, permissionMode);
         const rule = { source: "user" as const, behavior, toolName };
         const input = { file_path: "escape/new.txt", content: "outside\n", old_string: "", new_string: "outside\n" };

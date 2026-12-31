@@ -31,10 +31,14 @@ export default function ModelPoolSections({ title: _title }: ModelPoolSectionsPr
     options?: ConfigSaveOptions,
   ): Promise<ConfigSaveResult> => {
     try {
-      // Model settings now own context limits. Retire the hidden legacy
-      // override only on an explicit save, leaving other agent settings intact.
+      // ProviderCard preserves the models map when only routing changes.
+      // Keep the legacy override until an explicit model settings save.
       const nextConfig = { ...next };
-      if (next.agent) {
+      const routingOnly = Object.entries(next.model?.providers ?? {}).some(([id, provider]) => {
+        const previous = parsedConfig?.model?.providers?.[id];
+        return previous && previous.models === provider.models && previous.cacheAffinity !== provider.cacheAffinity;
+      });
+      if (next.agent && !routingOnly) {
         nextConfig.agent = { ...next.agent };
         delete nextConfig.agent.maxContextTokens;
       }

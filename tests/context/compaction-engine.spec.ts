@@ -40,10 +40,11 @@ for (const delivery of ["event", "throw"] as const) {
       new Error("This model does not support image input"), 400);
     const engine = new CompactionEngine({
       provider: "test", model_: "test",
-      model: { async *stream(request) {
+      model: { async *stream(request, _signal, prefixOwner) {
+        assert.equal(prefixOwner, requests.length === 0 ? "child-session" : undefined);
         requests.push(request);
         assert.deepEqual(request.tools, tools);
-        assert.equal(request.toolChoice, "none");
+        assert.equal(request.toolChoice, undefined);
         if (requests.length === 1) {
           yield { type: "text_delta", text: "Discard this partial summary" };
           yield { type: "message_end", finishReason: "length" };
@@ -59,7 +60,7 @@ for (const delivery of ["event", "throw"] as const) {
         yield { type: "message_end", finishReason: "stop" };
       } },
     });
-    const result = await engine.run({ trigger: "auto", messages,
+    const result = await engine.run({ trigger: "auto", messages, sessionId: "child-session",
       prepareSummaryRequest: async () => ({ provider: "test", model: "test", messages, tools }) });
     assert.equal(result.error, undefined);
     assert.equal(requests.length, 2);
@@ -144,13 +145,14 @@ test("automatic summary appends control after the unchanged live request prefix"
   assert.equal(summary.systemPrompt, prefix.systemPrompt);
   assert.deepEqual(summary.tools, original.tools);
   assert.equal(summary.toolChoice, "none");
-  assert.deepEqual(summary.cacheBreakpoints, []);
+  assert.deepEqual(summary.cacheBreakpoints, original.cacheBreakpoints);
   assert.deepEqual(summary.messages.slice(0, -1), original.messages);
   assert.match(summaryPromptText(summary), /## Objective/);
   assert.deepEqual(prefix, original);
 });
 
-test("summary request uses projected messages instead of the full prepared history", async () => {
+for (const fits of [true, false]) {
+test(`summary ${fits ? "preserves" : "projects"} oversized tool payloads when history ${fits ? "fits" : "exceeds the window"}`, async () => {
   const messages: CanonicalMessage[] = [
     {
       role: "user",
@@ -162,7 +164,9 @@ test("summary request uses projected messages instead of the full prepared histo
         type: "tool_call",
         id: "large-call",
         name: "read_file",
-        input: { file_path: "large.txt", query: "x".repeat(10_000) },
+        // Keep 10,000 characters and exceed the argument limit without making
+        // the tokenizer merge a single 10,000-character word on every estimate.
+        input: { file_path: "large.txt", query: "item ".repeat(2_000) },
       }],
     },
     {
@@ -183,15 +187,24 @@ test("summary request uses projected messages instead of the full prepared histo
     model: "live-model",
     messages,
     systemPrompt: "live prompt",
-    tools: [],
+    tools: [{ name: "read_file", description: "Read files", inputSchema: { type: "object" } }],
+    toolChoice: "auto",
+    thinking: { enabled: true, mode: "high" },
+    cacheBreakpoints: [0, 2],
+    cachePlan: {
+      provider: "test", model: "live-model", system: true, tools: false,
+      messages: [0, 2], fingerprint: "live-prefix", generation: 1,
+    },
   };
   const originalMessages = structuredClone(messages);
   const requests: CanonicalModelRequest[] = [];
+  const owners: (string | undefined)[] = [];
   const engine = new CompactionEngine({
     provider: "fallback",
     model_: "fallback-model",
     model: {
-      async *stream(request) {
+      async *stream(request, _signal, prefixOwner) {
+        owners.push(prefixOwner);
         requests.push(request);
         yield { type: "text_delta", text: "## Objective\nContinue." };
       },
@@ -201,19 +214,58 @@ test("summary request uses projected messages instead of the full prepared histo
   await engine.run({
     trigger: "auto",
     messages,
+    sessionId: "owner",
     targetPostTokens: 100,
+    effectiveContextTokens: fits ? undefined : 8192,
     prepareSummaryRequest: async () => prepared,
   });
 
   assert.equal(requests.length, 1);
+  assert.deepEqual(owners, [fits ? "owner" : undefined]);
   const summaryMessages = requests[0]!.messages.slice(0, -1);
   assert.ok(summaryMessages.length > 0);
-  assert.ok(JSON.stringify(summaryMessages).length < JSON.stringify(prepared.messages).length);
+  if (fits) assert.deepEqual(summaryMessages, prepared.messages);
+  else {
+    assert.ok(JSON.stringify(summaryMessages).length < JSON.stringify(prepared.messages).length);
+    assert.ok(!JSON.stringify(summaryMessages).includes("item ".repeat(2_000)));
+    assert.ok(!JSON.stringify(summaryMessages).includes("result ".repeat(10_000)));
+  }
   assert.equal(requests[0]!.systemPrompt, prepared.systemPrompt);
   assert.equal(requests[0]!.provider, prepared.provider);
   assert.equal(requests[0]!.model, prepared.model);
+  assert.deepEqual(requests[0]!.tools, prepared.tools);
+  assert.deepEqual(requests[0]!.thinking, prepared.thinking);
+  assert.equal(requests[0]!.toolChoice, prepared.toolChoice);
+  assert.deepEqual(requests[0]!.cachePlan, fits ? prepared.cachePlan : undefined);
+  assert.deepEqual(requests[0]!.cacheBreakpoints, fits ? prepared.cacheBreakpoints : []);
   assert.deepEqual(messages, originalMessages);
   assert.deepEqual(prepared.messages, originalMessages);
+});
+}
+
+test("live summary rejects automatic tool calls and preserves history", async () => {
+  const messages = compactFixture();
+  const original = structuredClone(messages);
+  const engine = new CompactionEngine({
+    provider: "test", model_: "test",
+    model: { async *stream(request) {
+      assert.equal(request.toolChoice, "auto");
+      yield { type: "text_delta", text: "An incomplete checkpoint." };
+      yield { type: "tool_call_start", id: "call-1", name: "read_file" };
+      yield { type: "message_end", finishReason: "tool_call" };
+    } },
+  });
+  const result = await engine.run({
+    trigger: "auto", messages,
+    prepareSummaryRequest: async () => ({
+      provider: "test", model: "test", messages, toolChoice: "auto",
+      tools: [{ name: "read_file", description: "Read files", inputSchema: { type: "object" } }],
+    }),
+  });
+
+  assert.equal(result.error, "Summary model attempted a tool call");
+  assert.equal(result.summaryMessage, undefined);
+  assert.deepEqual(messages, original);
 });
 
 test("full compaction can disable protected turn preservation", async () => {
@@ -945,6 +997,96 @@ test("summary failures preserve the original transcript and cool down retries", 
   assert.equal(summaryRequests.length, 1);
 });
 
+for (const failure of ["backend", "length"] as const) {
+test(`five failed summary passes stop automatic retries without replacing history: ${failure}`, async (t) => {
+  let now = 1_000_000;
+  t.mock.method(Date, "now", () => now);
+  let calls = 0;
+  const engine = new CompactionEngine({
+    provider: "local", model_: "local-chat",
+    model: { async *stream() {
+      calls++;
+      if (failure === "length") {
+        yield { type: "text_delta", text: "Incomplete summary" } as const;
+        yield { type: "message_end", finishReason: "length" } as const;
+        return;
+      }
+      throw new Error("summary backend down");
+    } },
+  });
+  const tokenBudget = new TokenBudgetManager();
+  const runtime = new DefaultContextRuntime({
+    tokenBudget, compactionEngine: engine, maxContextTokens: 100000,
+    autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
+  });
+  const messages = compactFixture();
+  const original = structuredClone(messages);
+  const input = {
+    sessionId: "failure-session", turnId: "failure-turn", messages,
+    budgetEvaluator: async () => tokenBudget.snapshotFromTokens(95000, 100000),
+  };
+  const callsPerPass = failure === "length" ? 2 : 1;
+  for (let pass = 1; pass <= 5; pass++) {
+    const result = await runtime.tryAutoCompact(input);
+    assert.equal(calls, pass * callsPerPass);
+    if (pass < 5) {
+      assert.equal(result.type, "skipped");
+      await runtime.tryAutoCompact(input);
+      assert.equal(calls, pass * callsPerPass, "cooldown and emergency skips must not count");
+    } else {
+      assert.equal(result.type, "compacted");
+      if (result.type !== "compacted") assert.fail("expected explicit recovery error");
+      assert.equal(result.error, "context_summary_retries_exhausted");
+      assert.equal(result.result, undefined, "must not persist a replacement checkpoint");
+      assert.deepEqual(result.messages, original);
+    }
+    now += 61_000;
+  }
+  const stopped = await runtime.tryAutoCompact(input);
+  assert.equal(calls, 5 * callsPerPass, "no sixth automatic summary pass");
+  assert.equal(stopped.type === "compacted" && stopped.error, "context_summary_retries_exhausted");
+  await engine.run({ ...input, trigger: "manual" });
+  assert.equal(calls, 6 * callsPerPass, "manual compaction bypasses the limit");
+  now += 61_000;
+  const next = await engine.run({ ...input, turnId: "next-turn", trigger: "auto" });
+  assert.equal(calls, 7 * callsPerPass);
+  assert.equal(next.summaryRetriesExhausted, false);
+  assert.deepEqual(messages, original);
+});
+}
+
+test("summary success resets consecutive failures and cancellation does not count", async (t) => {
+  let now = 1_000_000;
+  t.mock.method(Date, "now", () => now);
+  let succeed = false;
+  let abort: AbortController | undefined;
+  const engine = new CompactionEngine({
+    provider: "local", model_: "local-chat",
+    model: { async *stream() {
+      abort?.abort();
+      if (!succeed) throw new Error("summary backend down");
+      yield { type: "text_delta", text: "## Objective\nContinue." } as const;
+      yield { type: "message_end", finishReason: "stop" } as const;
+    } },
+  });
+  const input = { trigger: "auto" as const, sessionId: "session", turnId: "turn", messages: compactFixture() };
+  for (let pass = 0; pass < 4; pass++) {
+    assert.equal((await engine.run(input)).summaryRetriesExhausted, false);
+    now += 61_000;
+  }
+  abort = new AbortController();
+  assert.equal((await engine.run({ ...input, signal: abort.signal })).summaryRetriesExhausted, false);
+  abort = undefined;
+  succeed = true;
+  assert.ok((await engine.run(input)).summaryMessage, "cancellation must not start cooldown");
+  succeed = false;
+  for (let pass = 0; pass < 4; pass++) {
+    assert.equal((await engine.run(input)).summaryRetriesExhausted, false);
+    now += 61_000;
+  }
+  assert.equal((await engine.run(input)).summaryRetriesExhausted, true);
+});
+
 test("summary input preserves thinking blocks from the summarized prefix", async () => {
   const summaryRequests: CanonicalModelRequest[] = [];
   const engine = new CompactionEngine({
@@ -1447,7 +1589,7 @@ for (const partial of ["", "incomplete"]) {
     assert.deepEqual(requests.map(r => r.maxOutputTokens), [8192, 12000]);
     assert.equal(result.summaryUsage?.outputTokens, 84);
     for (const request of requests) {
-      assert.deepEqual(request.thinking, { enabled: false, mode: "off" });
+      assert.deepEqual(request.thinking, prefix.thinking);
       assert.equal(request.metadata?.purpose, "compaction");
     }
     assert.equal(prefix.thinking?.mode, "high");
@@ -1500,6 +1642,34 @@ test("a length retry resizes only the unfinished fragment and preserves source o
   assert.equal([blocks[0], ...blocks.slice(2)].join(""), JSON.stringify(messages[0]));
 });
 
+for (const [modelCap, window, expected] of [
+  [16384, 200000, 16384],
+  [393216, 200000, 32768],
+  [32768, 20000, 5000],
+] as const) {
+  test(`ordinary summary uses model cap ${modelCap} within window ${window}`, async () => {
+    const modelConfig = parseModelConfig({ providers: { local: {
+      protocol: "openai", url: "https://example.test/v1", apiKey: "test",
+      models: { chat: { capabilities: { maxOutputTokens: modelCap } } },
+    } } });
+    const caps: (number | undefined)[] = [];
+    const engine = new CompactionEngine({
+      provider: "local", model_: "chat",
+      tokenAccounting: new TokenAccountingRuntime({ modelConfig }),
+      model: { async *stream(request) {
+        caps.push(request.maxOutputTokens);
+        yield { type: "text_delta", text: "## Objective\nContinue." };
+        yield { type: "message_end", finishReason: "stop" };
+      } },
+    });
+    const result = await engine.run({
+      trigger: "auto", messages: compactFixture(), effectiveContextTokens: window,
+    });
+    assert.equal(result.error, undefined);
+    assert.deepEqual(caps, [expected]);
+  });
+}
+
 test("length cannot trigger an identical retry at the model or small-window limit", async () => {
   const modelConfig = parseModelConfig({ providers: { local: {
     protocol: "openai", url: "https://example.test/v1", apiKey: "test",
@@ -1521,3 +1691,46 @@ test("length cannot trigger an identical retry at the model or small-window limi
     assert.deepEqual(caps, [Math.min(window / 4, 6000)]);
   }
 });
+
+for (const [window, reserve, tokens] of [[65536, 16384, 40000], [131072, 32768, 80000]] as const) {
+  test('automatic compaction reserves output once in a ' + window + '-token window', async () => {
+    const tokenBudget = new TokenBudgetManager();
+    const modelConfig = parseModelConfig({ providers: { local: {
+      protocol: "openai", url: "https://example.test/v1", apiKey: "test",
+      models: { chat: { capabilities: { maxContextTokens: window, maxOutputTokens: reserve } } },
+    } } });
+    const accounting = new TokenAccountingRuntime({ tokenBudget, modelConfig });
+    const messages = Array.from({ length: 40 }, (_, i): CanonicalMessage => ({
+      role: i % 2 ? "assistant" : "user", content: [{ type: "text", text: " token".repeat(tokens / 40) }],
+    }));
+    const live = (messages: CanonicalMessage[]): CanonicalModelRequest => ({
+      provider: "local", model: "chat", systemPrompt: "Stable system", messages, maxOutputTokens: reserve,
+    });
+    const requests: CanonicalModelRequest[] = [];
+    const runtime = new DefaultContextRuntime({
+      tokenBudget, autoCompactionPolicy: new AutoCompactionPolicy({ tokenBudget }),
+      compactionEngine: new CompactionEngine({
+        tokenBudget, tokenAccounting: accounting, provider: "local", model_: "chat",
+        model: { async *stream(request) {
+          requests.push(request);
+          yield { type: "text_delta", text: "## Objective\nContinue." };
+          yield { type: "message_end", finishReason: "stop" };
+        } },
+      }),
+    });
+    const result = await runtime.tryAutoCompact({
+      sessionId: "budget", turnId: "turn", messages, maxContextTokens: window, reservedOutputTokens: reserve,
+      budgetEvaluator: async candidate => accounting.snapshotFromTokens(
+        accounting.estimateRequestInput(live(candidate)), window, { reservedOutputTokens: reserve },
+      ),
+      prepareSummaryRequest: async candidate => live(candidate),
+    });
+    assert.equal(result.type, "compacted");
+    assert.equal(requests.length, 1);
+    const summary = requests[0]!;
+    assert.equal(summary.maxOutputTokens, reserve);
+    assert.deepEqual(summary.messages.slice(0, -1), messages);
+    assert.equal(summary.systemPrompt, "Stable system");
+    assert.ok(accounting.estimateRequestInput(summary) + reserve <= window);
+  });
+}

@@ -26,7 +26,7 @@ try {
       };
       if ('serviceWorker' in navigator) navigator.serviceWorker.register = () => Promise.reject(new Error('Disabled in fixture'));
     }, { language, theme });
-    const page = await context.newPage(), errors = [], calls = [];
+    const page = await context.newPage(), errors = [], calls = [], creates = [];
     page.setDefaultTimeout(15000);
     page.on('pageerror', error => { errors.push(error.message); console.error(error.message); });
     let ports = [], files = [{ name: 'hello.txt', path: '/srv/demo/hello.txt', type: 'file' }];
@@ -39,6 +39,20 @@ try {
         { name: 'local-demo', displayName: 'Local demo', fullPath: '/fixture/local', executionHost: 'This computer', sessions: [] },
         { name: 'remote-demo', displayName: 'Remote demo', fullPath: '/fixture/metadata', location: { kind: 'ssh', connectionId: 'fixture-host', rootPath: '/srv/demo' }, executionHost: 'Development', remoteLabel: 'Development:/srv/demo', sessions: [] },
       ];
+      else if (p === '/api/remote/connections') body = { connections: [{ id: 'fixture-host', name: 'Development', host: 'example.com' }] };
+      else if (p === '/api/browse-filesystem') body = { path: '/workspace', suggestions: [] };
+      else if (p === '/api/remote/connections/fixture-host/browse') body = { path: '/remote', entries: [] };
+      else if (p === '/api/create-folder') {
+        creates.push(request.postDataJSON());
+        body = { path: '/workspace/web draft' };
+      }
+      else if (p === '/api/remote/connections/fixture-host/folders') {
+        const data = request.postDataJSON();
+        creates.push(data);
+        if (data.name === 'exists') return route.fulfill({ status: 409, json: { error: 'Folder already exists' } });
+        body = { path: '/remote/资料 1' };
+      }
+      else if (p === '/api/browse-filesystem/native-folder') errors.push('Opened the server OS dialog from the browser');
       else if (p === '/api/remote/projects/remote-demo/tasks') errors.push('Unexpected task polling');
       else if (p === '/api/remote/projects/remote-demo/check' || p === '/api/remote/projects/remote-demo/reconnect') {
         body = { elapsedMs: 12 };
@@ -63,6 +77,48 @@ try {
     });
     await page.routeWebSocket('**/ws**', socket => socket.onMessage(message => { if (JSON.parse(String(message)).type === 'ping') socket.send(JSON.stringify({ type: 'pong' })); }));
     await page.goto(`${base}/p/local-demo`);
+    const button = (en, zh) => page.getByRole('button', { name: language === 'en' ? en : zh, exact: true });
+    await button('Create new project', '创建新项目').click();
+    const location = button('Select project location', '选择项目位置');
+    await expect(location).toContainText(language === 'en' ? 'Add a folder on This computer' : '在 此电脑 上添加文件夹');
+    await button('Add folder', '添加文件夹').click();
+    await button('Use this folder', '使用此文件夹').click();
+    await expect(page.getByText('/workspace', { exact: true })).toBeVisible();
+    const newFolder = page.getByRole('textbox', { name: language === 'en' ? 'New folder name' : '新文件夹名称' });
+    const confirm = button('Use this folder', '使用此文件夹');
+    const startFolder = async () => {
+      await button('Change folder', '更换文件夹').click();
+      await button('Create new folder', '新建文件夹').click();
+      await expect(button('Create', '创建')).toHaveCount(0);
+      await expect(confirm).toBeDisabled();
+    };
+    await startFolder();
+    await newFolder.press('Escape');
+    await expect(button('Create new folder', '新建文件夹')).toBeFocused();
+    await page.keyboard.press('Enter');
+    await newFolder.fill('web draft');
+    await newFolder.press('Enter');
+    await expect(page.getByText('/workspace/web draft', { exact: true })).toBeVisible();
+    await expect(newFolder).toHaveCount(0);
+    await location.click();
+    await page.getByRole('menuitemradio', { name: /Development/ }).click();
+    await button('Add folder', '添加文件夹').click();
+    await button('Use this folder', '使用此文件夹').click();
+    await expect(page.getByText('/remote', { exact: true })).toBeVisible();
+    await expect(page.getByRole('textbox', { name: language === 'en' ? 'Project name' : '项目名称' })).toHaveValue('remote');
+    await startFolder();
+    await newFolder.fill('exists');
+    await confirm.click();
+    await expect(page.getByText(language === 'en' ? 'A file or folder with this name already exists.' : '已存在同名文件或文件夹')).toBeVisible();
+    await expect(newFolder).toHaveValue('exists');
+    await expect(newFolder).toBeFocused();
+    await newFolder.fill('资料 1');
+    await confirm.click();
+    await expect(newFolder).toHaveCount(0);
+    await expect(page.getByText('/remote/资料 1', { exact: true })).toBeVisible();
+    await expect(page.getByRole('textbox', { name: language === 'en' ? 'Project name' : '项目名称' })).toHaveValue('资料 1');
+    expect(creates).toEqual([{ path: '/workspace/web draft' }, { parentPath: '/remote', name: 'exists' }, { parentPath: '/remote', name: '资料 1' }]);
+    await button('Cancel', '取消').click();
     try { await page.getByText('Remote demo', { exact: true }).click({ button: 'right' }); }
     catch (error) { await page.screenshot({ path: path.join(output, 'failure.png') }); await fs.writeFile(path.join(output, 'failure.txt'), await page.locator('body').innerText()); throw error; }
     await page.getByRole('menuitem', { name: language === 'en' ? 'Browse remote files' : '浏览远程文件' }).click();
@@ -112,6 +168,6 @@ try {
     await expect(connected).toBeVisible();
     expect(errors).toEqual([]);
     await context.close();
-    console.log(`PASS: ${language} ${theme}, remote context navigation, live file tree, ports and connection actions`);
+    console.log(`PASS: ${language} ${theme}, workspace pickers, remote context navigation, live file tree, ports and connection actions`);
   }
 } finally { await browser.close(); }

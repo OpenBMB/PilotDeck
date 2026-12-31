@@ -8,8 +8,8 @@ import test from "node:test";
 
 const installer = fileURLToPath(new URL("../../../src/extension/plugins/builtin/browser-use/scripts/install-browser.mjs", import.meta.url));
 
-for (const arch of ["x64", "arm64"]) {
-  test(`lazy Windows ${arch} browser install reaches the official installer and reuses its cache`, () => {
+for (const [platform, arch] of [["win32", "x64"], ["win32", "arm64"], ["linux", "arm64"]]) {
+  test(`lazy ${platform} ${arch} browser install reaches the official installer and reuses its cache`, () => {
     const root = mkdtempSync(join(tmpdir(), "pilotdeck-browser-install-"));
     try {
       const runtime = join(root, "runtime");
@@ -30,7 +30,7 @@ for (const arch of ["x64", "arm64"]) {
         fs.writeFileSync(path.join(directory, 'INSTALLATION_COMPLETE'), '');
       `);
       const preload = join(root, "platform.cjs");
-      writeFileSync(preload, `Object.defineProperty(process, 'platform', {value:'win32'}); Object.defineProperty(process, 'arch', {value:${JSON.stringify(arch)}});`);
+      writeFileSync(preload, `Object.defineProperty(process, 'platform', {value:${JSON.stringify(platform)}}); Object.defineProperty(process, 'arch', {value:${JSON.stringify(arch)}});`);
       const options = {
         encoding: "utf8",
         timeout: 20000,

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -15,6 +15,13 @@ async function fixture(t: test.TestContext, git: boolean) {
   const root = await mkdtemp(join(tmpdir(), 'pilotdeck-task-workspace-'));
   const home = join(root, 'state'), project = join(root, 'project'), skills = join(root, 'skills');
   await Promise.all([mkdir(home), mkdir(project), mkdir(skills)]);
+  // A temporary directory inside a checkout must still be a non-repository fixture.
+  const ceiling = process.env.GIT_CEILING_DIRECTORIES;
+  process.env.GIT_CEILING_DIRECTORIES = await realpath(root);
+  t.after(() => {
+    if (ceiling === undefined) delete process.env.GIT_CEILING_DIRECTORIES;
+    else process.env.GIT_CEILING_DIRECTORIES = ceiling;
+  });
   if (git) {
     const run = (...args: string[]) => execFileSync('git', ['-C', project, ...args], { stdio: 'pipe' });
     run('init'); run('config', 'user.name', 'Scheduler QA'); run('config', 'user.email', 'scheduler@example.invalid');

@@ -10,6 +10,8 @@ import type { ChatInterfaceProps } from '../../chat/types/types';
 import type { CronJobOverview } from '../../../types/app';
 import CronPanel from './CronPanel';
 import CronTaskConversation from './CronTaskConversation';
+// Load the real editor during test collection. EditorSidebar.loading tests the lazy boundary.
+import '../../code-editor/view/CodeEditor';
 
 const live = vi.hoisted(() => ({ connected: true, handlers: new Set<(frame: any) => void>(),
   subscribe: (handler: (frame: any) => void) => { live.handlers.add(handler); return () => live.handlers.delete(handler); } }));

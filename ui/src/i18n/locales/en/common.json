@@ -649,6 +649,7 @@
       "browseFolders": "Browse folders",
       "noSubfolders": "No subfolders found",
       "loadFailed": "Failed to load folders",
+      "alreadyExists": "A file or folder with this name already exists.",
       "createFailed": "Failed to create folder",
       "preview": "File preview",
       "previewHint": "Select a file to preview it, or a folder to browse inside.",

@@ -3,6 +3,7 @@ import { spawn } from "node:child_process";
 import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import test from "node:test";
 
 const entrypoint = join(process.cwd(), "src", "extension", "plugins", "builtin", "funasr", "funasr-local-mcp.mjs");
@@ -12,22 +13,32 @@ async function startMcp(projectRoot: string, runtimeRoot: string) {
   child.stdin.setDefaultEncoding("utf8");
   child.stdout.setEncoding("utf8");
   child.stderr.setEncoding("utf8");
-  let pending = "";
-  const messages: Array<Record<string, unknown>> = [];
-  child.stdout.on("data", (chunk) => {
-    pending += chunk;
-    const lines = pending.split("\n");
-    pending = lines.pop() ?? "";
-    for (const line of lines) if (line) messages.push(JSON.parse(line) as Record<string, unknown>);
-  });
-  const request = async (id: number, method: string, params: Record<string, unknown> = {}) => {
-    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
-    for (let attempt = 0; attempt < 100; attempt += 1) {
-      const found = messages.find((message) => message.id === id);
-      if (found) return found;
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    throw new Error(`MCP did not reply to ${method}`);
+  const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
+  const request = (id: number, method: string, params: Record<string, unknown> = {}) => {
+    // The first call may start both the MCP process and its CLI. Wait for the
+    // matching JSON-RPC reply and fail immediately if the transport closes.
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
+      const timeout = setTimeout(() => fail(new Error(`MCP did not reply to ${method}`)), 10_000);
+      function cleanup() {
+        clearTimeout(timeout);
+        lines.off("line", onLine);
+        lines.off("close", onClose);
+        child.off("error", fail);
+      }
+      function fail(error: Error) { cleanup(); reject(error); }
+      function onClose() { fail(new Error(`MCP closed before replying to ${method}`)); }
+      function onLine(line: string) {
+        if (!line) return;
+        try {
+          const message = JSON.parse(line);
+          if (message.id === id) { cleanup(); resolve(message); }
+        } catch (error) { cleanup(); reject(error); }
+      }
+      lines.on("line", onLine);
+      lines.once("close", onClose);
+      child.once("error", fail);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    });
   };
   return { child, request };
 }
@@ -65,8 +76,7 @@ test("local FunASR MCP handshakes, exposes auto-only schema, and reports missing
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test("local FunASR MCP confines paths, invokes CLI with SRT, and returns timestamps", async () => {
-  if (process.platform === "win32") return;
+test("local FunASR MCP confines paths, invokes CLI with SRT, and returns timestamps", { skip: process.platform === "win32" }, async () => {
   const root = await mkdtemp(join(tmpdir(), "pilotdeck-funasr-mcp-"));
   try {
     const project = join(root, "project");

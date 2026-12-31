@@ -37,3 +37,9 @@ ui/dist/
 ui/node_modules/
 resources/cua-driver/
 resources/.cua-driver-download-*/
+# Runtime and browser bundles do not consume the test suites.
+ui/e2e/
+ui/server/test-support/
+ui/server/**/*.test.[jt]s
+ui/server/**/*.spec.[jt]s
+packages/config/tests/

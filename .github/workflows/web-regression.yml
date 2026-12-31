@@ -77,52 +77,10 @@ jobs:
       - name: Test CI and release workflow boundaries
         run: node --test apps/desktop/scripts/workflow-boundaries.test.mjs
 
-      - name: Test context inspection and runtime activity boundaries
-        run: >-
-          node --test --test-timeout 60000
-          dist/tests/session/model-context-snapshot.spec.js
-          dist/tests/agent/loop/context-cap.spec.js
-          dist/tests/context/token-accounting-runtime.spec.js
-          dist/tests/gateway/gateway-server-port.spec.js
-          dist/tests/gateway/background-runtime-reload.spec.js
-          dist/tests/gateway/extension-runtime-reload.spec.js
-          dist/tests/gateway/session-runtime-invalidation.spec.js
-          dist/tests/gateway/turn-ownership.spec.js
-          dist/tests/gateway/transport-ownership.spec.js
-          dist/tests/gateway/weixin-settings-runtime-flow.spec.js
-          dist/tests/agent/runtime-lease.spec.js
-
-      - name: Test tool, prompt and extension contracts
+      - name: Run all compiled backend suites, including Python contracts
         env:
-          PILOT_HOME: ${{ runner.temp }}/pilotdeck-contract-tests
-        run: >-
-          node --test --test-timeout 60000
-          dist/tests/tool/execution-contracts.spec.js
-          dist/tests/tool/scheduler-ordering.spec.js
-          dist/tests/context/prompt-preparation-contracts.spec.js
-          dist/tests/context/cache-runtime.spec.js
-          dist/tests/extension/plugins/prompt-contributions.spec.js
-          dist/tests/agent/loop/request-preparation.spec.js
-          dist/tests/agent/loop/request-attempt.spec.js
-          dist/tests/model/request/media-preparation.spec.js
-          dist/tests/mcp/live-catalog.spec.js
-          dist/tests/mcp/client/McpClient.spec.js
-          dist/tests/mcp/runtime/McpRuntime.spec.js
-          dist/tests/agent/loop/tool-failure-propagation.spec.js
-          dist/tests/router/cache-plan-routing.spec.js
-          dist/tests/router/tokenSaver.spec.js
-          dist/tests/router/scenario/subagentDetector.spec.js
-
-      - name: Test Python, Gateway and subagent contracts
-        env:
-          PILOT_HOME: ${{ runner.temp }}/pilotdeck-python-contracts
-        run: pnpm run test:python:contracts
-
-      - name: Test scheduled tasks and their conversation workspaces
-        run: >-
-          node --test --test-timeout 60000
-          dist/tests/cron/*.spec.js
-          dist/tests/gateway/cron*.spec.js
+          PILOT_HOME: ${{ runner.temp }}/pilotdeck-backend-tests
+        run: pnpm run test:backend
 
       - name: Test history fork through Web and Gateway
         run: node --import tsx --test ui/e2e/history-fork.test.mjs
@@ -149,6 +107,10 @@ jobs:
         if: github.event_name != 'pull_request' || needs.changes.outputs.browser == 'true'
         run: pnpm --dir ui exec playwright test -c e2e/streaming-scroll.config.mjs
 
+      - name: Test Chinese shell output in chat
+        if: github.event_name != 'pull_request' || needs.changes.outputs.browser == 'true'
+        run: pnpm --dir ui exec playwright test -c e2e/bash-encoding.config.mjs
+
       - name: Test production editor loading and state
         if: github.event_name != 'pull_request' || needs.changes.outputs.browser == 'true'
         run: pnpm --dir ui exec playwright test -c e2e/editor-loading.config.mjs
@@ -163,6 +125,7 @@ jobs:
         with:
           name: chat-scrolling-failure
           path: |
+            artifacts/bash-encoding/playwright
             artifacts/stream-playwright
             artifacts/mermaid/playwright
           if-no-files-found: ignore
@@ -195,6 +158,10 @@ jobs:
         run: >-
           docker run --rm --entrypoint node pilotdeck:web-regression
           --import tsx --input-type=module -e
-          "import { classifyRuntimeError } from '@pilotdeck/config';
+          "import { existsSync, readdirSync } from 'node:fs';
+          import { classifyRuntimeError } from '@pilotdeck/config';
           import './ui/server/runtimeBootstrap.js';
+          if (existsSync('packages/config/tests') || existsSync('ui/server/test-support') ||
+          readdirSync('ui/server', { recursive: true }).some(path => /[.](test|spec)[.][jt]s$/.test(path)))
+          throw new Error('Web image includes test files');
           if (classifyRuntimeError({code:'ENOENT'}) !== 'PD_RESOURCE_NOT_FOUND') process.exit(1);"

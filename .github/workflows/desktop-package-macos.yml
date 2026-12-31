@@ -51,10 +51,6 @@ jobs:
             runner: macos-latest
             host_arch: arm64
             binary_arch: arm64
-          - arch: x64
-            runner: macos-15-intel
-            host_arch: x86_64
-            binary_arch: x86_64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
@@ -111,16 +107,12 @@ jobs:
         run: node --test apps/desktop/scripts/process-scope.test.mjs
 
       - name: Test Python environment management on this OS
-        if: matrix.arch == 'arm64'
         run: pnpm run test:python:runtime
 
       - name: Verify computer use lifecycle and pinned assets
         run: node --test apps/desktop/scripts/computer-use.test.mjs
 
-      # The service tests inject the platform and Driver. Keep the actual
-      # packaged permission probe and lifecycle checks on both architectures.
       - name: Verify shared desktop and Web permission ownership
-        if: matrix.arch == 'arm64'
         run: >-
           pnpm --dir ui exec vitest run
           server/services/computerUse.test.js
@@ -182,20 +174,26 @@ jobs:
           echo "CSC_KEYCHAIN=$KEYCHAIN_PATH" >> "$GITHUB_ENV"
           echo "CSC_IDENTITY_AUTO_DISCOVERY=true" >> "$GITHUB_ENV"
 
-      - name: Use TCP for Apple notarization on Intel
-        if: ${{ matrix.arch == 'x64' && inputs.require_macos_signing }}
-        shell: bash
-        run: |
-          # Work around HTTP/3 disconnects on macos-15-intel:
-          # https://github.com/actions/runner-images/issues/14924
-          printf '%s\n' 'block return out quick proto udp from any to any port 443' | sudo pfctl -f -
-          sudo pfctl -E
-          sudo pfctl -s info
-          sudo pfctl -sr
+      # PR caches are private to the merge ref. Only main populates the shared cache.
+      - name: Cache pinned CPython and uv archives
+        if: github.ref == 'refs/heads/main'
+        uses: actions/cache@v6
+        with: &python-archives
+          path: ${{ runner.temp }}/python-archives
+          key: python-archives-v1-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('scripts/python/runtime.json') }}
+
+      - name: Restore pinned CPython and uv archives
+        if: github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@v6
+        with: *python-archives
 
       - name: Build macOS ${{ matrix.arch }} installer
         shell: bash
         env:
+          PILOTDECK_PYTHON_ARCHIVE_CACHE: ${{ runner.temp }}/python-archives
+          # Target Ventura for locally built native dependencies. Inspect the
+          # actual payload too, since prebuilt binaries can require a newer OS.
+          MACOSX_DEPLOYMENT_TARGET: "13.0"
           # Vite's document-preview chunks exceed Node's ~2 GiB ARM heap default.
           # Scope the larger budget to packaging, including its bundled Node child.
           NODE_OPTIONS: --max-old-space-size=4096
@@ -219,6 +217,7 @@ jobs:
           if [ "$PILOTDECK_DESKTOP_REQUIRE_SIGNING" = 1 ]; then test -n "$dmg_path"; fi
           test "$(lipo -archs "$app_path/Contents/MacOS/PilotDeck")" = "$MACH_ARCH"
           test "$(lipo -archs "$app_path/Contents/Resources/node/bin/node")" = "$MACH_ARCH"
+          node apps/desktop/scripts/verify-mac-deployment.mjs "$app_path"
           "$app_path/Contents/Resources/node/bin/node" apps/desktop/scripts/verify-cua-driver.cjs "$app_path/Contents/Resources" "$MACOS_ARCH"
           codesign --verify --strict "$app_path/Contents/Resources/runtime/resources/cua-driver/PilotDeck Computer Use.app"
           "$app_path/Contents/Resources/node/bin/node" apps/desktop/scripts/verify-mac-permission-probe.mjs "$app_path/Contents/Resources/runtime/resources/cua-driver"

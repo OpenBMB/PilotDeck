@@ -3,7 +3,8 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSy
 import verifier from './verify-python-runtime.cjs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { downloadDriverArchive as downloadArchive } from '../../../scripts/prepare-computer-use.mjs';
 
 const desktop = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -15,8 +16,27 @@ export function selectPythonTarget(platform, arch) {
   if (!target) throw new Error(`Unsupported Python target: ${platform}/${arch}`);
   return target;
 }
+const matchesPin = (bytes, asset) => createHash('sha256').update(bytes).digest('hex') === asset.sha256;
 export function verifyPythonArchive(bytes, asset) {
-  if (createHash('sha256').update(bytes).digest('hex') !== asset.sha256) throw new Error(`Python runtime checksum mismatch: ${asset.name}`);
+  if (!matchesPin(bytes, asset)) throw new Error(`Python runtime checksum mismatch: ${asset.name}`);
+}
+// Cache only pinned release archives. Never restore an extracted interpreter
+// or a site-packages tree into a signed build.
+export async function fetchPythonArchive(asset, url, archive, cache, download = downloadArchive) {
+  const cached = cache && join(cache, asset.name);
+  if (cached && existsSync(cached)) {
+    const bytes = readFileSync(cached);
+    if (matchesPin(bytes, asset)) {
+      writeFileSync(archive, bytes);
+      return;
+    }
+  }
+  await download(url, archive);
+  verifyPythonArchive(readFileSync(archive), asset);
+  if (cached) {
+    mkdirSync(cache, { recursive: true });
+    copyFileSync(archive, cached);
+  }
 }
 function run(command, args, env, capture = false) {
   const result = spawnSync(command, args, { env, windowsHide: true, encoding: 'utf8', stdio: capture ? 'pipe' : 'inherit', timeout: 300000, maxBuffer: 8 * 1024 * 1024 });
@@ -28,15 +48,40 @@ function removeOwned(root, target) {
   if (!inside || inside.startsWith('..') || resolve(target) === resolve(root)) throw new Error('Refusing to remove outside the Python staging directory');
   rmSync(target, { recursive: true, force: true });
 }
-export function pythonBuildIdentity(target, lock) {
-  return createHash('sha256').update(JSON.stringify({ layout: 1, python: pythonPin.pythonVersion, uv: pythonPin.uvVersion, target, packages })).update(lock).digest('hex');
+// The same hash lock can include several wheels for one CPU. Do not let a newer
+// build host select a wheel that requires a newer glibc or macOS deployment target.
+export function pythonWheelTarget({ triple }) {
+  return {
+    platform: triple.replace(/-unknown-linux-gnu$/, '-manylinux_2_31'),
+    ...(triple.endsWith('-apple-darwin') ? { macosDeploymentTarget: '13.0' } : {}),
+  };
 }
+export function pythonBuildIdentity(target, lock, wheels = pythonWheelTarget(target)) {
+  return createHash('sha256').update(JSON.stringify({ layout: 1, python: pythonPin.pythonVersion, uv: pythonPin.uvVersion, target, wheels, packages })).update(lock).digest('hex');
+}
+// Python stages into its own directory. Keep its downloads and native checks
+// running while the parent is blocked in synchronous Gateway and UI builds.
+export async function withPythonPreparation(desktopRoot, buildSources) {
+  const python = spawn(process.execPath, [join(desktopRoot, 'scripts/prepare-python.mjs')], {
+    cwd: desktopRoot, stdio: 'inherit',
+  });
+  const finished = once(python, 'close');
+  try {
+    await buildSources();
+  } finally {
+    // Even a failed build must not leave a child replacing the next build's files.
+    await finished;
+  }
+  if (python.exitCode !== 0) throw new Error(`Python preparation failed (${python.signalCode || python.exitCode})`);
+}
+
 export async function preparePython({ platform = process.platform, arch = process.env.PILOTDECK_DESKTOP_NODE_ARCH || process.arch,
   destination = join(desktop, 'resources/python-runtime'), env = process.env, bootstrapOnly = false } = {}) {
   const target = selectPythonTarget(platform, arch);
   if (platform !== process.platform || arch !== process.arch) throw new Error('Build bundled Python on a matching native host');
   const lock = bootstrapOnly ? Buffer.alloc(0) : readFileSync(join(inputs, `requirements-${platform}-${arch}.txt`));
-  const id = pythonBuildIdentity(target, lock);
+  const wheels = pythonWheelTarget(target);
+  const id = pythonBuildIdentity(target, lock, wheels);
   const pythonRelative = platform === 'win32' ? 'python/python.exe' : 'python/bin/python3';
   const uvRelative = platform === 'win32' ? 'uv/uv.exe' : 'uv/uv';
   const metadata = join(destination, 'manifest.json');
@@ -56,13 +101,15 @@ export async function preparePython({ platform = process.platform, arch = proces
       const asset = target[kind];
       const local = env[`PILOTDECK_${kind.toUpperCase()}_ARCHIVE`];
       const archive = local ? resolve(local) : join(temp, asset.name);
-      if (!local) {
+      if (local) {
+        verifyPythonArchive(readFileSync(archive), asset);
+      } else {
         const base = env[`PILOTDECK_${kind.toUpperCase()}_BASE_URL`] || (kind === 'python'
           ? `https://github.com/astral-sh/python-build-standalone/releases/download/${pythonPin.pythonRelease}`
           : `https://github.com/astral-sh/uv/releases/download/${pythonPin.uvVersion}`);
-        await downloadArchive(`${base.replace(/\/$/, '')}/${encodeURIComponent(asset.name)}`, archive);
+        await fetchPythonArchive(asset, `${base.replace(/\/$/, '')}/${encodeURIComponent(asset.name)}`,
+          archive, env.PILOTDECK_PYTHON_ARCHIVE_CACHE);
       }
-      verifyPythonArchive(readFileSync(archive), asset);
       const extracted = kind === 'python' ? stage : join(temp, 'uv-extracted');
       mkdirSync(extracted, { recursive: true });
       run(platform === 'win32' ? join(env.SystemRoot || env.SYSTEMROOT, 'System32/tar.exe') : 'tar', ['-xf', archive, '-C', extracted], env);
@@ -85,7 +132,9 @@ export async function preparePython({ platform = process.platform, arch = proces
     for (const file of ['LICENSE-uv-MIT.txt', 'LICENSE-uv-APACHE.txt']) copyFileSync(join(inputs, file), join(stage, file));
     if (!bootstrapOnly) {
       const requirements = join(stage, 'requirements.txt'); writeFileSync(requirements, lock);
-      run(uv, ['pip', 'install', '--python', python, '--system', '--require-hashes', '--only-binary', ':all:', '--index-url', 'https://pypi.org/simple', '-r', requirements], buildEnv);
+      if (wheels.macosDeploymentTarget) buildEnv.MACOSX_DEPLOYMENT_TARGET = wheels.macosDeploymentTarget;
+      run(uv, ['pip', 'install', '--python', python, '--system', '--python-platform', wheels.platform,
+        '--require-hashes', '--only-binary', ':all:', '--index-url', 'https://pypi.org/simple', '-r', requirements], buildEnv);
       if (platform === 'win32') {
         // PyMuPDF imports the original DLL name. Keep NumPy's private copy intact.
         const dll = `msvcp140-${target.msvcp140Sha256.slice(0, 32)}.dll`;
@@ -94,7 +143,7 @@ export async function preparePython({ platform = process.platform, arch = proces
       }
       const versions = JSON.parse(run(python, ['-I', '-B', '-c',
         `import json,importlib,ssl,sqlite3; from importlib.metadata import version; packages=json.loads(${JSON.stringify(JSON.stringify(packages))}); [importlib.import_module(m) for m in packages.values()]; print(json.dumps({p:version(p) for p in packages}))`], buildEnv, true));
-      writeFileSync(join(stage, 'manifest.json'), JSON.stringify({ schemaVersion: 1, id, platform, arch,
+      writeFileSync(join(stage, 'manifest.json'), JSON.stringify({ schemaVersion: 1, id, platform, arch, wheels,
         version: pythonPin.pythonVersion, uvVersion: pythonPin.uvVersion, python: pythonRelative, uv: uvRelative,
         packages: versions, modules: Object.values(packages) }, null, 2) + '\n');
     }

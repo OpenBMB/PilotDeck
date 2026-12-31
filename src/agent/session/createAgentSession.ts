@@ -67,6 +67,7 @@ export function createAgentSessionWithStorage(options: CreateAgentSessionOptions
         })
       : undefined
   );
+  dependencies.cacheAffinity ??= storage?.cacheAffinity;
   const loop = new AgentLoop({
     ...options.config,
     ...(storage?.transcriptPath ? { transcriptPath: storage.transcriptPath } : {}),

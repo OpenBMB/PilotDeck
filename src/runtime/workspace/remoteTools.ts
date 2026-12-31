@@ -9,6 +9,7 @@ import type { PilotDeckToolDefinition, PilotDeckToolRuntimeContext } from "../..
 import { PilotDeckToolRuntimeError } from "../../tool/protocol/errors.js";
 import { classifyBashPermission } from "../../tool/builtin/bash/permissions.js";
 import { createReadFileTool } from "../../tool/builtin/readFile.js";
+import { findActualStrings, replaceMatches } from "../../tool/builtin/filesystem/editNormalization.js";
 import { editNotebookContent } from "../../tool/builtin/editNotebook.js";
 import { extractGlobBaseDirectory, formatGlobResult } from "../../tool/builtin/glob.js";
 import { globPatternToRegExp } from "../../tool/builtin/filesystem/globPattern.js";
@@ -129,7 +130,9 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
     const filePath = join(projectKey, relative), key = `${context.sessionId}:${relative}`;
     const work = async () => {
       const previous = await workspace.read(relative, context.abortSignal).catch(error => { if (missing(error)) return undefined; throw error; });
-      if (previous && snapshots.get(key) !== previous.version) throw new Error("Read the current file with read_file before editing; the file may have changed.");
+      const policy = context.writeSnapshotPolicy ?? "off";
+      const stale = previous && policy !== "off" && snapshots.get(key) !== previous.version;
+      if (stale && policy === "strict") throw new Error("Read the current file with read_file before editing; the file may have changed.");
       if (previous?.bytes.includes(0)) throw new Error("Text tools cannot overwrite a binary file.");
       let next: string;
       if (notebook) {
@@ -138,9 +141,10 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
       } else if (input.content !== undefined) next = input.content;
       else {
         if (!previous || !input.old_string) throw new Error("edit_file requires an existing file and nonempty old_string.");
-        const original = previous.bytes.toString("utf8"), count = original.split(input.old_string).length - 1;
-        if (!count || (!input.replace_all && count > 1)) throw new Error("old_string must match exactly once unless replace_all is set.");
-        next = input.replace_all ? original.split(input.old_string).join(input.new_string) : original.replace(input.old_string, () => input.new_string);
+        const original = previous.bytes.toString("utf8");
+        const matches = findActualStrings(original, input.old_string);
+        if (!matches.length || (!input.replace_all && matches.length > 1)) throw new Error("old_string must match exactly once unless replace_all is set.");
+        next = replaceMatches(original, matches, input.new_string);
       }
       await context.fileHistory?.trackEdit(filePath, context.messageId ?? context.turnId, { signal: context.abortSignal });
       checkRemoteCancellation(context.abortSignal);
@@ -149,7 +153,7 @@ export function bindRemoteTools(registry: ToolRegistry, workspace: SshWorkspace,
       const result = await workspace.write(relative, Buffer.from(next), previous?.version ?? null, context.abortSignal);
       snapshots.set(key, result.version);
       await context.fileHistory?.recordEdit?.(filePath, context.messageId ?? context.turnId, next);
-      return output(`Updated remote file ${relative}`, { filePath: posix.join(workspace.location.rootPath, relative), type: previous ? "update" : "create", content: next, originalFile: previous?.bytes.toString("utf8") ?? null });
+      return output(`Updated remote file ${relative}${stale ? "\n\nWarning: write snapshot is missing or stale. Proceeding with current remote content." : ""}`, { filePath: posix.join(workspace.location.rootPath, relative), type: previous ? "update" : "create", content: next, originalFile: previous?.bytes.toString("utf8") ?? null });
     };
     return context.fileHistory?.runEdit ? context.fileHistory.runEdit(filePath, work, context.abortSignal) : work();
   }

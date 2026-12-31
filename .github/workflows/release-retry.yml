@@ -9,6 +9,7 @@ on:
 permissions:
   contents: read
   actions: write
+  checks: read
 
 concurrency:
   group: release-build-retry-${{ github.event.workflow_run.id }}

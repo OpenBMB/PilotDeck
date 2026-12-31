@@ -27,8 +27,11 @@ function verifyPythonRuntime(root, platform = process.platform, arch = process.a
     return path;
   };
   const env = { ...process.env, PYTHONDONTWRITEBYTECODE: '1', PYTHONUTF8: '1' };
+  // Import the native extension explicitly. The public package can import
+  // successfully even if its selected Rust wheel needs a newer system libc.
+  const modules = [...manifest.modules, 'cryptography.hazmat.bindings._rust'];
   const result = JSON.parse(execFileSync(child(manifest.python), ['-I', '-B', '-c',
-    `import sys,json,platform,importlib,ssl,sqlite3,venv,ensurepip,pip; from importlib.metadata import version; modules=json.loads(${JSON.stringify(JSON.stringify(manifest.modules))}); [importlib.import_module(m) for m in modules]; packages=json.loads(${JSON.stringify(JSON.stringify(Object.keys(manifest.packages)))}); print(json.dumps({"version":platform.python_version(),"platform":sys.platform,"arch":platform.machine(),"packages":{p:version(p) for p in packages}}))`],
+    `import sys,json,platform,importlib,ssl,sqlite3,venv,ensurepip,pip; from importlib.metadata import version; modules=json.loads(${JSON.stringify(JSON.stringify(modules))}); [importlib.import_module(m) for m in modules]; packages=json.loads(${JSON.stringify(JSON.stringify(Object.keys(manifest.packages)))}); print(json.dumps({"version":platform.python_version(),"platform":sys.platform,"arch":platform.machine(),"packages":{p:version(p) for p in packages}}))`],
   { env, encoding: 'utf8', windowsHide: true, timeout: 60000 }));
   if (result.version !== manifest.version || result.platform !== platform
       || !(arch === 'arm64' ? /^(arm64|aarch64)$/i : /^(amd64|x86_64)$/i).test(result.arch)

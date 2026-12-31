@@ -130,3 +130,24 @@ test("OpenCode Go scopes Responses routing to the HTTPS endpoint and respects cu
   assert.notEqual(seen[0], seen[1]);
   assert.deepEqual(seen.slice(2), [null, null, null, "explicit"]);
 });
+
+test("OpenCode Go keeps configured routes and native prompt cache keys", async () => {
+  const seen: Array<{ route: string | null; key?: string }> = [];
+  const fetch: typeof globalThis.fetch = async (_url, init) => {
+    assert.equal(init?.redirect, "error");
+    seen.push({
+      route: new Headers(init?.headers).get("x-opencode-session"),
+      key: JSON.parse(String(init?.body)).prompt_cache_key,
+    });
+    return Response.json(responseBody("openai-responses"));
+  };
+  const cacheAffinity = { mode: "session" as const, keyFor: async () => "configured-route" };
+  const cfg = config("openai-responses", goUrl);
+  await complete(request, cfg, { fetch, cacheAffinity });
+  assert.ok(seen[0].route);
+  assert.equal(seen[0].key, "configured-route");
+
+  cfg.providers.test.cacheAffinity = { enabled: true, header: "X-OpenCode-Session" };
+  await complete(request, cfg, { fetch, cacheAffinity });
+  assert.deepEqual(seen[1], { route: "configured-route", key: undefined });
+});

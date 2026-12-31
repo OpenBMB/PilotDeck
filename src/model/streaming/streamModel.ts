@@ -1,3 +1,4 @@
+import { rejectNativeToolLoading } from "../protocol/toolLoading.js";
 import { sanitizeProviderBody } from "../request/sanitizeProviderBody.js";
 import { MODEL_RETRY_DEFAULTS, StreamRetryBudget } from "../config/retryDefaults.js";
 import { normalizeModelError } from "../errors/normalizeModelError.js";
@@ -24,6 +25,7 @@ import { buildLiteLLMContinuationRequest } from "./continuationRequest.js";
 import { requestFingerprint } from "./requestFingerprint.js";
 import { NetworkFetchError, networkFetch } from "../../network/fetch.js";
 import { openCodeGoSession, providerHeaders } from "../../network/httpHeaders.js";
+import { resolveCacheAffinity, type CacheAffinityContext } from "../cache/CacheAffinity.js";
 
 export type ModelTransport = typeof fetch;
 
@@ -34,6 +36,7 @@ type StreamEndpointSelection = {
 };
 
 export type ModelRuntimeOptions = {
+  cacheAffinity?: CacheAffinityContext;
   fetch?: ModelTransport;
   /** Local routing context only. Never send this value to a provider. */
   routingSessionId?: string;
@@ -101,7 +104,7 @@ export async function complete(
       }
 
       const body = buildModelRequest(nonStreamingRequest, config);
-      const response = await sendProviderRequest(provider, body, false, options, goSession);
+      const response = await sendProviderRequest(provider, nonStreamingRequest, config, body, options, goSession);
       if (!response.ok) {
         const raw = await readErrorBody(response, options.signal);
         const error = normalizeModelError(provider.id, provider.protocol, raw, response.status);
@@ -182,7 +185,7 @@ export async function* streamModel(
     }
     let response: Response;
     try {
-      response = await sendProviderRequest(provider, body, true, options, goSession, endpointSelection);
+      response = await sendProviderRequest(provider, currentRequest, config, body, options, goSession, endpointSelection);
     } catch (error) {
       throwIfAborted(options.signal);
       if (isRetryableStreamError(error) && takeRetry(error)) {
@@ -731,16 +734,38 @@ function delay(ms: number, signal?: AbortSignal): Promise<void> {
 
 const DEFAULT_REQUEST_TIMEOUT_MS = LITELLM_COMPLETION_HTTP_FALLBACK_MS;
 
+function usesNativeToolLoading(body: ReturnType<typeof buildModelRequest>): boolean {
+  return ("input" in body && (body.input.some(item => "type" in item && item.type === "additional_tools")
+    || !!body.tools?.some(tool => tool.type === "tool_search")))
+    || ("messages" in body && !!body.tools?.some(tool => "defer_loading" in tool && tool.defer_loading));
+}
+
+// Gateways may echo the entire input under a validation error. Match the
+// diagnostic fields of a single error, never tool names in the echoed body.
+function rejectsToolLoading(error: unknown): boolean {
+  if (Array.isArray(error)) return error.some(rejectsToolLoading);
+  if (error && typeof error === "object") {
+    const { error: nested, detail, message, msg, type, param, code, loc } = error as Record<string, unknown>;
+    return rejectsToolLoading(nested) || rejectsToolLoading(detail)
+      || rejectsToolLoading([message, msg, type, param, code, loc].join(" "));
+  }
+  return typeof error === "string"
+    && /\b(additional_tools|defer_loading|tool_addition|tool_reference|tool_search(?:_call|_output)?)\b/i.test(error)
+    && /unknown|unrecognized|unexpected|unsupported|not (support(?:ed)?|allowed|permitted)|extra_forbidden|union_tag_invalid|invalid (?:value|type)/i.test(error);
+}
+
 async function sendProviderRequest(
   provider: ProviderConfig,
-  body: unknown,
-  stream: boolean,
+  request: CanonicalModelRequest,
+  config: ModelConfig,
+  body: ReturnType<typeof buildModelRequest>,
   options: ModelRuntimeOptions,
   goSession: string | undefined,
   endpointSelection?: StreamEndpointSelection,
 ): Promise<Response> {
+  const { signal, fetch: transport = fetch } = options;
+  const stream = !!request.stream;
   const controller = new AbortController();
-  const { fetch: transport = fetch, signal } = options;
   // Cancellation must still reach the body after this function returns its headers.
   const requestSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
   const effectiveTimeoutMs = stream
@@ -755,25 +780,35 @@ async function sendProviderRequest(
     )), effectiveTimeoutMs)
     : undefined;
 
-  const finalBody = sanitizeProviderBody({ ...(body as Record<string, unknown>), ...provider.extraBody });
-
+  const prepareBody = (payload: typeof body) => sanitizeProviderBody({ ...payload, ...provider.extraBody });
   try {
+    const finalBody = prepareBody(body);
+    const affinity = await resolveCacheAffinity(provider, finalBody, options.cacheAffinity, request.model);
+    // Apply the same request-scoped patch to every wire variant, never the canonical request.
+    const serialize = (payload: Record<string, unknown>) =>
+      JSON.stringify(affinity?.body ? { ...payload, ...affinity.body } : payload);
+    const toolFallback = request.tools?.some(tool => tool.isToolDirectory) && usesNativeToolLoading(body)
+      ? () => {
+        rejectNativeToolLoading(provider, request.model);
+        return serialize(prepareBody(buildModelRequest(request, config)));
+      } : undefined;
     const headers = buildProviderHeaders(provider, finalBody);
+    if (affinity?.header) headers[affinity.header[0]] = affinity.header[1];
     if (goSession) headers["x-opencode-session"] ??= goSession;
     const fetchOptions: RequestInit = {
       method: "POST",
       headers,
-      ...(goSession ? { redirect: "error" } : {}),
-      body: JSON.stringify(finalBody),
+      ...((affinity || goSession) && { redirect: "error" }),
+      body: serialize(finalBody),
       signal: requestSignal,
     };
     let usageFallbackBody: string | undefined;
     if (provider.protocol === "openai" && stream && finalBody.stream_options !== undefined
       && provider.extraBody?.stream_options === undefined) {
       const { stream_options: _usageOptions, ...fallbackBody } = finalBody;
-      usageFallbackBody = JSON.stringify(fallbackBody);
+      usageFallbackBody = serialize(fallbackBody);
     }
-    return await sendWithEndpointFallback(provider, stream, transport, fetchOptions, effectiveTimeoutMs, usageFallbackBody, endpointSelection);
+    return await sendWithEndpointFallback(provider, stream, transport, fetchOptions, effectiveTimeoutMs, usageFallbackBody, endpointSelection, toolFallback);
   } catch (error) {
     if (signal?.aborted) {
       throw createAbortError(signal.reason);
@@ -813,6 +848,7 @@ async function sendWithEndpointFallback(
   timeoutMs: number,
   usageFallbackBody?: string,
   selection?: StreamEndpointSelection,
+  toolFallback?: () => string,
 ): Promise<Response> {
   const endpoints = buildProviderChatEndpointCandidates({ protocol: provider.protocol, baseUrl: provider.url });
   if (selection?.preferred && endpoints.includes(selection.preferred)) {
@@ -847,6 +883,16 @@ async function sendWithEndpointFallback(
       // Retry an explicit parameter rejection at this endpoint before trying
       // another address, which could otherwise hide the rejection with a 404.
       response = await dispatch(endpoint, usageFallbackBody);
+    }
+    // A 400 can also trigger URL discovery. Negotiate the format on the
+    // responding endpoint before another URL can mask this error with a 404.
+    if (toolFallback && (response.status === 400 || response.status === 422)
+      && rejectsToolLoading(await readErrorBody(response.clone(), networkOptions.signal))) {
+      if (!canNegotiate()) return response;
+      void response.body?.cancel().catch(() => undefined);
+      fetchOptions.body = toolFallback();
+      toolFallback = undefined;
+      response = await dispatch(endpoint);
     }
     if (await shouldUseEndpointResponse(provider, response, stream, endpoints.length)) {
       if (selection) selection.preferred = endpoint;

@@ -66,7 +66,7 @@ export type PilotAgentConfig = {
   model: PilotAgentModelSelection;
   /**
    * Override the model catalog's context window size (tokens). When set,
-   * auto-compaction thresholds (80% warn / 95% block) are computed against
+   * auto-compaction thresholds (75% warn / 90% block) are computed against
    * this value instead of the catalog default. Useful for proxy providers
    * or when you want compaction to kick in earlier.
    */
@@ -141,6 +141,8 @@ export type PilotWebSearchProviderConfig = import("./webSearchConfig.js").WebSea
 export type PilotWebSearchConfig = import("./webSearchConfig.js").WebSearchConfig;
 
 export type PilotToolsConfig = {
+  /** Existing-file read/freshness enforcement; defaults to off. */
+  writeSnapshotPolicy?: "off" | "warn" | "strict";
   webSearch?: PilotWebSearchConfig;
   videoGeneration?: import("./videoGenerationConfig.js").VideoGenerationConfig;
   imageGeneration?: import("./imageGenerationConfig.js").ImageGenerationConfig;

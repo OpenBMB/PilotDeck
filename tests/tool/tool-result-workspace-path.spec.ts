@@ -5,7 +5,9 @@ import { join, relative } from "node:path";
 import { tmpdir } from "node:os";
 
 import { ToolResultBudget } from "../../src/context/budget/ToolResultBudget.js";
+import { formatToolResultReferenceText } from "../../src/model/providers/toolResultReferenceText.js";
 import { createAgentProjectSessionStorage } from "../../src/session/storage/ProjectSessionStorage.js";
+import { createGrepTool } from "../../src/tool/builtin/grep.js";
 import { createReadFileTool } from "../../src/tool/builtin/readFile.js";
 
 function context(cwd: string) {
@@ -63,9 +65,27 @@ test("large tool results are persisted under workspace .pilotdeck and readable b
     const text = read.content[0]?.type === "text" ? read.content[0].text : "";
     assert.match(text, /alpha/);
     assert.match(text, /2\|x+/);
+    const matches = await createGrepTool().execute({
+      path: ref.readFilePath, pattern: "omega", output_mode: "content",
+    }, context(projectRoot));
+    const match = matches.content[0];
+    assert.match(match?.type === "text" ? match.text : "", /omega/);
   } finally {
     await rm(projectRoot, { recursive: true, force: true });
     await rm(pilotHome, { recursive: true, force: true });
+  }
+});
+
+test("grep and read_file examples preserve Windows paths from saved tool results", () => {
+  const path = "C:\\work\\tool-results\\result.txt";
+  for (const readFilePath of [".pilotdeck\\tool-results\\refs\\result-0001.txt", undefined]) {
+    const prompt = formatToolResultReferenceText({
+      type: "tool_result_reference", toolCallId: "call", preview: "first line",
+      path, readFilePath, originalBytes: 200, hasMore: true,
+    });
+    const quoted = JSON.stringify(readFilePath ?? path);
+    assert.ok(prompt.includes(`path: ${quoted}, output_mode:`));
+    assert.ok(prompt.includes(`file_path: ${quoted}, offset:`));
   }
 });
 
