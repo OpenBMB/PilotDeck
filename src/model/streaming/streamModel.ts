@@ -24,7 +24,7 @@ import { StreamingCheckpointManager } from "./StreamingCheckpoint.js";
 import { buildLiteLLMContinuationRequest } from "./continuationRequest.js";
 import { requestFingerprint } from "./requestFingerprint.js";
 import { NetworkFetchError, networkFetch } from "../../network/fetch.js";
-import { providerHeaders } from "../../network/httpHeaders.js";
+import { openCodeGoSession, providerHeaders } from "../../network/httpHeaders.js";
 import { resolveCacheAffinity, type CacheAffinityContext } from "../cache/CacheAffinity.js";
 
 export type ModelTransport = typeof fetch;
@@ -38,6 +38,8 @@ type StreamEndpointSelection = {
 export type ModelRuntimeOptions = {
   cacheAffinity?: CacheAffinityContext;
   fetch?: ModelTransport;
+  /** Local routing context only. Never send this value to a provider. */
+  routingSessionId?: string;
   googleClientFactory?: GoogleClientFactory;
   signal?: AbortSignal;
   streamTimeoutMs?: number;
@@ -87,6 +89,7 @@ export async function complete(
 ) {
   const nonStreamingRequest = { ...request, stream: false };
   const { provider } = validateModelRequest(nonStreamingRequest, config);
+  const goSession = openCodeGoSession(provider.url, options.routingSessionId ?? request.metadata?.sessionId);
   const maxRetries = options.requestMaxRetries ?? provider.retry?.requestMaxRetries ?? DEFAULT_REQUEST_MAX_RETRIES;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     throwIfAborted(options.signal);
@@ -101,7 +104,7 @@ export async function complete(
       }
 
       const body = buildModelRequest(nonStreamingRequest, config);
-      const response = await sendProviderRequest(provider, nonStreamingRequest, config, body, options);
+      const response = await sendProviderRequest(provider, nonStreamingRequest, config, body, options, goSession);
       if (!response.ok) {
         const raw = await readErrorBody(response, options.signal);
         const error = normalizeModelError(provider.id, provider.protocol, raw, response.status);
@@ -159,6 +162,7 @@ export async function* streamModel(
     return;
   }
 
+  const goSession = openCodeGoSession(provider.url, options.routingSessionId ?? request.metadata?.sessionId);
   const endpointSelection: StreamEndpointSelection = { budget, omitUsageAt: new Set() };
   while (true) {
     throwIfAborted(options.signal);
@@ -181,7 +185,7 @@ export async function* streamModel(
     }
     let response: Response;
     try {
-      response = await sendProviderRequest(provider, currentRequest, config, body, options, endpointSelection);
+      response = await sendProviderRequest(provider, currentRequest, config, body, options, goSession, endpointSelection);
     } catch (error) {
       throwIfAborted(options.signal);
       if (isRetryableStreamError(error) && takeRetry(error)) {
@@ -756,6 +760,7 @@ async function sendProviderRequest(
   config: ModelConfig,
   body: ReturnType<typeof buildModelRequest>,
   options: ModelRuntimeOptions,
+  goSession: string | undefined,
   endpointSelection?: StreamEndpointSelection,
 ): Promise<Response> {
   const { signal, fetch: transport = fetch } = options;
@@ -789,10 +794,11 @@ async function sendProviderRequest(
       } : undefined;
     const headers = buildProviderHeaders(provider, finalBody);
     if (affinity?.header) headers[affinity.header[0]] = affinity.header[1];
+    if (goSession) headers["x-opencode-session"] ??= goSession;
     const fetchOptions: RequestInit = {
       method: "POST",
       headers,
-      ...(affinity && { redirect: "error" }),
+      ...((affinity || goSession) && { redirect: "error" }),
       body: serialize(finalBody),
       signal: requestSignal,
     };
