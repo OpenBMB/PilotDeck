@@ -42,6 +42,7 @@ export class McpRuntime {
   private readonly clients = new Map<string, McpClient>();
   private readonly catalogs = new Map<string, PilotDeckMcpToolSpec[]>();
   private readonly discovery = new Map<McpClient, ReturnType<typeof createDiscovery>>();
+  private readonly initialRetries = new Map<McpClient, { at: number; delayMs: number }>();
   private readonly queue: Array<() => void> = [];
   private running = 0;
   private stopVersion = 0;
@@ -84,6 +85,8 @@ export class McpRuntime {
   // server from publishing a changed schema on the next request.
   private schedule(client: McpClient, initial: boolean): void {
     if (this.discovery.has(client)) return;
+    const retry = this.initialRetries.get(client);
+    if (retry && !this.catalogs.has(client.spec.id) && client.getStatus() === "error" && Date.now() < retry.at) return;
     // Cache hits must not queue behind servers still starting up.
     const cached = client.cachedTools();
     if (cached) {
@@ -101,9 +104,18 @@ export class McpRuntime {
           if (version !== this.stopVersion) return;
         }
         const tools = await client.listTools();
-        if (version === this.stopVersion) this.catalogs.set(client.spec.id, tools);
+        if (version !== this.stopVersion) return;
+        this.initialRetries.delete(client);
+        this.catalogs.set(client.spec.id, tools);
       } catch (err) {
-        if (initial && version === this.stopVersion) {
+        if (version !== this.stopVersion) return;
+        // Only a failed connection without a first catalog needs a new way in.
+        // Let the next reader retry discovery; never start a background timer.
+        if (client.getStatus() === "error" && !this.catalogs.has(client.spec.id)) {
+          const delayMs = retry ? Math.min(retry.delayMs * 2, 60_000) : 5_000;
+          this.initialRetries.set(client, { at: Date.now() + delayMs, delayMs });
+        }
+        if (initial) {
           console.warn(`[pilotdeck] MCP discovery failed (server=${client.spec.id}): ${err instanceof Error ? err.message : String(err)}`);
         }
         // A failed refresh leaves the previous complete contract available.
@@ -163,6 +175,7 @@ export class McpRuntime {
     this.running = 0;
     for (const job of this.discovery.values()) job.finish();
     this.discovery.clear();
+    this.initialRetries.clear();
     this.catalogs.clear();
     const pending = Promise.all([...this.clients.values()].map(c => c.close())).then(() => {});
     this.stopInFlight = pending;
@@ -180,7 +193,11 @@ export class McpRuntime {
     signal?.throwIfAborted();
     if (this.stopped) throw new Error("MCP runtime is stopped");
     for (const client of this.clients.values()) {
-      if (client.getStatus() === "ready" || this.catalogs.has(client.spec.id)) this.schedule(client, false);
+      const status = client.getStatus();
+      const retry = status === "error" && this.initialRetries.has(client);
+      if (status === "ready" || this.catalogs.has(client.spec.id) || retry) {
+        this.schedule(client, false);
+      }
     }
     await awaitWithAbort(signal, () => Promise.all([...this.discovery.values()].map(job => job.bounded)));
   }
